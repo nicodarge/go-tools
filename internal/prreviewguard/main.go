@@ -14,6 +14,7 @@ import (
 	"os"
 	"regexp"
 	"strings"
+	"time"
 
 	"mvdan.cc/sh/v3/syntax"
 )
@@ -21,10 +22,24 @@ import (
 const (
 	exitAllowed = 0
 	exitRefused = 2
-	toolName    = "Bash"
 )
 
+// hookDeadline bounds one run: a hook Claude Code kills on its own timeout exits with a code that
+// lets the call through, so the guard gives up and refuses first.
+var hookDeadline = 20 * time.Second
+
+// guardedTool is true for the tools whose input carries a shell command in tool_input.command.
+func guardedTool(name any) bool { return name == "Bash" || name == "Monitor" }
+
 var subagentStop = regexp.MustCompile(`"hook_event_name"\s*:\s*"SubagentStop"`)
+
+// describe is what a panic value says: a guard failure carries the error it stopped on.
+func describe(recovered any) any {
+	if stopped, ok := recovered.(failure); ok {
+		return stopped.err
+	}
+	return recovered
+}
 
 func refuse(stderr io.Writer, message string) int {
 	_, _ = fmt.Fprintln(stderr, "Refused: "+message)
@@ -36,13 +51,13 @@ func refuse(stderr io.Writer, message string) int {
 // is cli, because managed settings reach unattended runs that follow no verdict flow. cwd is the
 // directory a payload without one is judged in.
 func Run(stdin io.Reader, stdout, stderr io.Writer, env []string, cwd string) (code int) {
-	r := &runner{env: env}
+	r := &runner{env: env, deadline: time.Now().Add(hookDeadline)}
 	if r.getenv("CLAUDE_CODE_ENTRYPOINT") != "cli" {
 		return exitAllowed
 	}
 	defer func() {
 		if recovered := recover(); recovered != nil {
-			code = refuse(stderr, fmt.Sprintf("claude-pr-review-guard failed (%v); the call is refused rather than let through.", recovered))
+			code = refuse(stderr, fmt.Sprintf("claude-pr-review-guard failed (%v); the call is refused rather than let through.", describe(recovered)))
 		}
 	}()
 	data, err := io.ReadAll(stdin)
@@ -64,13 +79,13 @@ func Run(stdin io.Reader, stdout, stderr io.Writer, env []string, cwd string) (c
 	if !isObject {
 		return refuse(stderr, "hook payload is not a JSON object.")
 	}
-	if object["tool_name"] != toolName {
+	if !guardedTool(object["tool_name"]) {
 		return exitAllowed
 	}
 	input, _ := object["tool_input"].(map[string]any)
 	command, isString := input["command"].(string)
 	if !isString {
-		return refuse(stderr, "Bash call carries no command.")
+		return refuse(stderr, "the call carries no command.")
 	}
 	if !mentions(command) {
 		return exitAllowed
@@ -113,21 +128,26 @@ func (r *runner) home() string {
 	return home
 }
 
-// heredocMasked is the command with the literal text of its here-documents blanked, so what a
-// here-document merely says does not count as the command mentioning a push.
-func heredocMasked(command string, file *syntax.File) string {
+// heredocMasked is the command with the literal text of the here-documents that are data blanked, so
+// what such a here-document merely says does not count as the command mentioning a push.
+func (k *walker) heredocMasked(command string, file *syntax.File) string {
 	masked := []byte(command)
 	syntax.Walk(file, func(n syntax.Node) bool {
-		redirect, ok := n.(*syntax.Redirect)
-		if !ok || redirect.Hdoc == nil {
+		stmt, ok := n.(*syntax.Stmt)
+		if !ok || len(stmt.Redirs) == 0 || !k.readsAsData(stmt, nil) {
 			return true
 		}
-		for _, part := range redirect.Hdoc.Parts {
-			if lit, isLit := part.(*syntax.Lit); isLit {
-				start, end := int(lit.Pos().Offset()), int(lit.End().Offset())
-				if start >= 0 && end <= len(masked) && start <= end {
-					for i := start; i < end; i++ {
-						masked[i] = ' '
+		for _, redirect := range stmt.Redirs {
+			if redirect.Hdoc == nil {
+				continue
+			}
+			for _, part := range redirect.Hdoc.Parts {
+				if lit, isLit := part.(*syntax.Lit); isLit {
+					start, end := int(lit.Pos().Offset()), int(lit.End().Offset())
+					if start >= 0 && end <= len(masked) && start <= end {
+						for i := start; i < end; i++ {
+							masked[i] = ' '
+						}
 					}
 				}
 			}
@@ -140,8 +160,11 @@ func heredocMasked(command string, file *syntax.File) string {
 // analyze reads the command and returns every pull-request call and push bypass it makes with the
 // directory each runs in; the reason is set instead when the command cannot be resolved.
 func (r *runner) analyze(command, sessionCwd string) (entries []entry, reason string) {
-	a := &analysis{keys: map[string]bool{}, funcs: map[string]funcDef{}, home: r.home(),
-		ghRepoMentioned: strings.Contains(command, "GH_REPO")}
+	a := &analysis{keys: map[string]bool{}, funcs: map[string]funcDef{}, aliases: map[string]string{},
+		expanding: map[string]bool{}, home: r.home(), deadline: r.deadline,
+		ghRepoMentioned: strings.Contains(command, "GH_REPO"),
+		cdpath:          r.getenv("CDPATH") != "" || strings.Contains(command, "CDPATH"),
+		physical:        strings.Contains(command, "SHELLOPTS")}
 	defer func() {
 		if recovered := recover(); recovered != nil {
 			give, ok := recovered.(unreadable)
@@ -152,9 +175,11 @@ func (r *runner) analyze(command, sessionCwd string) (entries []entry, reason st
 		}
 	}()
 	file := a.parse(command)
-	a.pushMentioned = pushHint(quoteChars.Replace(heredocMasked(command, file)))
+	a.file = file
+	root := &walker{a: a, src: command, root: true}
+	a.pushMentioned = pushHint(hintText(root.heredocMasked(command, file)))
 	st := state{cwd: sessionCwd, cwdKnown: true}
-	(&walker{a: a, src: command}).stmtList(file.Stmts, &st)
+	root.stmtList(file.Stmts, &st)
 	return a.entries, ""
 }
 

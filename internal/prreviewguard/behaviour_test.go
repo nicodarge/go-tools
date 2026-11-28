@@ -30,8 +30,11 @@ func behaviourFixture(t *testing.T) *fixture {
 
 func (fx *fixture) runBehaviour(t *testing.T, cases []behaviour) {
 	t.Helper()
-	fill := strings.NewReplacer("@unreviewed@", fx.repo["unreviewed"], "@reviewed@", fx.repo["reviewed"],
-		"@foreign@", fx.repo["foreign"], "@plain@", filepath.Join(fx.tmp, "plain_dir"), "@tmp@", fx.tmp)
+	pairs := []string{"@plain@", filepath.Join(fx.tmp, "plain_dir"), "@tmp@", fx.tmp, "@other@", filepath.Join(fx.tmp, "other")}
+	for name, dir := range fx.repo {
+		pairs = append(pairs, "@"+name+"@", dir)
+	}
+	fill := strings.NewReplacer(pairs...)
 	for _, tc := range cases {
 		cwd := fill.Replace(tc.cwd)
 		code, stderr, _ := fx.run(bashPayload(fill.Replace(tc.command), cwd), invocation{entrypoint: cli(), procCwd: fx.tmp})
@@ -54,16 +57,12 @@ const (
 func TestFalseRefusals(t *testing.T) {
 	fx := behaviourFixture(t)
 	fx.runBehaviour(t, []behaviour{
-		{"commit message heredoc that mentions push, then a push", "@unreviewed@",
-			"git commit -m \"$(cat <<'EOF'\nfeat: don't push twice\nEOF\n)\" && git push origin feat", allowed, ""},
-		{"heredoc whose body names a call, then a push", "@unreviewed@",
-			"cat <<EOF\ngh pr create\nEOF\ngit push origin feat", allowed, ""},
-		{"heredoc mentioning push, then a command word from a variable", "@unreviewed@",
-			"cat <<EOF\npush\nEOF\n$X status", allowed, ""},
-		{"gh pr create with a heredoc body full of quotes and backticks, reviewed clone", "@reviewed@",
-			"gh pr create --fill --body \"$(cat <<'EOF'\n## Summary\n- don't push twice\n- uses $HOME and `backticks`\nEOF\n)\"", allowed, ""},
+		{"commit -F - message that mentions push, then a push", "@unreviewed@",
+			"git commit -F - <<'EOF'\nfeat: don't push twice\nEOF\ngit push origin feat", allowed, ""},
+		{"gh pr create with its body read from a here-document, reviewed clone", "@reviewed@",
+			"gh pr create --fill --body-file - <<'EOF'\n## Summary\n- don't push twice\n- uses $HOME and `backticks`\nEOF", allowed, ""},
 		{"gh pr create with the same body, unreviewed clone", "@unreviewed@",
-			"gh pr create --fill --body \"$(cat <<'EOF'\n## Summary\n- don't push twice\nEOF\n)\"", refused, "no pr-reviewer verdict"},
+			"gh pr create --fill --body-file - <<'EOF'\n## Summary\n- don't push twice\nEOF", refused, "no pr-reviewer verdict"},
 		{"commit -F - whose message quotes the bypass as prose", "@reviewed@",
 			"git commit -F - <<'EOF'\nfix: it's `git push --no-verify` in prose\nEOF", allowed, ""},
 		{"quoted heredoc with an unbalanced quote after a push", "@unreviewed@",

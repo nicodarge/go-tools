@@ -19,6 +19,7 @@ type hit struct {
 	repoUnreadable string
 	headUnreadable string
 	envRepo        bool
+	ours           bool
 }
 
 const (
@@ -55,6 +56,24 @@ var (
 	trickyBackslsh = regexp.MustCompile(`\\`)
 	aliasPR        = regexp.MustCompile(`(?s)\bpr\s+(?:create|new|ready)\b|\bapi\b.*\bpulls\b`)
 )
+
+var ghAliasRisky = regexp.MustCompile(`(?is)^\s*(?:pr\b|!|api\s*(?:-|$))|graphql|\$`)
+
+// ghAliasUnreadable is true for a `gh alias set` that may define a pull-request command or a shell
+// command: a shell alias, or an expansion that starts with pr, `!` or a bare api, names GraphQL, or
+// has a placeholder or a run-time word.
+func ghAliasUnreadable(args, expansion []string) bool {
+	for _, arg := range args {
+		if arg == "-s" || arg == "--shell" || strings.HasPrefix(arg, "--shell=") {
+			return true
+		}
+	}
+	if len(expansion) < 2 {
+		return len(expansion) == 0
+	}
+	text := strings.Join(expansion[1:], " ")
+	return hasDyn(text) || ghAliasRisky.MatchString(text)
+}
 
 func setOf(items ...string) map[string]bool {
 	out := make(map[string]bool, len(items))

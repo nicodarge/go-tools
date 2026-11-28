@@ -27,7 +27,8 @@ func fail(format string, args ...any) {
 }
 
 type runner struct {
-	env []string
+	env      []string
+	deadline time.Time
 }
 
 func (r *runner) getenv(name string) string {
@@ -60,9 +61,17 @@ type result struct {
 	stderr string
 }
 
-var errTimeout = errors.New("timed out")
+var (
+	errTimeout  = errors.New("timed out")
+	errDeadline = errors.New("the hook's overall deadline passed")
+)
 
 func (r *runner) exec(dir string, timeout time.Duration, name string, args ...string) (result, error) {
+	if remaining := time.Until(r.deadline); remaining <= 0 {
+		return result{}, errDeadline
+	} else if remaining < timeout {
+		timeout = remaining
+	}
 	path := name
 	if !strings.Contains(name, "/") {
 		path = r.lookPath(name)

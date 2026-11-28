@@ -5,28 +5,35 @@ import (
 	"path/filepath"
 	"regexp"
 	"strings"
-
-	"mvdan.cc/sh/v3/syntax"
 )
 
 var (
-	assignment    = regexp.MustCompile(`^[A-Za-z_][A-Za-z0-9_]*\+?=`)
-	gitConfigEnv  = regexp.MustCompile(`^GIT_CONFIG_(?:GLOBAL|SYSTEM|PARAMETERS|COUNT|KEY_\d+|VALUE_\d+)$`)
-	shellCFlag    = regexp.MustCompile(`^-[A-Za-z]*c[A-Za-z]*$`)
-	envChdirFlag  = regexp.MustCompile(`^-[i0v]*C`)
-	sudoChdirFlag = regexp.MustCompile(`^-[AbEHhKklnPSsv]*D`)
-	hasSpace      = regexp.MustCompile(`\s`)
-	sendingWord   = regexp.MustCompile(`^(?:-[A-Za-z]*[fFX]|--(?:field|raw-field|method|input)(?:=|$))`)
+	assignment     = regexp.MustCompile(`^[A-Za-z_][A-Za-z0-9_]*\+?=`)
+	gitConfigEnv   = regexp.MustCompile(`^GIT_CONFIG_(?:GLOBAL|SYSTEM|PARAMETERS|COUNT|KEY_\d+|VALUE_\d+)$`)
+	shellCFlag     = regexp.MustCompile(`^-[A-Za-z]*c[A-Za-z]*$`)
+	shellStdinFlag = regexp.MustCompile(`^-[A-Za-z]*s[A-Za-z]*$`)
+	envChdirFlag   = regexp.MustCompile(`^-[i0v]*C`)
+	envSplitFlag   = regexp.MustCompile(`^(?:-[A-Za-z]*S|--split-string=)`)
+	sudoChdirFlag  = regexp.MustCompile(`^-[AbEHhKklnPSsv]*D`)
+	physicalFlag   = regexp.MustCompile(`^[-+][A-Za-z]*P[A-Za-z]*$`)
+	hasSpace       = regexp.MustCompile(`\s`)
+	sendingWord    = regexp.MustCompile(`^(?:-[A-Za-z]*[fFX]|--(?:field|raw-field|method|input)(?:=|$))`)
 )
 
-var wrappers = map[string]bool{
-	"env": true, "command": true, "exec": true, "sudo": true, "doas": true, "nohup": true, "nice": true,
-	"ionice": true, "timeout": true, "builtin": true, "xargs": true, "stdbuf": true, "setsid": true, "chronic": true,
-}
+var wrappers = setOf("env", "command", "exec", "sudo", "doas", "nohup", "nice", "ionice", "timeout", "builtin", "xargs",
+	"stdbuf", "setsid", "chronic", "su", "sg", "runuser", "flock", "watch", "script", "parallel", "setpriv", "numactl",
+	"taskset", "chrt", "systemd-run", "unshare", "nsenter", "chroot", "fakeroot", "proxychains", "tsocks", "strace", "ltrace")
 
-var shells = map[string]bool{
-	"bash": true, "sh": true, "zsh": true, "dash": true, "ksh": true, "ash": true, "fish": true, "busybox": true,
-}
+// resetters start the command in an environment of their own, without the variables of the session.
+var resetters = setOf("sudo", "doas", "su", "runuser")
+
+var shells = setOf("bash", "sh", "zsh", "dash", "ksh", "ash", "fish", "busybox", "csh", "tcsh", "rbash", "ksh93", "mksh",
+	"yash", "posh", "sash")
+
+// printers take their arguments as text, so a git or gh among them is not a command.
+var printers = setOf("echo", "printf", "grep", "egrep", "fgrep", "rg", "which", "type", "whereis", "man", "help",
+	"apropos", "test", "[", "read", "ssh", "scp", "rsync", "cat", "head", "tail", "wc", "ls", "stat", "file", "diff", "cmp",
+	"less", "more", "sed", "awk", "tee", "jq", "mkdir", "rm", "touch", "sleep", "date")
 
 func baseName(word string) string {
 	return word[strings.LastIndex(word, "/")+1:]
@@ -49,9 +56,31 @@ func joinPath(base, path string) string {
 	return filepath.Clean(filepath.Join(base, path))
 }
 
+// physicalPath is where the kernel takes path from base: symbolic links resolved before each `..`,
+// which is how git -C and cd -P read it and not how joinPath does.
+func physicalPath(base, path string) (string, bool) {
+	target := path
+	if !filepath.IsAbs(path) {
+		real, err := filepath.EvalSymlinks(base)
+		if err != nil {
+			return "", false
+		}
+		target = real + string(filepath.Separator) + path
+	}
+	out, err := filepath.EvalSymlinks(target)
+	return out, err == nil
+}
+
 func isDir(path string) bool {
 	info, err := os.Stat(path)
 	return err == nil && info.IsDir()
+}
+
+// relativeToCDPATH is true for a cd target that CDPATH may redirect: a relative one not spelled
+// with a leading `.` or `..`.
+func relativeToCDPATH(target string) bool {
+	return !filepath.IsAbs(target) && target != "." && target != ".." &&
+		!strings.HasPrefix(target, "./") && !strings.HasPrefix(target, "../")
 }
 
 func (k *walker) changeDir(args []string, st *state) bool {
@@ -61,7 +90,14 @@ func (k *walker) changeDir(args []string, st *state) bool {
 			rest = append(rest, w)
 		}
 	}
+	physical, explicit := false, false
 	for len(rest) > 0 && (rest[0] == "-L" || rest[0] == "-P" || rest[0] == "-e" || rest[0] == "-@") {
+		switch rest[0] {
+		case "-L":
+			physical, explicit = false, true
+		case "-P":
+			physical, explicit = true, true
+		}
 		rest = rest[1:]
 	}
 	switch {
@@ -69,11 +105,29 @@ func (k *walker) changeDir(args []string, st *state) bool {
 		st.cwd, st.cwdKnown = k.a.home, k.a.home != ""
 	case len(rest) == 1 && !strings.HasPrefix(rest[0], "-") && !hasDyn(rest[0]) && !strings.ContainsAny(rest[0], "$`*?[{"):
 		target := k.expandUser(rest[0])
+		if (k.a.cdpath && relativeToCDPATH(target)) || (k.a.physical && !explicit) {
+			st.cwd, st.cwdKnown = "", false
+			return false
+		}
 		switch {
+		case st.cwdKnown && physical:
+			resolved, ok := physicalPath(st.cwd, target)
+			if !ok {
+				st.cwd, st.cwdKnown = "", false
+				return false
+			}
+			target = resolved
 		case st.cwdKnown:
 			target = joinPath(st.cwd, target)
-		case filepath.IsAbs(target):
+		case filepath.IsAbs(target) && !physical:
 			target = filepath.Clean(target)
+		case filepath.IsAbs(target):
+			resolved, ok := physicalPath("/", target)
+			if !ok {
+				st.cwd, st.cwdKnown = "", false
+				return false
+			}
+			target = resolved
 		default:
 			st.cwd, st.cwdKnown = "", false
 			return false
@@ -87,229 +141,4 @@ func (k *walker) changeDir(args []string, st *state) bool {
 		st.cwd, st.cwdKnown = "", false
 	}
 	return st.cwdKnown
-}
-
-// simple reads one command whose words are resolved; it reports a command that cannot fail.
-func (k *walker) simple(words []string, env *envFx, st *state, s *syntax.Stmt) bool {
-	first := baseName(words[0])
-	if def, ok := k.a.funcs[words[0]]; ok {
-		k.callFunc(def, st)
-	}
-	switch first {
-	case "cd", "pushd":
-		return k.changeDir(words[1:], st)
-	case "popd":
-		st.cwd, st.cwdKnown = "", false
-		return false
-	case "unset":
-		for _, w := range words[1:] {
-			if w == "CLAUDECODE" || hasDyn(w) {
-				st.clear = true
-			}
-		}
-		return true
-	case "shopt":
-		for _, w := range words[1:] {
-			if strings.Contains(w, "lastpipe") || strings.Contains(w, "expand_aliases") {
-				giveUp("shopt %s changes how the shell runs the next commands", w)
-			}
-		}
-		return true
-	case "eval":
-		k.eval(words, env, st)
-		return false
-	case ":", "true":
-		return true
-	}
-	switch {
-	case shells[first]:
-		k.shell(words, env, st, s)
-	case wrappers[first]:
-		k.wrapper(words, env, st, s)
-	case first == "gh" || first == "git":
-		k.emit(words[1:], st, env, first)
-	case hasDyn(words[0]):
-		k.dynamicWord(words)
-	}
-	return false
-}
-
-func (k *walker) eval(words []string, env *envFx, st *state) {
-	inner := inherit(st, env, false)
-	before := inner
-	k.runScript(strings.Join(words[1:], " "), &inner)
-	if inner.cwdKnown != before.cwdKnown || inner.cwd != before.cwd {
-		st.cwd, st.cwdKnown = inner.cwd, inner.cwdKnown
-	}
-	if inner.clear != before.clear {
-		st.clear = inner.clear
-	}
-	if inner.gitCfg != before.gitCfg {
-		st.gitCfg = inner.gitCfg
-	}
-	if inner.gitDir != before.gitDir {
-		st.gitDir = inner.gitDir
-	}
-	if inner.ghRepo != before.ghRepo || inner.ghRepoSet != before.ghRepoSet {
-		st.ghRepo, st.ghRepoSet = inner.ghRepo, inner.ghRepoSet
-	}
-}
-
-// stdinScripts are the texts a statement feeds its command on standard input from a here-document
-// or a here-string.
-func (k *walker) stdinScripts(s *syntax.Stmt) []string {
-	var out []string
-	for _, r := range s.Redirs {
-		switch r.Op {
-		case syntax.Hdoc, syntax.DashHdoc:
-			out = append(out, k.heredocText(r))
-		case syntax.WordHdoc:
-			out = append(out, k.word(r.Word))
-		}
-	}
-	return out
-}
-
-func (k *walker) shell(words []string, env *envFx, st *state, s *syntax.Stmt) {
-	for position := 1; position+1 < len(words); position++ {
-		if shellCFlag.MatchString(words[position]) {
-			k.script(words[position+1], inherit(st, env, false))
-			return
-		}
-	}
-	for _, w := range words[1:] {
-		if !strings.HasPrefix(w, "-") {
-			return
-		}
-	}
-	scripts := k.stdinScripts(s)
-	if len(scripts) == 0 && st.piped {
-		giveUp("a shell that runs a script it reads from a pipe")
-	}
-	for _, text := range scripts {
-		k.script(text, inherit(st, env, false))
-	}
-}
-
-func (k *walker) wrapper(words []string, env *envFx, st *state, s *syntax.Stmt) {
-	first := baseName(words[0])
-	inEnv, inExec, inSudo := first == "env", first == "exec", first == "sudo"
-	chdir, skip, sawShell := false, false, false
-	for position := 1; position < len(words); position++ {
-		word := words[position]
-		if skip {
-			skip = false
-			continue
-		}
-		tool := baseName(word)
-		if tool == "gh" || tool == "git" {
-			from := st
-			if chdir {
-				moved := *st
-				moved.cwd, moved.cwdKnown = "", false
-				from = &moved
-			}
-			k.emit(words[position+1:], from, env, tool)
-			return
-		}
-		if shells[tool] {
-			sawShell = true
-		}
-		switch {
-		case tool == "env":
-			inEnv = true
-		case tool == "sudo":
-			inSudo = true
-		case tool == "exec":
-			inExec = true
-		case inExec && word == "-a":
-			skip = true
-		case inExec && shellCFlag.MatchString(word):
-			env.clear = true
-		case inEnv && (word == "--chdir" || strings.HasPrefix(word, "--chdir=") || envChdirFlag.MatchString(word)):
-			chdir = true
-		case inSudo && (word == "--chdir" || strings.HasPrefix(word, "--chdir=") || sudoChdirFlag.MatchString(word)):
-			chdir = true
-		case inEnv:
-			switch word {
-			case "-i", "--ignore-environment", "-":
-				env.clear = true
-			case "-u", "--unset":
-				if position+1 < len(words) && words[position+1] == "CLAUDECODE" {
-					env.clear = true
-				}
-				skip = true
-			case "-uCLAUDECODE", "--unset=CLAUDECODE":
-				env.clear = true
-			default:
-				env.noteWord(word)
-			}
-		}
-		if text := k.a.raw(word); hasSpace.MatchString(text) {
-			k.script(text, inherit(st, env, chdir))
-		}
-	}
-	if sawShell {
-		for _, text := range k.stdinScripts(s) {
-			k.script(text, inherit(st, env, chdir))
-		}
-	}
-	if k.a.pushMentioned {
-		for _, w := range words[1:] {
-			if hasDyn(w) {
-				giveUp("a wrapped command word built at run time in a command that mentions push")
-			}
-		}
-	}
-}
-
-func (k *walker) dynamicWord(words []string) {
-	if k.a.pushMentioned {
-		giveUp("a command word built at run time in a command that mentions push")
-	}
-	rest := words[1:]
-	for i := 0; i+1 < len(rest); i++ {
-		if rest[i] == "pr" && (rest[i+1] == "create" || rest[i+1] == "new" || rest[i+1] == "ready") {
-			giveUp("a command word built at run time followed by `pr create`")
-		}
-	}
-	hasAPI := false
-	for _, w := range rest {
-		if w == "api" {
-			hasAPI = true
-		}
-	}
-	if !hasAPI {
-		return
-	}
-	for _, w := range rest {
-		text := k.a.raw(w)
-		if apiGraphQL.MatchString(text) || apiPullsPath.MatchString(k.apiPath(w)) || sendingWord.MatchString(text) {
-			giveUp("a command word built at run time followed by an API call that may open a pull request")
-		}
-	}
-}
-
-func (k *walker) emit(args []string, st *state, env *envFx, tool string) {
-	if tool == "gh" {
-		h := k.ghHit(args)
-		if h == nil {
-			return
-		}
-		if h.repo == "" {
-			switch {
-			case env.ghRepoSet && env.ghRepo != "":
-				h.repo = env.ghRepo
-			case st.ghRepoSet:
-				h.repo = st.ghRepo
-			}
-		}
-		h.envRepo = k.a.ghRepoMentioned || env.ghRepoSet
-		h.repo, h.head, h.target = k.a.raw(h.repo), k.a.raw(h.head), k.a.raw(h.target)
-		k.a.add(h, st.cwd, st.cwdKnown && !env.gitDir && !st.gitDir)
-		return
-	}
-	if h, cwd, known := k.gitHit(args, st, env); h != nil {
-		k.a.add(h, cwd, known)
-	}
 }

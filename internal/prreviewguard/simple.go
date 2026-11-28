@@ -1,0 +1,454 @@
+package prreviewguard
+
+import (
+	"strings"
+	"unicode/utf8"
+
+	"mvdan.cc/sh/v3/syntax"
+)
+
+// simple reads one command whose words are resolved; it reports a command that cannot fail.
+func (k *walker) simple(words []string, env *envFx, st *state, s *syntax.Stmt) bool {
+	if len(words) > 1 && assignment.MatchString(words[0]) {
+		env.noteWord(words[0])
+		return k.simple(words[1:], env, st, s)
+	}
+	first := baseName(words[0])
+	if def, ok := k.a.funcs[words[0]]; ok {
+		k.callFunc(def, st)
+	}
+	if text, ok := k.a.aliases[words[0]]; ok && !k.a.expanding[words[0]] {
+		k.expandAlias(words[0], text, words[1:], env, st)
+	}
+	switch first {
+	case "cd", "pushd":
+		return k.changeDir(words[1:], st)
+	case "popd":
+		st.cwd, st.cwdKnown = "", false
+		return false
+	case "unset":
+		for _, w := range words[1:] {
+			if w == claudeCode || hasDyn(w) {
+				st.clear = true
+			}
+		}
+		return true
+	case "read", "mapfile", "readarray", "getopts":
+		assignsClaudeCode(words[1:], st)
+		return false
+	case "printf":
+		if len(words) > 2 && words[1] == "-v" && (words[2] == claudeCode || hasDyn(words[2])) {
+			st.clear = true
+		}
+		return false
+	case "set":
+		k.setOptions(words[1:], st)
+		return true
+	case "shopt":
+		for _, w := range words[1:] {
+			if strings.Contains(w, "lastpipe") {
+				giveUp("shopt %s changes how the shell runs the next commands", w)
+			}
+		}
+		return true
+	case "alias":
+		k.defineAliases(words[1:], env, st)
+		return true
+	case "trap":
+		k.trap(words[1:], env, st)
+		return true
+	case "eval":
+		k.eval(words, env, st)
+		return false
+	case "find":
+		k.find(words, st)
+		return false
+	case ":", "true":
+		return true
+	}
+	switch {
+	case shells[first]:
+		k.shell(words, env, st, s)
+	case wrappers[first]:
+		k.wrapper(words, env, st)
+	case first == "gh" || first == "git":
+		k.emit(words[1:], st, env, first)
+	case first == "hub":
+		k.emit(words[1:], st, env, "git")
+	case hasDyn(words[0]):
+		k.dynamicWord(words)
+	case !printers[first]:
+		k.leader(words, st, env)
+	}
+	return false
+}
+
+// leader reads the words after a command that is not known to wrap another: a git or gh among them
+// is run by it, with the arguments that follow.
+func (k *walker) leader(words []string, st *state, env *envFx) {
+	if k.a.prose > 0 {
+		return
+	}
+	for position := 1; position < len(words); position++ {
+		if tool := baseName(words[position]); tool == "gh" || tool == "git" {
+			k.emit(words[position+1:], st, env, tool)
+			return
+		}
+	}
+	for position, w := range words[1:] {
+		if hasDyn(w) {
+			k.dynamicCall(words[position+2:])
+		}
+	}
+}
+
+// find reads the commands that find runs through -exec, -execdir, -ok and -okdir.
+func (k *walker) find(words []string, st *state) {
+	for position := 1; position < len(words); position++ {
+		switch words[position] {
+		case "-exec", "-execdir", "-ok", "-okdir":
+			end := position + 1
+			for end < len(words) && words[end] != ";" && words[end] != "+" {
+				end++
+			}
+			if end > position+1 {
+				inner := *st
+				k.simple(words[position+1:end], &envFx{}, &inner, nil)
+			}
+			position = end
+		}
+	}
+}
+
+func assignsClaudeCode(args []string, st *state) {
+	valueFlags := setOf("-p", "-d", "-n", "-N", "-t", "-u", "-i", "-C", "-c", "-s")
+	for index, w := range args {
+		if w == claudeCode || (hasDyn(w) && (index == 0 || !valueFlags[args[index-1]])) {
+			st.clear = true
+		}
+	}
+}
+
+// setOptions notes the option that makes cd follow symbolic links physically: once it may be on, a
+// directory reached with cd is not known.
+func (k *walker) setOptions(args []string, st *state) {
+	for index, w := range args {
+		if physicalFlag.MatchString(w) || ((w == "-o" || w == "+o") && index+1 < len(args) && args[index+1] == "physical") {
+			k.a.physical = true
+			st.cwd, st.cwdKnown = "", false
+		}
+	}
+}
+
+func shellQuote(word string) string {
+	return "'" + strings.ReplaceAll(word, "'", `'\''`) + "'"
+}
+
+func (k *walker) defineAliases(args []string, env *envFx, st *state) {
+	for _, w := range args {
+		name, value, ok := strings.Cut(w, "=")
+		if !ok || name == "" {
+			continue
+		}
+		text := k.a.raw(value)
+		k.a.aliases[name] = text
+		k.script(text, inherit(st, env, false))
+	}
+}
+
+func (k *walker) expandAlias(name, text string, args []string, env *envFx, st *state) {
+	var sb strings.Builder
+	sb.WriteString(text)
+	for _, w := range args {
+		sb.WriteByte(' ')
+		if hasDyn(w) {
+			sb.WriteString(k.a.raw(w))
+		} else {
+			sb.WriteString(shellQuote(w))
+		}
+	}
+	k.a.expanding[name] = true
+	defer delete(k.a.expanding, name)
+	k.script(sb.String(), inherit(st, env, false))
+}
+
+// trap reads the action of `trap action signal...`, which the shell runs later.
+func (k *walker) trap(args []string, env *envFx, st *state) {
+	var words []string
+	for _, w := range args {
+		if w != "--" && w != "-p" {
+			words = append(words, w)
+		}
+	}
+	if len(words) > 1 && words[0] != "" && words[0] != "-" {
+		k.script(words[0], inherit(st, env, false))
+	}
+}
+
+func (k *walker) eval(words []string, env *envFx, st *state) {
+	inner := inherit(st, env, false)
+	before := inner
+	k.runScript(strings.Join(words[1:], " "), &inner)
+	if inner.cwdKnown != before.cwdKnown || inner.cwd != before.cwd {
+		st.cwd, st.cwdKnown = inner.cwd, inner.cwdKnown
+	}
+	if inner.clear != before.clear {
+		st.clear = inner.clear
+	}
+	if inner.gitCfg != before.gitCfg {
+		st.gitCfg = inner.gitCfg
+	}
+	if inner.gitAlias != before.gitAlias {
+		st.gitAlias = inner.gitAlias
+	}
+	if inner.gitDir != before.gitDir {
+		st.gitDir = inner.gitDir
+	}
+	if inner.ghRepo != before.ghRepo || inner.ghRepoSet != before.ghRepoSet {
+		st.ghRepo, st.ghRepoSet = inner.ghRepo, inner.ghRepoSet
+	}
+}
+
+// stdinLike is true for a shell script argument that names the shell's own standard input.
+func stdinLike(script string) bool {
+	return script == "-" || script == "/dev/stdin" || strings.HasPrefix(script, "/dev/fd/") || strings.HasPrefix(script, "/proc/")
+}
+
+// shellScript is the script file a shell is given after its options; found is false when it reads its
+// standard input (no file, or -s).
+func shellScript(words []string) (script string, found bool) {
+	valueOptions := setOf("-o", "+o", "-O", "+O", "--rcfile", "--init-file")
+	for position := 1; position < len(words); position++ {
+		switch word := words[position]; {
+		case word == "--":
+			if position+1 < len(words) {
+				return words[position+1], true
+			}
+			return "", false
+		case shellStdinFlag.MatchString(word):
+			return "", false
+		case valueOptions[word]:
+			position++
+		case word == "-":
+			return word, true
+		case strings.HasPrefix(word, "-") || strings.HasPrefix(word, "+"):
+		default:
+			return word, true
+		}
+	}
+	return "", false
+}
+
+func hasStdinRedirect(s *syntax.Stmt) bool {
+	if s == nil {
+		return false
+	}
+	for _, r := range s.Redirs {
+		if (r.N == nil || r.N.Value == "0") && (r.Op == syntax.RdrIn || r.Op == syntax.Hdoc || r.Op == syntax.DashHdoc || r.Op == syntax.WordHdoc) {
+			return true
+		}
+	}
+	return false
+}
+
+// readsPipedScript is true for a shell, called with words, that takes its script from a pipe.
+func readsPipedScript(words []string, st *state, s *syntax.Stmt) bool {
+	if !st.piped || hasStdinRedirect(s) {
+		return false
+	}
+	script, found := shellScript(words)
+	return !found || stdinLike(script)
+}
+
+func (k *walker) shell(words []string, env *envFx, st *state, s *syntax.Stmt) {
+	for position := 1; position+1 < len(words); position++ {
+		if shellCFlag.MatchString(words[position]) {
+			k.script(words[position+1], inherit(st, env, false))
+			return
+		}
+	}
+	if readsPipedScript(words, st, s) {
+		giveUp("a shell that runs a script it reads from a pipe")
+	}
+}
+
+// envText is a word of env without the -S or --split-string= it may start with: what is left is a
+// command line that env splits and runs.
+func envText(text string) string {
+	if loc := envSplitFlag.FindStringIndex(text); loc != nil {
+		return text[loc[1]:]
+	}
+	return text
+}
+
+func startsDyn(word string) bool {
+	r, _ := utf8.DecodeRuneInString(word)
+	return isDynRune(r)
+}
+
+func (k *walker) wrapper(words []string, env *envFx, st *state) {
+	first := baseName(words[0])
+	inEnv, inExec, inSudo := first == "env", first == "exec", first == "sudo"
+	resets, preserves, viaXargs := resetters[first], false, first == "xargs"
+	chdir, skip := false, false
+	shellAt := -1
+	reset := func() {
+		if resets && !preserves {
+			env.clear = true
+		}
+	}
+	for position := 1; position < len(words); position++ {
+		word := words[position]
+		if skip {
+			skip = false
+			continue
+		}
+		tool := baseName(word)
+		if printers[tool] {
+			break
+		}
+		if tool == "gh" || tool == "git" || tool == "hub" {
+			from := st
+			if chdir {
+				moved := *st
+				moved.cwd, moved.cwdKnown = "", false
+				from = &moved
+			}
+			args := words[position+1:]
+			if viaXargs {
+				args = append(append([]string{}, args...), k.a.addDyn("$XARGS"))
+			}
+			reset()
+			k.emit(args, from, env, strings.Replace(tool, "hub", "git", 1))
+			return
+		}
+		if shells[tool] && shellAt < 0 {
+			shellAt = position
+		}
+		if resetters[tool] {
+			resets = true
+		}
+		if resets && (word == "-E" || word == "-m" || strings.HasPrefix(word, "--preserve-env")) {
+			preserves = true
+		}
+		switch {
+		case tool == "xargs":
+			viaXargs = true
+		case tool == "env":
+			inEnv = true
+		case tool == "sudo":
+			inSudo = true
+		case tool == "exec":
+			inExec = true
+		case inExec && word == "-a":
+			skip = true
+		case inExec && shellCFlag.MatchString(word):
+			env.clear = true
+		case inEnv && (word == "--chdir" || strings.HasPrefix(word, "--chdir=") || envChdirFlag.MatchString(word)):
+			chdir = true
+		case inSudo && (word == "--chdir" || strings.HasPrefix(word, "--chdir=") || sudoChdirFlag.MatchString(word)):
+			chdir = true
+		case inEnv:
+			switch word {
+			case "-i", "--ignore-environment", "-":
+				env.clear = true
+			case "-u", "--unset":
+				if position+1 < len(words) && (words[position+1] == claudeCode || hasDyn(words[position+1])) {
+					env.clear = true
+				}
+				skip = true
+			case "-u" + claudeCode, "--unset=" + claudeCode:
+				env.clear = true
+			default:
+				if startsDyn(word) || ((strings.HasPrefix(word, "-u") || strings.HasPrefix(word, "--unset=")) && hasDyn(word)) {
+					env.clear = true
+				}
+				env.noteWord(word)
+			}
+		}
+		text := k.a.raw(word)
+		if inEnv {
+			text = envText(text)
+		}
+		if hasSpace.MatchString(text) {
+			reset()
+			k.script(text, inherit(st, env, chdir))
+		}
+	}
+	if shellAt >= 0 && st.piped && (viaXargs || readsPipedScript(words[shellAt:], st, nil)) {
+		giveUp("a wrapped shell that runs a script it reads from a pipe")
+	}
+	for position, w := range words[1:] {
+		if hasDyn(w) {
+			k.dynamicWord(words[position+1:])
+		}
+	}
+}
+
+func (k *walker) dynamicWord(words []string) {
+	if k.a.pushMentioned {
+		giveUp("a command word built at run time in a command that mentions push")
+	}
+	k.dynamicCall(words[1:])
+}
+
+// dynamicCall refuses the words that follow a word built at run time (which may be gh or git) when
+// they spell a pull request, an API call that may open one, or a push around the hooks.
+func (k *walker) dynamicCall(rest []string) {
+	for index, w := range rest {
+		if w != "push" && w != "send-pack" {
+			continue
+		}
+		if reasons, _ := pushReasonsOf(w, rest[index+1:], &state{}, &envFx{}); len(reasons) > 0 {
+			giveUp("a command word built at run time followed by a push around the hooks")
+		}
+	}
+	literalAPI, runTimeWord, prSeen := false, false, false
+	for _, w := range rest {
+		if prSeen && (w == "create" || w == "new" || w == "ready" || hasDyn(w)) {
+			giveUp("a command word built at run time followed by `pr create`")
+		}
+		prSeen = prSeen || w == "pr" || hasDyn(w)
+		literalAPI = literalAPI || w == "api"
+		runTimeWord = runTimeWord || hasDyn(w)
+	}
+	if literalAPI || runTimeWord {
+		if h := k.ghHit(rest); h != nil {
+			giveUp("a command word built at run time followed by a gh call that opens a pull request")
+		}
+	}
+	if !literalAPI && !runTimeWord {
+		return
+	}
+	for _, w := range rest {
+		text := k.a.raw(w)
+		pulls := apiGraphQL.MatchString(text) || apiPullsPath.MatchString(k.apiPath(w))
+		if pulls || (literalAPI && sendingWord.MatchString(text)) {
+			giveUp("a command word built at run time followed by an API call that may open a pull request")
+		}
+	}
+}
+
+func (k *walker) emit(args []string, st *state, env *envFx, tool string) {
+	if tool == "gh" {
+		h := k.ghHit(args)
+		if h == nil {
+			return
+		}
+		if h.repo == "" {
+			switch {
+			case env.ghRepoSet && env.ghRepo != "":
+				h.repo = env.ghRepo
+			case st.ghRepoSet:
+				h.repo = st.ghRepo
+			}
+		}
+		h.envRepo = k.a.ghRepoMentioned || env.ghRepoSet
+		h.repo, h.head, h.target = k.a.raw(h.repo), k.a.raw(h.head), k.a.raw(h.target)
+		k.a.add(h, st.cwd, st.cwdKnown && !env.gitDir && !st.gitDir)
+		return
+	}
+	if h, cwd, known := k.gitHit(args, st, env); h != nil {
+		k.a.add(h, cwd, known)
+	}
+}

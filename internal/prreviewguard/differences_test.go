@@ -5,8 +5,8 @@ package prreviewguard
 // is the justification. Every other corpus case behaves exactly as the Python guard's suite expects.
 func init() {
 	const (
-		heredocIsData = "a here-document body is data: its text is not a command, and a quoted delimiter " +
-			"also keeps $( ) and backticks in it from running"
+		dataConsumer = "git commit -F - takes the here-document as the text of the message, so what it says is " +
+			"data: the guard reads a here-document as shell for every consumer but the ones it knows read data"
 		parsedNotGuessed = "the parser reads `a[1<<X]=1` and `${x:1<<X}` as the arithmetic shift they are, so " +
 			"the lines after them are separate commands and the call is judged where it runs"
 		singleQuoted = "inside single quotes `$`, a backtick and `$(( ))` are plain characters, so the endpoint " +
@@ -15,19 +15,7 @@ func init() {
 			"the parser knows where the commands are"
 	)
 	for name, why := range map[string]string{
-		"a heredoc body mentioning gh pr create is refused, not trusted":                               heredocIsData,
-		"a heredoc body mentioning gh pr create is refused even from a reviewed clone":                 heredocIsData,
-		"REFUSE quoted heredoc in a commit message, body names a call":                                 heredocIsData,
-		"REFUSE quoted heredoc in a commit message, body names a push around the hooks":                heredocIsData,
-		"REFUSE quoted here-document in a commit message, body in backticks and $( )":                  heredocIsData,
-		"REFUSE quoted here-document, commit -F -, body in backticks and $( )":                         heredocIsData,
-		"REFUSE double-quoted here-document delimiter, body in $( )":                                   heredocIsData,
-		"REFUSE backslash-quoted here-document delimiter, body in $( )":                                heredocIsData,
-		"REFUSE heredoc body with an apostrophe, then a call":                                          heredocIsData,
-		"REFUSE quoted here-document, body in backticks":                                               heredocIsData,
-		"REFUSE double-quoted here-document delimiter, body in backticks":                              heredocIsData,
-		"REFUSE quoted here-document, backticks inside a line":                                         heredocIsData,
-		"REFUSE a commit message heredoc that mentions push and has an apostrophe":                     heredocIsData,
+		"REFUSE quoted here-document, commit -F -, body in backticks and $( )":                         dataConsumer,
 		"REFUSE shift in an array subscript, then a call":                                              parsedNotGuessed,
 		"REFUSE shift in a parameter expansion, then a call":                                           parsedNotGuessed,
 		"REFUSE gh api endpoint as the server reads it: a variable followed by a slash and a query":    singleQuoted,

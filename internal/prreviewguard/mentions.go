@@ -17,6 +17,11 @@ var (
 	wordSendPack = regexp.MustCompile(`\bsend-pack\b`)
 	wordPush     = regexp.MustCompile(`(?i)\bpush\b`)
 	wordEnvExec  = regexp.MustCompile(`(?i)\b(?:env|exec)\b`)
+	wordResetGit = regexp.MustCompile(`\b(?:sudo|doas|su|runuser)\b[^;&|\n]*\bgit\b`)
+	wordAlias    = regexp.MustCompile(`\balias\b`)
+	wordConfig   = regexp.MustCompile(`\bconfig\b|(?:^|\s)-c\b|--config-env`)
+	configHint   = regexp.MustCompile(`(?i)\bincludeif\.|\binclude\.|\btemplatedir\b|\balias\.[a-z]`)
+	specialSyn   = regexp.MustCompile("[{*?\\[]|\\$'")
 	percentCode  = regexp.MustCompile(`%[0-9A-Fa-f]{2}`)
 	dynamicChars = regexp.MustCompile("[$`]")
 	dynamicLead  = regexp.MustCompile("^[ \t({!]*(?:[A-Za-z_][A-Za-z0-9_]*=\\S*[ \t]+)*[$`]")
@@ -29,15 +34,63 @@ var (
 		`|\bconfig\s+(?:--\S+\s+)*alias\.`)
 )
 
+const (
+	maxBraceWords  = 64
+	maxBraceRounds = 8
+)
+
+var braceGroup = regexp.MustCompile(`\{[^{}]*,[^{}]*\}`)
+
+// expandBraceToken is the words a brace expansion makes of one word, joined by spaces; a word with no
+// group, or that would make more than maxBraceWords, is returned as it is.
+func expandBraceToken(token string) string {
+	if !strings.Contains(token, "{") {
+		return token
+	}
+	words := []string{token}
+	for round := 0; round < maxBraceRounds; round++ {
+		var next []string
+		changed := false
+		for _, word := range words {
+			loc := braceGroup.FindStringIndex(word)
+			if loc == nil {
+				next = append(next, word)
+				continue
+			}
+			changed = true
+			for _, option := range strings.Split(word[loc[0]+1:loc[1]-1], ",") {
+				next = append(next, word[:loc[0]]+option+word[loc[1]:])
+			}
+		}
+		if len(next) > maxBraceWords {
+			return token
+		}
+		words = next
+		if !changed {
+			break
+		}
+	}
+	return strings.Join(words, " ")
+}
+
+var wordToken = regexp.MustCompile(`\S+`)
+
+// hintText is the command as the cheap first look reads it: ANSI-C quotes, quotes and backslashes
+// removed, and every brace expansion written out, so `p"u"sh`, `p$'u'sh` and `p{u,u}sh` all show up
+// as push.
+func hintText(command string) string {
+	return wordToken.ReplaceAllStringFunc(quoteChars.Replace(strings.ReplaceAll(command, "$'", "'")), expandBraceToken)
+}
+
 func pushHint(flat string) bool {
-	return wordPush.MatchString(flat) || bypassHint.MatchString(flat)
+	return wordPush.MatchString(flat) || wordSendPack.MatchString(flat) || bypassHint.MatchString(flat)
 }
 
 // mentions is the cheap first look at a command, on the text with quotes and backslashes removed so
 // `p"r" cr""eate` still shows up. A command that does not parse is refused only when this is true, so
 // a parser fault never blocks an ordinary Bash call; a command that parses is read only when it is true.
 func mentions(command string) bool {
-	flat := quoteChars.Replace(command)
+	flat := hintText(command)
 	switch {
 	case wordPR.MatchString(flat) && wordCreate.MatchString(flat):
 		return true
@@ -46,6 +99,19 @@ func mentions(command string) bool {
 	case wordAPI.MatchString(flat) && (wordPulls.MatchString(flat) || wordGraphQL.MatchString(flat)):
 		return true
 	case wordSendPack.MatchString(flat):
+		return true
+	}
+	if (wordGit.MatchString(flat) || wordGH.MatchString(flat)) && specialSyn.MatchString(command) {
+		return true
+	}
+	if (wordPush.MatchString(flat) || wordPulls.MatchString(flat) || wordGraphQL.MatchString(flat) || wordPR.MatchString(flat)) &&
+		specialSyn.MatchString(command) {
+		return true
+	}
+	if wordGH.MatchString(flat) && wordAlias.MatchString(flat) {
+		return true
+	}
+	if wordGit.MatchString(flat) && configHint.MatchString(flat) {
 		return true
 	}
 	segments := segmentSplit.Split(flat, -1)
@@ -58,19 +124,14 @@ func mentions(command string) bool {
 		if !dynamicChars.MatchString(segment) {
 			continue
 		}
-		gh := wordGH.FindStringIndex(segment)
-		if gh == nil {
-			continue
-		}
-		pr := wordPR.FindStringIndex(segment[gh[1]:])
-		if pr != nil && dynamicChars.MatchString(segment[gh[1]+pr[1]:]) {
+		if wordGH.MatchString(segment) || (wordGit.MatchString(segment) && wordConfig.MatchString(segment)) {
 			return true
 		}
 	}
 	if !pushHint(flat) {
 		return false
 	}
-	if bypassHint.MatchString(flat) || wordEnvExec.MatchString(flat) {
+	if bypassHint.MatchString(flat) || wordEnvExec.MatchString(flat) || wordResetGit.MatchString(flat) {
 		return true
 	}
 	for _, segment := range segments {

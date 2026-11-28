@@ -220,6 +220,12 @@ func (k *walker) ghHit(args []string) *hit {
 	case positionals[0] == "api":
 		return k.apiHit(args)
 	case positionals[0] == "alias":
+		if len(positionals) > 1 && positionals[1] == "import" {
+			giveUp("gh alias import defines commands this hook cannot read")
+		}
+		if len(positionals) > 1 && positionals[1] == "set" && ghAliasUnreadable(args, positionals[2:]) {
+			giveUp("gh alias set defines a command that may open a pull request or run a shell command")
+		}
 		for _, arg := range positionals {
 			text := k.a.raw(arg)
 			if aliasPR.MatchString(text) || apiGraphQL.MatchString(text) {

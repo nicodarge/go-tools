@@ -89,8 +89,8 @@ func buildAll(fx *fixture) {
 	for index, origin := range []string{
 		"git@github.com:nicodarge/{name}.git", "ssh://git@github.com/nicodarge/{name}",
 		"https://user:token@github.com/nicodarge/{name}", "https://github.com/NicoDarge/{name}.git",
-		"https://github.com/nicodarge/{name}/", "git@github-nico:nicodarge/{name}.git",
-		"ssh://git@github-nico/nicodarge/{name}", "ssh://git@github-nico:2222/nicodarge/{name}.git",
+		"https://github.com/nicodarge/{name}/", "git@github-alt:nicodarge/{name}.git",
+		"ssh://git@github-alt/nicodarge/{name}", "ssh://git@github-alt:2222/nicodarge/{name}.git",
 		"git@gitlab.com:nicodarge/{name}.git",
 	} {
 		fx.build("origin_"+strconv.Itoa(index), origin)
@@ -98,13 +98,13 @@ func buildAll(fx *fixture) {
 	for index, origin := range []string{
 		"https://github.com/someone/{name}.git", "https://github.com/nicodarge-fork/{name}.git",
 		"https://github.com.example.invalid/nicodarge/{name}.git", "https://notgithub.com/nicodarge/{name}.git",
-		"https://github.com/someone/nicodarge/{name}.git", "git@github-nico:someone/{name}.git",
-		"git@github-nico:nicodarge-fork/{name}.git", "ssh://deploy@github-nico/nicodarge/{name}.git",
-		"ssh://git@github-nico/someone/{name}.git",
+		"https://github.com/someone/nicodarge/{name}.git", "git@github-alt:someone/{name}.git",
+		"git@github-alt:nicodarge-fork/{name}.git", "ssh://deploy@github-alt/nicodarge/{name}.git",
+		"ssh://git@github-alt/someone/{name}.git",
 	} {
 		fx.build("foreign_"+strconv.Itoa(index), origin)
 	}
-	fx.build("origin_alias", "git@github-nico:nicodarge/{name}.git")
+	fx.build("origin_alias", "git@github-alt:nicodarge/{name}.git")
 	fx.bareGit("init", "-q", filepath.Join(fx.tmp, "no_origin"))
 	if err := os.Mkdir(filepath.Join(fx.tmp, "plain_dir"), 0o750); err != nil {
 		fx.t.Fatal(err)

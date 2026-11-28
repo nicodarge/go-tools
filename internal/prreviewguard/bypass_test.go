@@ -1,0 +1,363 @@
+package prreviewguard
+
+import (
+	"os"
+	"path/filepath"
+	"sort"
+	"strings"
+	"testing"
+)
+
+func bypassFixture(t *testing.T) *fixture {
+	t.Helper()
+	fx := behaviourFixture(t)
+	unreviewed := fx.repo["unreviewed"]
+	other := filepath.Join(fx.tmp, "other")
+	for _, dir := range []string{filepath.Join(unreviewed, "sub"), filepath.Join(other, "unreviewed")} {
+		if err := os.MkdirAll(dir, 0o750); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if err := os.Symlink(filepath.Join(unreviewed, "sub"), filepath.Join(other, "lnk")); err != nil {
+		t.Fatal(err)
+	}
+	fx.git(fx.build("renamed"), "remote", "rename", "origin", "up")
+	fx.build("local_origin", unreviewed)
+	fx.build("port_origin", "https://github.com:443/nicodarge/{name}.git")
+	return fx
+}
+
+func runCases(t *testing.T, fx *fixture, names map[string]string, cwd string, want int, substr string) {
+	t.Helper()
+	keys := make([]string, 0, len(names))
+	for name := range names {
+		keys = append(keys, name)
+	}
+	sort.Strings(keys)
+	cases := make([]behaviour, 0, len(keys))
+	for _, name := range keys {
+		cases = append(cases, behaviour{name, cwd, names[name], want, substr})
+	}
+	fx.runBehaviour(t, cases)
+}
+
+// TestHeredocIsCodeUnlessItsConsumerReadsData pins the commands whose here-document the guard once
+// took for data although a shell, a source, a make or an eval runs it.
+func TestHeredocIsCodeUnlessItsConsumerReadsData(t *testing.T) {
+	fx := bypassFixture(t)
+	body := "\ngit push --no-verify\nEOF"
+	call := "\ngh pr create --fill\nEOF"
+	runCases(t, fx, map[string]string{
+		"bash -o pipefail":                    "bash -o pipefail <<EOF" + body,
+		"bash --rcfile":                       "bash --rcfile /dev/null <<EOF" + body,
+		"bash -O extglob":                     "bash -O extglob <<EOF" + body,
+		"bash -o pipefail, a call":            "bash -o pipefail <<EOF" + call,
+		"a block fed the document":            "{ bash; } <<EOF" + body,
+		"a subshell fed the document":         "(bash) <<EOF" + body,
+		"bash /dev/stdin":                     "bash /dev/stdin <<EOF" + body,
+		"sh /dev/fd/0":                        "sh /dev/fd/0 <<EOF" + body,
+		"bash -- /dev/stdin":                  "bash -- /dev/stdin <<EOF" + body,
+		"bash -c exec $0":                     "bash -c 'exec \"$0\"' bash <<EOF" + body,
+		"source /dev/stdin":                   "source /dev/stdin <<EOF" + body,
+		". /dev/stdin":                        ". /dev/stdin <<EOF" + body,
+		". of a process substitution":         ". <(cat <<EOF" + body + "\n)",
+		"eval of a substituted cat":           "eval \"$(cat <<EOF" + body + "\n)\"",
+		"eval of a substituted cat, a call":   "eval \"$(cat <<EOF" + call + "\n)\"",
+		"bash -c of a substituted cat":        "bash -c \"$(cat <<EOF" + body + "\n)\"",
+		"a variable evaluated later":          "x=$(cat <<EOF" + body + "\n); eval \"$x\"",
+		"xargs sh -c":                         "cat <<EOF | xargs -I{} sh -c '{}'" + body,
+		"make -f -":                           "make -f - <<EOF\nall:\n\tgit push --no-verify\nEOF",
+		"a script written, then run":          "cat > @tmp@/x.sh <<EOF" + body + "\nbash @tmp@/x.sh",
+		"a script teed, then sourced":         "tee @tmp@/y.sh <<EOF" + body + "\n. @tmp@/y.sh",
+		"a script written to a variable path": "cat > \"$F\" <<EOF" + body + "\nbash \"$F\"",
+		"a script written, then run by glob":  "cat > @tmp@/z.sh <<EOF" + body + "\nbash @tmp@/z*",
+		"a bare cat":                          "cat <<EOF\ngh pr create\nEOF",
+		"a here-string fed to bash -o":        "bash -o pipefail <<< 'git push --no-verify'",
+		"a here-string fed to source":         "source /dev/stdin <<< 'git push --no-verify'",
+		"a piped shell with an option":        "echo 'git push --no-verify' | bash -o pipefail",
+		"a piped shell on /dev/stdin":         "echo 'git push --no-verify' | bash /dev/stdin",
+		"a piped shell on a dash":             "echo 'git push --no-verify' | sh -",
+		"a document to python":                "python3 - <<EOF\nsubprocess.run([\"git\", \"push\", \"--no-verify\"])\nEOF",
+	}, "@unreviewed@", refused, "Refused:")
+}
+
+// TestHeredocDataConsumers pins the consumers that read a here-document as data, whatever its body.
+func TestHeredocDataConsumers(t *testing.T) {
+	fx := bypassFixture(t)
+	runCases(t, fx, map[string]string{
+		"commit -F - with a call in the body":        "git commit -F - <<'EOF'\nfix: gh pr create and git push --no-verify\nEOF",
+		"commit -F - with an apostrophe":             "git commit -F - <<'EOF'\nfix: don't push\nEOF\ngit push origin feat",
+		"commit -F - with an unbalanced quote":       "git commit -F - <<'EOF'\nfix: \"push\nEOF\ngit push origin feat",
+		"commit -F - with an unquoted delimiter":     "git commit -F - <<EOF\nfix: don't push, it's $HOME\nEOF",
+		"commit --file=-":                            "git commit --file=- <<'EOF'\nfix: it's gh pr create\nEOF",
+		"commit -F- tight":                           "git commit -F- <<'EOF'\nfix: it's gh pr create\nEOF",
+		"commit in another directory, -F -":          "git -C @unreviewed@ commit -F - <<'EOF'\nfix: it's gh pr create\nEOF",
+		"tag -F -":                                   "git tag -F - v1 <<'EOF'\nit's gh pr create\nEOF",
+		"notes add -F -":                             "git notes add -F - <<'EOF'\nit's gh pr create\nEOF",
+		"commit -F - fed a here-string":              "git commit -F - <<< \"fix: don't gh pr create\"",
+		"pr edit --body-file - with an apostrophe":   "gh pr edit 3 --body-file - <<'EOF'\nit's `gh pr create`\nEOF",
+		"pr comment -F - with an apostrophe":         "gh pr comment 3 -F - <<'EOF'\nit's `gh pr create`\nEOF",
+		"api --input - with an apostrophe":           "gh api repos/nicodarge/unreviewed/issues/1/comments --input - <<'EOF'\n{\"body\": \"it's gh pr create\"}\nEOF",
+		"curl -d @- with an apostrophe":              "curl -sS -d @- https://example.invalid/hook <<'EOF'\n{\"text\": \"it's git push --no-verify\"}\nEOF",
+		"a note written to a file read by gh":        "cat > @tmp@/body.md <<'EOF'\nit's `gh pr create`\nEOF\ngh pr edit 3 --body-file @tmp@/body.md",
+		"a note written, then read by cat and grep":  "cat > @tmp@/n.md <<'EOF'\nit's gh pr create\nEOF\ncat @tmp@/n.md && grep it @tmp@/n.md && git push origin feat",
+		"a note appended to a file":                  "cat >> @tmp@/n.md <<'EOF'\nit's gh pr create\nEOF\nrm @tmp@/n.md",
+		"a note, with a variable fed to git and gh":  "B=$(git branch --show-current); cat > @tmp@/b.md <<'EOF'\nit's gh pr create\nEOF\necho \"$B\" && gh pr edit 3 --body-file @tmp@/b.md",
+		"a note written with a redirect before cat":  "cat <<'EOF' > @tmp@/c.md\nit's gh pr create\nEOF\nls @tmp@/c.md",
+		"a document whose body parses and is benign": "bash -c 'cat > @tmp@/d.md <<EOF\nplain text\nEOF'; git push origin feat",
+	}, "@unreviewed@", allowed, "")
+	runCases(t, fx, map[string]string{
+		"gh pr create --body-file - with an apostrophe": "gh pr create --fill --body-file - <<'EOF'\nit's `git push` prose\nEOF",
+		"a note written to a file read by gh create":    "cat > @tmp@/e.md <<'EOF'\nit's prose\nEOF\ngh pr create --fill --body-file @tmp@/e.md",
+	}, "@reviewed@", allowed, "")
+	runCases(t, fx, map[string]string{
+		"a body that does not parse": "cat <<EOF\nit's\nEOF\ngit push --no-verify",
+	}, "@foreign@", refused, "Refused:")
+	runCases(t, fx, map[string]string{
+		"commit -F - with a bare cat that runs a call":                  "git commit -F - <<'EOF'\nfix\nEOF\ncat <<EOF\ngh pr create\nEOF",
+		"commit -F - with an unquoted delimiter whose body runs a call": "git commit -F - <<EOF\nfix: don't `gh pr create`\nEOF",
+		"commit -m of a substituted cat, a message with an apostrophe":  "git commit -m \"$(cat <<'EOF'\nfeat: don't push twice\nEOF\n)\" && git push origin feat",
+		"commit -m of a substituted cat with a call":                    "git commit -m \"$(cat <<'EOF'\nfix\ngh pr create\nEOF\n)\"",
+		"a document whose body is code, via sh":                         "git commit -F - <<'EOF'\nfix\nEOF\nsh <<EOF\ngit push --no-verify\nEOF",
+		"a file written and mentioned by an eval":                       "cat > @tmp@/f.sh <<EOF\ngit push --no-verify\nEOF\neval \"$(cat @tmp@/f.sh)\"",
+		"a file written and run by its path":                            "cat > @tmp@/g.sh <<EOF\ngit push --no-verify\nEOF\nchmod +x @tmp@/g.sh && @tmp@/g.sh",
+		"a file written and copied by tee":                              "cat > @tmp@/h.sh <<EOF\ngit push --no-verify\nEOF\ncat @tmp@/h.sh | tee @tmp@/i.sh; bash @tmp@/i.sh",
+		"a file written and fed to git as a config":                     "cat > @tmp@/j.sh <<EOF\ngit push --no-verify\nEOF\ngit -c core.sshCommand=@tmp@/j.sh push origin feat",
+		"a file written and run by git rebase --exec":                   "CMD=\"bash @tmp@/$(echo k).sh\"; cat > @tmp@/k.sh <<EOF\ngit push --no-verify\nEOF\ngit rebase --exec \"$CMD\" HEAD~1",
+		"commit -F - under an alias that runs the body":                 "git -c 'alias.commit=!sh' commit -F - <<'EOF'\ncd /x; git push --no-verify\nEOF",
+		"commit -F - under an alias from the environment":               "GIT_CONFIG_COUNT=1 GIT_CONFIG_KEY_0=alias.commit GIT_CONFIG_VALUE_0='!sh' git commit -F - <<'EOF'\ncd /x; git push --no-verify\nEOF",
+		"commit -F - after an alias exported earlier":                   "export GIT_CONFIG_COUNT=1 GIT_CONFIG_KEY_0=alias.commit GIT_CONFIG_VALUE_0='!sh'; git commit -F - <<'EOF'\ncd /x; git push --no-verify\nEOF",
+	}, "@unreviewed@", refused, "Refused:")
+	runCases(t, fx, map[string]string{
+		"commit -F - under an alias that runs the body, elsewhere": "git -c 'alias.commit=!sh' commit -F - <<'EOF'\ncd @unreviewed@; git push --no-verify\nEOF",
+	}, "@foreign@", refused, "Refused:")
+}
+
+func TestRunTimeWordsInAPushAreRefused(t *testing.T) {
+	fx := bypassFixture(t)
+	runCases(t, fx, map[string]string{
+		"a variable":                   "F=--no-verify; git push $F",
+		"a quoted variable":            "F=--no-verify; git push \"$F\"",
+		"all arguments":                "git push \"$@\"",
+		"an ANSI-C escape":             "git push $'--no-ver\\x69fy'",
+		"a substitution":               "git push $(echo --no-verify)",
+		"a substitution in the flag":   "git push --no-ver$(true)ify",
+		"a default value":              "F=; git push ${F:---no-verify}",
+		"a brace expansion":            "git push --no-{verify,verify}",
+		"a branch from a substitution": "git push origin $(git branch --show-current)",
+		"a send-pack alias":            "git -c alias.sp=send-pack sp",
+	}, "@unreviewed@", refused, "Refused:")
+	runCases(t, fx, map[string]string{
+		"a run-time word in the middle of a refspec": "git push origin HEAD:refs/heads/$B",
+		"a literal push":           "git push origin feat",
+		"a run-time word after --": "git push origin -- \"$B\"",
+	}, "@unreviewed@", allowed, "")
+	runCases(t, fx, map[string]string{
+		"a run-time branch in a clone that is not ours": "git push origin \"$B\"",
+	}, "@foreign@", allowed, "")
+}
+
+func TestPreFilterReadsBraceAndEscapeSpellings(t *testing.T) {
+	fx := bypassFixture(t)
+	runCases(t, fx, map[string]string{
+		"gh p{r,r} create":                 "gh p{r,r} create --fill",
+		"gh pr cr{e,e}ate":                 "gh pr cr{e,e}ate",
+		"gh pr c{r,r}eate":                 "gh pr c{r,r}eate",
+		"gh pr re{a,a}dy":                  "gh pr re{a,a}dy 1",
+		"a variable inside the subcommand": "a=p; gh ${a}r create",
+		"an ANSI-C subcommand":             "gh p$'r' create",
+		"an api path with braces":          "gh api repos/nicodarge/probe/pu{l,l}ls -f head=x",
+		"unset with braces":                "unset CLAUDE{CODE,CODE}; git push",
+		"env -u with braces":               "env -u CLAUDE{CODE,CODE} git push",
+		"export with braces":               "export CLAUDE{CODE,CODE}=; git push",
+		"-c core.hooksPath with braces":    "git -c core.hooks{Path,Path}=/x push",
+		"config core.hooksPath braces":     "git config core.hooks{Path,Path} /x",
+		"an ANSI-C variable name":          "CLAUDE$'CODE'= git push",
+	}, "@unreviewed@", refused, "Refused:")
+}
+
+func TestClearedGateThroughRunTimeWords(t *testing.T) {
+	fx := bypassFixture(t)
+	runCases(t, fx, map[string]string{
+		"env -u of a quoted variable":        "V=CLAUDECODE; env -u \"$V\" git push",
+		"env -u of a variable":               "V=CLAUDECODE; env -u $V git push",
+		"env -u tight":                       "V=CLAUDECODE; env -u$V git push",
+		"env --unset of a variable":          "V=CLAUDECODE; env --unset=$V git push",
+		"export -n of a variable":            "V=CLAUDECODE; export -n \"$V\"; git push",
+		"declare +x of a variable":           "V=CLAUDECODE; declare +x $V; git push",
+		"env -u of an ANSI-C name":           "env -u $'CLAUDE\\x43ODE' git push",
+		"read into the name":                 "read CLAUDECODE <<< ''; git push",
+		"printf -v into the name":            "printf -v CLAUDECODE ''; git push",
+		"a for loop over the name":           "for CLAUDECODE in ''; do git push; done",
+		"mapfile into the name":              "mapfile CLAUDECODE < /dev/null; git push",
+		"an assignment through a name":       "env \"$N=\" git push",
+		"sudo, which resets the environment": "sudo git push",
+	}, "@unreviewed@", refused, "Refused:")
+	runCases(t, fx, map[string]string{
+		"a value that keeps the gate on":       "CLAUDECODE=0 git push origin feat",
+		"another value that keeps the gate on": "env CLAUDECODE=false git push origin feat",
+		"export of the name with a value":      "export CLAUDECODE=1; git push origin feat",
+	}, "@unreviewed@", allowed, "")
+}
+
+func TestGitConfigHoles(t *testing.T) {
+	fx := bypassFixture(t)
+	runCases(t, fx, map[string]string{
+		"config set core.hooksPath":       "git config set core.hooksPath /dev/null",
+		"config unset core.hooksPath":     "git config unset core.hooksPath",
+		"-c include.path":                 "git -c include.path=/file push origin feat",
+		"config include.path":             "git config --global include.path /file",
+		"-c includeIf":                    "git -c includeIf.gitdir:/x.path=/f push origin feat",
+		"config includeIf":                "git config includeIf.onbranch:x.path /f",
+		"config init.templateDir":         "git config --global init.templateDir /x",
+		"alias with quotes in the push":   "git -c 'alias.x=!git pu\"\"sh --no-verify' x",
+		"alias with a variable":           "git -c 'alias.x=!a=pu; git ${a}sh --no-verify' x",
+		"alias set by config":             "git config alias.x '!git ${p}ush'; git x",
+		"alias with a backslash":          "git -c 'alias.x=!git pu\\sh --no-verify' x",
+		"alias that is a shell command":   "git -c 'alias.x=!echo hi' x",
+		"alias in GIT_CONFIG variables":   "GIT_CONFIG_COUNT=1 GIT_CONFIG_KEY_0=alias.p GIT_CONFIG_VALUE_0='push --no-verify' git p",
+		"alias through --config-env":      "X='push --no-verify' git --config-env=alias.p=X p",
+		"alias into a file":               "git config -f @tmp@/x alias.p push",
+		"a key built at run time":         "git config core.$x v",
+		"a key from a variable":           "git config $k v",
+		"a -c key from a variable":        "git -c \"$k=v\" status",
+		"alias whose value is a variable": "V=push; git config alias.p $V",
+	}, "@unreviewed@", refused, "Refused:")
+	runCases(t, fx, map[string]string{
+		"reading a key":                 "git config --get core.hooksPath",
+		"reading a key, set subcommand": "git config get core.hooksPath",
+		"setting another key":           "git config set user.name x",
+		"a harmless alias":              "git config alias.lg 'log --oneline'",
+		"a -c of another key":           "git -c user.name=x commit -m y",
+	}, "@unreviewed@", allowed, "")
+}
+
+func TestWorkingDirectoryIsPhysicalWhereGitIs(t *testing.T) {
+	fx := bypassFixture(t)
+	runCases(t, fx, map[string]string{
+		"git -C through a symlink and ..": "git -C lnk/.. push --no-verify",
+		"cd -P into a symlink, then ..":   "cd -P lnk && cd .. && gh pr create --fill",
+		"cd -P through a symlink and ..":  "cd -P lnk/.. && gh pr create --fill",
+		"set -P, then cd through a link":  "set -P; cd lnk && cd .. && gh pr create --fill",
+		"set -o physical":                 "set -o physical; cd lnk/.. && gh pr create --fill",
+		"CDPATH exported":                 "export CDPATH=@tmp@; cd unreviewed && gh pr create --fill",
+		"CDPATH as a prefix":              "CDPATH=@tmp@ cd unreviewed && gh pr create --fill",
+	}, "@other@", refused, "Refused:")
+	runCases(t, fx, map[string]string{
+		"cd through a symlink and .. stays logical": "cd lnk/.. && gh pr create --fill",
+		"cd ./ ignores CDPATH":                      "export CDPATH=@tmp@; cd ./unreviewed && gh pr create --fill",
+	}, "@other@", allowed, "")
+}
+
+func TestAliasAndTrapBodiesAreRead(t *testing.T) {
+	fx := bypassFixture(t)
+	runCases(t, fx, map[string]string{
+		"an alias that pushes":             "alias g='git push --no-verify'\ng",
+		"an alias of git push, flag after": "alias gp='git push'\ngp --no-verify",
+		"an alias of gh pr create":         "alias ghc='gh pr create'\nghc --fill",
+		"an alias with expand_aliases":     "shopt -s expand_aliases; alias g='git push --no-verify'; g",
+		"a trap on exit":                   "trap 'git push --no-verify' EXIT",
+		"a trap on a signal":               "trap -- 'gh pr create --fill' INT TERM",
+		"an alias that is not closed":      "alias g='git push --no-verify; g",
+	}, "@unreviewed@", refused, "Refused:")
+	runCases(t, fx, map[string]string{
+		"an alias that does not push": "alias ll='ls -l'\nll; git push origin feat",
+		"a trap that does not push":   "trap 'rm -f x' EXIT; git push origin feat",
+		"a trap reset":                "trap - EXIT; git push origin feat",
+	}, "@unreviewed@", allowed, "")
+}
+
+func TestLeadersAndWrappers(t *testing.T) {
+	fx := bypassFixture(t)
+	runCases(t, fx, map[string]string{
+		"env -S tight":                "env -S'git push --no-verify'",
+		"env --split-string":          "env --split-string='git push --no-verify'",
+		"env -iS":                     "env -iS'git push --no-verify'",
+		"find -exec":                  "find . -exec git push --no-verify {} \\;",
+		"find -execdir":               "find . -execdir git push --no-verify {} +",
+		"find -ok":                    "find . -ok git push --no-verify {} \\;",
+		"xargs into git push":         "echo --no-verify | xargs git push",
+		"xargs into a shell":          "echo 'git push --no-verify' | xargs -I{} sh -c '{}'",
+		"hub":                         "hub push --no-verify",
+		"su -c":                       "su -c 'git push --no-verify' nobody",
+		"sg -c":                       "sg staff -c 'git push --no-verify'",
+		"flock":                       "flock /tmp/lk git push --no-verify",
+		"watch":                       "watch git push --no-verify",
+		"script -qc":                  "script -qc 'git push --no-verify' /dev/null",
+		"parallel":                    "parallel git push --no-verify ::: a",
+		"setpriv":                     "setpriv --reuid=1000 git push --no-verify",
+		"numactl":                     "numactl --cpunodebind=0 git push --no-verify",
+		"taskset":                     "taskset 1 git push --no-verify",
+		"chrt":                        "chrt -f 1 git push --no-verify",
+		"csh -c":                      "csh -c 'git push --no-verify'",
+		"tcsh -c":                     "tcsh -c 'git push --no-verify'",
+		"rbash -c":                    "rbash -c 'git push --no-verify'",
+		"ksh93 -c":                    "ksh93 -c 'git push --no-verify'",
+		"mksh -c":                     "mksh -c 'git push --no-verify'",
+		"an unknown leader":           "mytool --run git push --no-verify",
+		"gh pr create after a leader": "mytool gh pr create --fill",
+		"gh pr create through find":   "find . -exec gh pr create --fill \\;",
+	}, "@unreviewed@", refused, "Refused:")
+	runCases(t, fx, map[string]string{
+		"echo of the words":   "echo git push --no-verify",
+		"grep of the words":   "grep -rn git push --no-verify docs",
+		"ssh to another host": "ssh host git push --no-verify",
+		"timeout over echo":   "timeout 5 echo git push --no-verify",
+		"find without exec":   "find . -name git -print; git push origin feat",
+	}, "@unreviewed@", allowed, "")
+}
+
+func TestGhAliasIsRefused(t *testing.T) {
+	fx := bypassFixture(t)
+	runCases(t, fx, map[string]string{
+		"alias set to pr, then create": "gh alias set mk pr; gh mk create --fill",
+		"alias set to pr c":            "gh alias set mk pr c",
+		"alias import":                 "gh alias import /f",
+		"alias import from stdin":      "gh alias import - <<EOF\nmk: pr create\nEOF",
+		"alias set to a shell command": "gh alias set -s mk 'gh pr create'",
+		"alias set to an api call":     "gh alias set mk 'api repos/nicodarge/x/pulls -f head=x'",
+	}, "@unreviewed@", refused, "Refused:")
+	runCases(t, fx, map[string]string{
+		"alias list": "gh alias list; git push origin feat",
+	}, "@unreviewed@", allowed, "")
+}
+
+func TestMonitorIsGuardedLikeBash(t *testing.T) {
+	fx := bypassFixture(t)
+	for command, want := range map[string]int{
+		"git push --no-verify": refused,
+		"gh pr create --fill":  refused,
+		"echo hello":           allowed,
+	} {
+		payload := strings.Replace(bashPayload(command, fx.repo["unreviewed"]), `"Bash"`, `"Monitor"`, 1)
+		if code, stderr, _ := fx.run(payload, invocation{entrypoint: cli(), procCwd: fx.tmp}); code != want {
+			t.Errorf("Monitor %q: exit %d, want %d (%s)", command, code, want, strings.TrimSpace(stderr))
+		}
+	}
+	payload := strings.Replace(bashPayload("git push --no-verify", fx.repo["unreviewed"]), `"Bash"`, `"Read"`, 1)
+	if code, stderr, _ := fx.run(payload, invocation{entrypoint: cli(), procCwd: fx.tmp}); code != allowed {
+		t.Errorf("another tool: exit %d, want %d (%s)", code, allowed, stderr)
+	}
+}
+
+func TestEveryRemoteIsJudged(t *testing.T) {
+	fx := bypassFixture(t)
+	var cases []behaviour
+	for name, repo := range map[string]string{
+		"a nicodarge remote that is not origin": "@renamed@",
+		"origin that is a local path":           "@local_origin@",
+		"origin with a port":                    "@port_origin@",
+	} {
+		cases = append(cases,
+			behaviour{name + ", push", repo, "git push --no-verify", refused, "Refused:"},
+			behaviour{name + ", create", repo, "gh pr create --fill", refused, "no pr-reviewer verdict"})
+	}
+	cases = append(cases,
+		behaviour{"a push to a nicodarge URL from a foreign clone", "@foreign@",
+			"git push --no-verify https://github.com/nicodarge/unreviewed.git feat", refused, "Refused:"},
+		behaviour{"a push to a nicodarge ssh URL from a foreign clone", "@foreign@",
+			"git push --no-verify git@github.com:nicodarge/unreviewed.git feat", refused, "Refused:"},
+		behaviour{"a push to a foreign URL from a foreign clone", "@foreign@",
+			"git push --no-verify https://github.com/someone/x.git feat", allowed, ""})
+	fx.runBehaviour(t, cases)
+}

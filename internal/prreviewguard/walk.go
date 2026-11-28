@@ -3,13 +3,15 @@ package prreviewguard
 import (
 	"fmt"
 	"strings"
+	"time"
 
 	"mvdan.cc/sh/v3/syntax"
 )
 
 const (
-	maxSteps = 400000
-	maxDepth = 64
+	maxSteps   = 400000
+	maxDepth   = 64
+	maxEntries = 128
 )
 
 // unreadable is the panic value of a command the guard cannot resolve: a refusal, not a crash.
@@ -24,6 +26,7 @@ type state struct {
 	cwdKnown  bool
 	clear     bool
 	gitCfg    bool
+	gitAlias  bool
 	gitDir    bool
 	ghRepo    string
 	ghRepoSet bool
@@ -47,6 +50,7 @@ func merge(a, b state) state {
 	}
 	out.clear = a.clear || b.clear
 	out.gitCfg = a.gitCfg || b.gitCfg
+	out.gitAlias = a.gitAlias || b.gitAlias
 	out.gitDir = a.gitDir || b.gitDir
 	switch {
 	case a.ghRepoSet && b.ghRepoSet && a.ghRepo != b.ghRepo:
@@ -74,29 +78,49 @@ type analysis struct {
 	entries         []entry
 	keys            map[string]bool
 	funcs           map[string]funcDef
+	aliases         map[string]string
+	expanding       map[string]bool
+	file            *syntax.File
+	deadline        time.Time
 	pushMentioned   bool
 	ghRepoMentioned bool
+	cdpath          bool
+	physical        bool
 	home            string
 	steps           int
 	depth           int
+	prose           int
+}
+
+func entryKey(h *hit, cwd string, known bool) string {
+	return fmt.Sprintf("%s|%q|%s|%s|%s|%v|%v|%s|%v|%v|%q|%v", h.action, h.argv, h.repo, h.head, h.target, h.headSet, h.api,
+		h.reason, h.envRepo, h.ours, cwd, known)
 }
 
 func (a *analysis) add(h *hit, cwd string, known bool) {
-	key := fmt.Sprintf("%s|%q|%s|%s|%s|%v|%v|%s|%v|%q|%v", h.action, h.argv, h.repo, h.head, h.target, h.headSet, h.api, h.reason, h.envRepo, cwd, known)
+	key := entryKey(h, cwd, known)
 	if a.keys[key] {
 		return
 	}
 	a.keys[key] = true
+	if len(a.entries) >= maxEntries {
+		giveUp("too many calls to judge (more than %d)", maxEntries)
+	}
 	a.entries = append(a.entries, entry{hit: h, cwd: cwd, cwdKnown: known})
 }
 
 type walker struct {
-	a   *analysis
-	src string
+	a    *analysis
+	src  string
+	root bool
+}
+
+func parseShell(text string) (*syntax.File, error) {
+	return syntax.NewParser(syntax.Variant(syntax.LangBash)).Parse(strings.NewReader(text), "")
 }
 
 func (a *analysis) parse(text string) *syntax.File {
-	file, err := syntax.NewParser(syntax.Variant(syntax.LangBash)).Parse(strings.NewReader(text), "")
+	file, err := parseShell(text)
 	if err != nil {
 		giveUp("the command does not parse (%v)", err)
 	}
@@ -107,6 +131,9 @@ func (k *walker) tick() {
 	k.a.steps++
 	if k.a.steps > maxSteps {
 		giveUp("the command is too large to read")
+	}
+	if k.a.steps%256 == 0 && time.Now().After(k.a.deadline) {
+		giveUp("%s", errDeadline)
 	}
 }
 
@@ -175,6 +202,7 @@ func (k *walker) inner(s *syntax.Stmt, st *state) bool {
 	for _, r := range s.Redirs {
 		k.subs(r, st)
 	}
+	k.stdinBodies(s, st)
 	if s.Cmd == nil {
 		return true
 	}
@@ -304,6 +332,9 @@ func (k *walker) whileClause(c *syntax.WhileClause, st *state) {
 
 func (k *walker) forClause(c *syntax.ForClause, st *state) {
 	k.subs(c.Loop, st)
+	if loop, ok := c.Loop.(*syntax.WordIter); ok && loop.Name != nil && loop.Name.Value == claudeCode {
+		st.clear = true
+	}
 	start := *st
 	body := start
 	k.stmtList(c.Do, &body)
@@ -352,9 +383,12 @@ func (k *walker) callFunc(def funcDef, st *state) {
 	nk.stmt(def.body, st)
 }
 
+const claudeCode = "CLAUDECODE"
+
 type envFx struct {
 	clear     bool
 	gitCfg    bool
+	gitAlias  bool
 	gitDir    bool
 	ghRepo    string
 	ghRepoSet bool
@@ -363,7 +397,7 @@ type envFx struct {
 func (e *envFx) note(name, value string) {
 	name = strings.TrimSuffix(name, "+")
 	switch {
-	case name == "CLAUDECODE":
+	case name == claudeCode:
 		if value == "" || hasDyn(value) {
 			e.clear = true
 		}
@@ -371,6 +405,9 @@ func (e *envFx) note(name, value string) {
 		e.ghRepo, e.ghRepoSet = value, true
 	case gitConfigEnv.MatchString(name):
 		e.gitCfg = true
+		if riskyConfigText(value) {
+			e.gitAlias = true
+		}
 	case name == "GIT_DIR" || name == "GIT_WORK_TREE":
 		e.gitDir = true
 	}
@@ -394,6 +431,7 @@ func splitAssignment(word string) (name, value string, ok bool) {
 func fold(e *envFx, st *state) {
 	st.clear = st.clear || e.clear
 	st.gitCfg = st.gitCfg || e.gitCfg
+	st.gitAlias = st.gitAlias || e.gitAlias
 	st.gitDir = st.gitDir || e.gitDir
 	if e.ghRepoSet {
 		st.ghRepo, st.ghRepoSet = e.ghRepo, true
@@ -434,7 +472,11 @@ func (k *walker) decl(c *syntax.DeclClause, st *state) {
 	for _, arg := range c.Args {
 		switch {
 		case arg.Name == nil:
-			words = append(words, k.word(arg.Value))
+			word := k.word(arg.Value)
+			if hasDyn(word) && strings.Contains(k.a.raw(word), "=") {
+				scoped.clear = true
+			}
+			words = append(words, word)
 		case arg.Naked:
 			words = append(words, arg.Name.Value)
 		default:
@@ -446,23 +488,19 @@ func (k *walker) decl(c *syntax.DeclClause, st *state) {
 			words = append(words, arg.Name.Value+"="+value)
 		}
 	}
-	has := func(w string) bool {
+	names := func(flag string) bool {
+		flagged, runTime := false, false
 		for _, x := range words {
-			if x == w {
-				return true
-			}
+			flagged = flagged || x == flag
+			runTime = runTime || x == claudeCode || hasDyn(x)
 		}
-		return false
+		return flagged && runTime
 	}
 	switch c.Variant.Value {
 	case "export":
-		if has("-n") && has("CLAUDECODE") {
-			scoped.clear = true
-		}
-	case "declare", "typeset":
-		if has("+x") && has("CLAUDECODE") {
-			scoped.clear = true
-		}
+		scoped.clear = scoped.clear || names("-n")
+	case "declare", "typeset", "local":
+		scoped.clear = scoped.clear || names("+x")
 	}
 	fold(scoped, st)
 }

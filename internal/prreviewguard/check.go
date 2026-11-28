@@ -10,7 +10,12 @@ import (
 	"strings"
 )
 
-var originPattern = regexp.MustCompile(`(?i)^(?:https://(?:[^@/]+@)?github\.com/|ssh://git@[^/@\s]+/|git@[^:/@\s]+:)nicodarge/([^/]+?)(?:\.git)?/?$`)
+const (
+	maxRemotes     = 16
+	maxRemoteDepth = 3
+)
+
+var originPattern = regexp.MustCompile(`(?i)^(?:https://(?:[^@/]+@)?github\.com(?::\d+)?/|ssh://git@[^/@\s]+/|git@[^:/@\s]+:)nicodarge/([^/]+?)(?:\.git)?/?$`)
 
 func repoSlug(spec string) string {
 	parts := strings.Split(strings.Trim(strings.TrimSpace(spec), "/"), "/")
@@ -20,7 +25,63 @@ func repoSlug(spec string) string {
 	return ""
 }
 
+type ourRemote struct{ name, slug string }
+
+func isLocalPath(url string) bool {
+	return strings.HasPrefix(url, "/") || strings.HasPrefix(url, "./") || strings.HasPrefix(url, "../") || strings.HasPrefix(url, "file://")
+}
+
+// ourRemotes are the remotes of the clone at cwd that lead to a nicodarge repository, origin first:
+// by a URL, fetch or push, or by a path to another clone on this machine that does.
+func (r *runner) ourRemotes(cwd string, depth int) []ourRemote {
+	code, out := r.git(cwd, "remote")
+	if code != 0 {
+		return nil
+	}
+	names := strings.Fields(out)
+	slices.SortStableFunc(names, func(a, b string) int {
+		switch {
+		case a == "origin" && b != "origin":
+			return -1
+		case b == "origin" && a != "origin":
+			return 1
+		}
+		return 0
+	})
+	var found []ourRemote
+	for _, name := range names[:min(len(names), maxRemotes)] {
+		var urls []string
+		for _, args := range [][]string{{"remote", "get-url", "--all", name}, {"remote", "get-url", "--push", "--all", name}} {
+			if status, text := r.git(cwd, args...); status == 0 {
+				urls = append(urls, strings.Split(text, "\n")...)
+			}
+		}
+		for _, url := range urls {
+			url = strings.TrimSpace(url)
+			if match := originPattern.FindStringSubmatch(url); match != nil {
+				found = append(found, ourRemote{name: name, slug: "nicodarge/" + strings.ToLower(match[1])})
+				break
+			}
+			if !isLocalPath(url) || depth >= maxRemoteDepth {
+				continue
+			}
+			dir := strings.TrimPrefix(url, "file://")
+			if !filepath.IsAbs(dir) {
+				dir = filepath.Join(cwd, dir)
+			}
+			if nested := r.ourRemotes(dir, depth+1); len(nested) > 0 {
+				found = append(found, ourRemote{name: name, slug: nested[0].slug})
+				break
+			}
+		}
+	}
+	return found
+}
+
 func (r *runner) checkBypass(h *hit, cwd string, known bool) string {
+	if h.ours {
+		return h.reason
+	}
 	if !known {
 		return h.reason + " It runs in a directory this hook cannot determine (a cd or -C to a variable, a " +
 			"substitution, `cd -`, a path that does not exist, or popd); use a literal existing path."
@@ -28,7 +89,7 @@ func (r *runner) checkBypass(h *hit, cwd string, known bool) string {
 	if code, _ := r.git(cwd, "rev-parse", "--show-toplevel"); code != 0 {
 		return ""
 	}
-	if code, url := r.git(cwd, "remote", "get-url", "origin"); code == 0 && originPattern.MatchString(url) {
+	if len(r.ourRemotes(cwd, 0)) > 0 {
 		return h.reason
 	}
 	return ""
@@ -115,21 +176,17 @@ func (r *runner) check(h *hit, cwd string, known bool) string {
 		}
 		return ""
 	}
-	code, url := r.git(cwd, "remote", "get-url", "origin")
-	var match []string
-	if code == 0 {
-		match = originPattern.FindStringSubmatch(url)
-	}
-	if match == nil {
+	remotes := r.ourRemotes(cwd, 0)
+	if len(remotes) == 0 {
 		if namedOurs {
-			return fmt.Sprintf("%s %s runs in %s, whose origin is not a nicodarge repository; "+
+			return fmt.Sprintf("%s %s runs in %s, whose remotes (origin included) are not a nicodarge repository; "+
 				"run it from that repository's own clone.", what, namedText, top)
 		}
 		return ""
 	}
-	if strings.HasPrefix(named, "nicodarge/") && named != "nicodarge/"+strings.ToLower(match[1]) {
-		return fmt.Sprintf("%s %s runs in the clone of nicodarge/%s; "+
-			"run it from the clone of the repository the pull request is for.", what, namedText, match[1])
+	if strings.HasPrefix(named, "nicodarge/") && !slices.ContainsFunc(remotes, func(o ourRemote) bool { return o.slug == named }) {
+		return fmt.Sprintf("%s %s runs in the clone of %s; "+
+			"run it from the clone of the repository the pull request is for.", what, namedText, remotes[0].slug)
 	}
 
 	if h.headUnreadable != "" {
@@ -199,10 +256,13 @@ func (r *runner) check(h *hit, cwd string, known bool) string {
 	if code != 0 {
 		upstream = ""
 	}
-	origin := r.rev(cwd, "refs/remotes/origin/"+branch)
-	if tip != upstream && tip != origin {
+	pushed := []string{upstream}
+	for _, o := range remotes {
+		pushed = append(pushed, r.rev(cwd, "refs/remotes/"+o.name+"/"+branch))
+	}
+	if !slices.Contains(pushed, tip) {
 		var have []string
-		for _, p := range []string{upstream, origin} {
+		for _, p := range pushed {
 			if p != "" && !slices.Contains(have, short(p)) {
 				have = append(have, short(p))
 			}
