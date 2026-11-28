@@ -1,0 +1,487 @@
+package prreviewguard
+
+import (
+	"fmt"
+	"strings"
+
+	"mvdan.cc/sh/v3/syntax"
+)
+
+const (
+	maxSteps = 400000
+	maxDepth = 64
+)
+
+// unreadable is the panic value of a command the guard cannot resolve: a refusal, not a crash.
+type unreadable struct{ reason string }
+
+func giveUp(format string, args ...any) {
+	panic(unreadable{reason: fmt.Sprintf(format, args...)})
+}
+
+type state struct {
+	cwd       string
+	cwdKnown  bool
+	clear     bool
+	gitCfg    bool
+	gitDir    bool
+	ghRepo    string
+	ghRepoSet bool
+	piped     bool
+	dead      bool
+}
+
+const ambiguousRepo = ""
+
+func merge(a, b state) state {
+	switch {
+	case a.dead:
+		return b
+	case b.dead:
+		return a
+	}
+	out := a
+	out.cwdKnown = a.cwdKnown && b.cwdKnown && a.cwd == b.cwd
+	if !out.cwdKnown {
+		out.cwd = ""
+	}
+	out.clear = a.clear || b.clear
+	out.gitCfg = a.gitCfg || b.gitCfg
+	out.gitDir = a.gitDir || b.gitDir
+	switch {
+	case a.ghRepoSet && b.ghRepoSet && a.ghRepo != b.ghRepo:
+		out.ghRepo = ambiguousRepo
+	case !a.ghRepoSet && b.ghRepoSet:
+		out.ghRepo = b.ghRepo
+	}
+	out.ghRepoSet = a.ghRepoSet || b.ghRepoSet
+	return out
+}
+
+type entry struct {
+	hit      *hit
+	cwd      string
+	cwdKnown bool
+}
+
+type funcDef struct {
+	body *syntax.Stmt
+	src  string
+}
+
+type analysis struct {
+	dyn             []string
+	entries         []entry
+	keys            map[string]bool
+	funcs           map[string]funcDef
+	pushMentioned   bool
+	ghRepoMentioned bool
+	home            string
+	steps           int
+	depth           int
+}
+
+func (a *analysis) add(h *hit, cwd string, known bool) {
+	key := fmt.Sprintf("%s|%q|%s|%s|%s|%v|%v|%s|%v|%q|%v", h.action, h.argv, h.repo, h.head, h.target, h.headSet, h.api, h.reason, h.envRepo, cwd, known)
+	if a.keys[key] {
+		return
+	}
+	a.keys[key] = true
+	a.entries = append(a.entries, entry{hit: h, cwd: cwd, cwdKnown: known})
+}
+
+type walker struct {
+	a   *analysis
+	src string
+}
+
+func (a *analysis) parse(text string) *syntax.File {
+	file, err := syntax.NewParser(syntax.Variant(syntax.LangBash)).Parse(strings.NewReader(text), "")
+	if err != nil {
+		giveUp("the command does not parse (%v)", err)
+	}
+	return file
+}
+
+func (k *walker) tick() {
+	k.a.steps++
+	if k.a.steps > maxSteps {
+		giveUp("the command is too large to read")
+	}
+}
+
+func (k *walker) nested(text string) *walker {
+	return &walker{a: k.a, src: text}
+}
+
+// runScript reads text as shell source that runs in the current shell.
+func (k *walker) runScript(text string, st *state) {
+	k.a.depth++
+	defer func() { k.a.depth-- }()
+	if k.a.depth > maxDepth {
+		giveUp("shell strings nested too deeply")
+	}
+	raw := k.a.raw(text)
+	k.nested(raw).stmtList(k.a.parse(raw).Stmts, st)
+}
+
+// script reads text as a script run by a child shell: nothing it does reaches the caller's state.
+func (k *walker) script(text string, st state) {
+	k.runScript(text, &st)
+}
+
+func (k *walker) stmtList(list []*syntax.Stmt, st *state) {
+	for _, s := range list {
+		k.stmt(s, st)
+	}
+}
+
+// subs walks node for command and process substitutions, which run in a subshell started from st.
+func (k *walker) subs(node syntax.Node, st *state) {
+	if node == nil {
+		return
+	}
+	syntax.Walk(node, func(n syntax.Node) bool {
+		switch x := n.(type) {
+		case *syntax.CmdSubst:
+			inner := *st
+			inner.piped = false
+			k.stmtList(x.Stmts, &inner)
+			return false
+		case *syntax.ProcSubst:
+			inner := *st
+			inner.piped = false
+			k.stmtList(x.Stmts, &inner)
+			return false
+		case *syntax.Stmt:
+			return false
+		}
+		return true
+	})
+}
+
+// stmt reads one statement, updating st as the shell would; it reports a command that cannot fail.
+func (k *walker) stmt(s *syntax.Stmt, st *state) bool {
+	k.tick()
+	if s.Background || s.Coprocess {
+		inner := *st
+		k.inner(s, &inner)
+		return false
+	}
+	return k.inner(s, st)
+}
+
+func (k *walker) inner(s *syntax.Stmt, st *state) bool {
+	for _, r := range s.Redirs {
+		k.subs(r, st)
+	}
+	if s.Cmd == nil {
+		return true
+	}
+	sure := k.command(s, st)
+	return sure && !s.Negated
+}
+
+func (k *walker) command(s *syntax.Stmt, st *state) bool {
+	switch c := s.Cmd.(type) {
+	case *syntax.CallExpr:
+		return k.call(c, s, st)
+	case *syntax.DeclClause:
+		k.decl(c, st)
+		return true
+	case *syntax.Subshell:
+		inner := *st
+		k.stmtList(c.Stmts, &inner)
+	case *syntax.Block:
+		k.stmtList(c.Stmts, st)
+	case *syntax.BinaryCmd:
+		return k.binary(c, st)
+	case *syntax.IfClause:
+		k.ifClause(c, st)
+	case *syntax.WhileClause:
+		k.whileClause(c, st)
+	case *syntax.ForClause:
+		k.forClause(c, st)
+	case *syntax.CaseClause:
+		k.caseClause(c, st)
+	case *syntax.FuncDecl:
+		k.funcDecl(c, st)
+	case *syntax.TimeClause:
+		if c.Stmt != nil {
+			return k.stmt(c.Stmt, st)
+		}
+	case *syntax.CoprocClause:
+		inner := *st
+		k.stmt(c.Stmt, &inner)
+	case *syntax.TestDecl:
+		inner := *st
+		k.stmt(c.Body, &inner)
+	default:
+		k.subs(s.Cmd, st)
+	}
+	return false
+}
+
+func (k *walker) binary(b *syntax.BinaryCmd, st *state) bool {
+	switch b.Op {
+	case syntax.AndStmt, syntax.OrStmt:
+		_, post, sure := k.andOr(b, *st)
+		*st = post
+		return sure
+	default:
+		left := *st
+		k.stmt(b.X, &left)
+		right := *st
+		right.piped = true
+		k.stmt(b.Y, &right)
+		return false
+	}
+}
+
+// operand is a side of && or ||: the state if everything ran, the state after the operand ran or
+// stopped early, and whether it cannot fail.
+func (k *walker) operand(s *syntax.Stmt, st state) (opt, post state, sure bool) {
+	if bin, ok := s.Cmd.(*syntax.BinaryCmd); ok && (bin.Op == syntax.AndStmt || bin.Op == syntax.OrStmt) &&
+		!s.Negated && !s.Background && len(s.Redirs) == 0 {
+		return k.andOr(bin, st)
+	}
+	c := st
+	sure = k.stmt(s, &c)
+	return c, c, sure
+}
+
+func (k *walker) andOr(b *syntax.BinaryCmd, st state) (opt, post state, sure bool) {
+	optX, postX, sureX := k.operand(b.X, st)
+	start := optX
+	if b.Op == syntax.OrStmt && !sureX {
+		start = merge(st, optX)
+	}
+	optY, postY, sureY := k.operand(b.Y, start)
+	if b.Op == syntax.AndStmt {
+		if sureX {
+			return optY, postY, sureY
+		}
+		return optY, merge(postX, postY), false
+	}
+	if sureX {
+		return optX, postX, true
+	}
+	return merge(optX, optY), merge(postX, postY), false
+}
+
+func (k *walker) ifClause(c *syntax.IfClause, st *state) {
+	if len(c.Cond) == 0 {
+		k.stmtList(c.Then, st)
+		return
+	}
+	start := *st
+	cond := start
+	k.stmtList(c.Cond, &cond)
+	then := cond
+	k.stmtList(c.Then, &then)
+	rest := merge(start, cond)
+	if c.Else != nil {
+		other := rest
+		k.ifClause(c.Else, &other)
+		rest = other
+	}
+	*st = merge(then, rest)
+}
+
+func (k *walker) whileClause(c *syntax.WhileClause, st *state) {
+	start := *st
+	pass := func(from state) (afterCond, afterBody state) {
+		cond := from
+		k.stmtList(c.Cond, &cond)
+		body := cond
+		k.stmtList(c.Do, &body)
+		return cond, body
+	}
+	c1, b1 := pass(start)
+	c2, _ := pass(merge(start, b1))
+	*st = merge(c1, c2)
+}
+
+func (k *walker) forClause(c *syntax.ForClause, st *state) {
+	k.subs(c.Loop, st)
+	start := *st
+	body := start
+	k.stmtList(c.Do, &body)
+	again := merge(start, body)
+	second := again
+	k.stmtList(c.Do, &second)
+	*st = merge(again, second)
+}
+
+func (k *walker) caseClause(c *syntax.CaseClause, st *state) {
+	k.subs(c.Word, st)
+	start := *st
+	out := start
+	for _, item := range c.Items {
+		for _, p := range item.Patterns {
+			k.subs(p, &start)
+		}
+		branch := start
+		k.stmtList(item.Stmts, &branch)
+		out = merge(out, branch)
+	}
+	*st = out
+}
+
+func (k *walker) funcDecl(c *syntax.FuncDecl, st *state) {
+	name := ""
+	if c.Name != nil {
+		name = c.Name.Value
+	}
+	switch name {
+	case "cd", "pushd", "popd", "unset", "eval", "exec", "command", "builtin", "env", "source", ".", "export", "declare", "typeset":
+		giveUp("a function named %s hides the command the hook reads", name)
+	}
+	k.a.funcs[name] = funcDef{body: c.Body, src: k.src}
+	inner := *st
+	k.stmt(c.Body, &inner)
+}
+
+func (k *walker) callFunc(def funcDef, st *state) {
+	k.a.depth++
+	defer func() { k.a.depth-- }()
+	if k.a.depth > maxDepth {
+		giveUp("shell functions nested too deeply")
+	}
+	nk := k.nested(def.src)
+	nk.stmt(def.body, st)
+}
+
+type envFx struct {
+	clear     bool
+	gitCfg    bool
+	gitDir    bool
+	ghRepo    string
+	ghRepoSet bool
+}
+
+func (e *envFx) note(name, value string) {
+	name = strings.TrimSuffix(name, "+")
+	switch {
+	case name == "CLAUDECODE":
+		if value == "" || hasDyn(value) {
+			e.clear = true
+		}
+	case name == "GH_REPO":
+		e.ghRepo, e.ghRepoSet = value, true
+	case gitConfigEnv.MatchString(name):
+		e.gitCfg = true
+	case name == "GIT_DIR" || name == "GIT_WORK_TREE":
+		e.gitDir = true
+	}
+}
+
+func (e *envFx) noteWord(word string) {
+	if name, value, ok := splitAssignment(word); ok {
+		e.note(name, value)
+	}
+}
+
+func splitAssignment(word string) (name, value string, ok bool) {
+	loc := assignment.FindStringIndex(word)
+	if loc == nil {
+		return "", "", false
+	}
+	text := word[:loc[1]]
+	return strings.TrimSuffix(text[:len(text)-1], "+"), word[loc[1]:], true
+}
+
+func fold(e *envFx, st *state) {
+	st.clear = st.clear || e.clear
+	st.gitCfg = st.gitCfg || e.gitCfg
+	st.gitDir = st.gitDir || e.gitDir
+	if e.ghRepoSet {
+		st.ghRepo, st.ghRepoSet = e.ghRepo, true
+	}
+}
+
+// inherit is the state a shell string or wrapped command starts with: st with env folded in.
+func inherit(st *state, e *envFx, chdir bool) state {
+	inner := *st
+	fold(e, &inner)
+	if chdir {
+		inner.cwd, inner.cwdKnown = "", false
+	}
+	return inner
+}
+
+func (k *walker) assignEnv(assigns []*syntax.Assign) *envFx {
+	e := &envFx{}
+	for _, as := range assigns {
+		if as.Name == nil {
+			continue
+		}
+		value := ""
+		if as.Value != nil && as.Array == nil {
+			value = k.word(as.Value)
+		}
+		e.note(as.Name.Value, value)
+	}
+	return e
+}
+
+func (k *walker) decl(c *syntax.DeclClause, st *state) {
+	for _, arg := range c.Args {
+		k.subs(arg, st)
+	}
+	scoped := &envFx{}
+	var words []string
+	for _, arg := range c.Args {
+		switch {
+		case arg.Name == nil:
+			words = append(words, k.word(arg.Value))
+		case arg.Naked:
+			words = append(words, arg.Name.Value)
+		default:
+			value := ""
+			if arg.Value != nil {
+				value = k.word(arg.Value)
+			}
+			scoped.note(arg.Name.Value, value)
+			words = append(words, arg.Name.Value+"="+value)
+		}
+	}
+	has := func(w string) bool {
+		for _, x := range words {
+			if x == w {
+				return true
+			}
+		}
+		return false
+	}
+	switch c.Variant.Value {
+	case "export":
+		if has("-n") && has("CLAUDECODE") {
+			scoped.clear = true
+		}
+	case "declare", "typeset":
+		if has("+x") && has("CLAUDECODE") {
+			scoped.clear = true
+		}
+	}
+	fold(scoped, st)
+}
+
+func (k *walker) call(c *syntax.CallExpr, s *syntax.Stmt, st *state) bool {
+	for _, as := range c.Assigns {
+		k.subs(as, st)
+	}
+	for _, w := range c.Args {
+		k.subs(w, st)
+	}
+	env := k.assignEnv(c.Assigns)
+	if len(c.Args) == 0 {
+		fold(env, st)
+		return true
+	}
+	words := k.words(c.Args)
+	if globbed(c.Args[0]) {
+		words[0] = k.a.addDyn(k.slice(c.Args[0]))
+	}
+	return k.simple(words, env, st, s)
+}

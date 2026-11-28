@@ -253,6 +253,62 @@ The tool only ever deletes cables carrying the tag, and only with `--prune`; it 
 
 A deployment needs a read-only UniFi API key and a NetBox token allowed to view `dcim.interface`, `dcim.cable` and `extras.tag`, to add `dcim.interface`, `dcim.cable` and `extras.tag`, and, for `--prune`, to delete `dcim.cable`.
 
+## claude-pr-review-guard
+
+`claude-pr-review-guard` is a Claude Code hook that stands between a session and `gh pr create` / `gh pr ready`, and between a session and a `git push` that goes around the pre-push review gate. It parses the Bash command as shell (`mvdan.cc/sh`, bash grammar) and decides on the syntax tree, so it follows what the shell would run instead of matching text.
+
+One binary serves two hooks. It acts only when `CLAUDE_CODE_ENTRYPOINT` is `cli`, because managed settings also reach unattended `claude -p` runs that follow no verdict flow; any other value exits `0` before the payload is read.
+
+| Hook | Event | Does |
+| --- | --- | --- |
+| `PreToolUse`, matcher `Bash` | a Bash call | Refuses a pull request opened or readied without a clean recorded verdict for the pushed tip, and a push that skips the hooks |
+| `SubagentStop` | a `pr-reviewer` subagent ends | Records the verdict its report states, against the commit its `Verdict` clause names |
+
+### Contract
+
+The payload is the hook JSON of Claude Code on standard input.
+
+- `PreToolUse`: exit `0` lets the call through and prints nothing; exit `2` refuses it and prints `Refused: <reason and fix>` on standard error. Exit `1` would let a call through, so every failure of the hook itself, a payload that is not JSON or not an object and a Bash call without a command included, exits `2`.
+- `SubagentStop`: always exits `0`. A recorded or skipped verdict is reported as `{"systemMessage": "..."}` on standard output; a truncated payload that names `SubagentStop` is ignored.
+- It runs `git` (and `gh pr view` for `gh pr ready <number|url|branch>`) from `PATH`, and `pr-review-record` from `PATH` to record a verdict.
+
+```json
+{
+  "hooks": {
+    "PreToolUse": [{"matcher": "Bash", "hooks": [{"type": "command", "command": "/usr/local/bin/claude-pr-review-guard"}]}],
+    "SubagentStop": [{"hooks": [{"type": "command", "command": "/usr/local/bin/claude-pr-review-guard"}]}]
+  }
+}
+```
+
+### What it refuses
+
+In a clone whose `origin` is a `nicodarge/*` repository (HTTPS with or without credentials, or SSH with any host alias):
+
+- `gh pr create`, `gh pr new`, `gh pr ready`, and a `gh api` call that opens or readies a pull request (a `POST` or a call that sends fields or a body to `repos/<owner>/<repo>/pulls`, or a GraphQL `createPullRequest` / `markPullRequestReadyForReview` mutation), unless the newest line for the branch in `<git-common-dir>/pr-review-verdict` (`<branch> <sha> <verdict> <merge base>`) is `clean` for exactly the branch tip and that tip is what `<branch>@{upstream}` or `refs/remotes/origin/<branch>` holds. The branch is the checked-out one, `--head`, the `head` field of the API call, or, for `gh pr ready <number|url|branch>`, the head `gh pr view` reports. `-R` and `GH_REPO` naming another `nicodarge` repository than the clone's, a head owned by another fork, and a call that names a `nicodarge` repository outside any clone are refused too.
+- `git push` around the pre-push gate: `--no-verify` or any abbreviation git accepts, `CLAUDECODE` emptied or unset for the push (`CLAUDECODE= git push`, `env -u`, `env -i`, `unset`, `export -n`, `declare +x`, `exec -c`), `core.hooksPath` given by `-c`, `--config-env` or `GIT_CONFIG_*` or set by `git config`, a git alias that pushes, `git send-pack`, and a git directory or work tree redirected away from the working directory (`--git-dir`, `--work-tree`, `GIT_DIR`, `GIT_WORK_TREE`). It is refused whatever clone it targets when the directory it runs in cannot be determined.
+
+Other origins, `--help`, `gh pr ready --undo` and a dry run (`git push -n`) pass.
+
+### How a command is read
+
+- Every simple command is found through pipelines, `&&` and `||` lists, subshells and brace groups, `if`, `while`, `for` and `case`, function bodies (at the definition and at each call), `time`, `!`, command and process substitutions, and arithmetic.
+- `bash -c` / `sh -c` strings, `eval` arguments, a shell fed by a here-document or a here-string, and the shell strings under `env`, `sudo`, `timeout`, `xargs`, `command`, `exec` and the other wrappers are parsed recursively, with the environment they inherit (`CLAUDECODE=`, `GIT_DIR=`, `env -C`, `sudo -D`).
+- `git -C <dir>` and `cd <literal>` are followed, with the state of the shell as a command runs it: a subshell, a pipeline stage, a background command and a substitution leave the working directory alone, the two sides of `&&` and `||` and the arms of `if` and `case` merge, and `cd <dir> || exit` leaves `<dir>`. A directory that two paths disagree on, or a `cd` to a variable, a substitution, `-`, a path that does not exist or `popd`, is unknown, and a command that needs it is refused.
+- A here-document body is data. It is read only for the substitutions its delimiter leaves unquoted, and for a shell that takes it as its script.
+- Quoting is resolved: `g''it`, `p"r"`, backslashes and line continuations spell the word they spell; `$'...'` with an escape, a brace expansion, a parameter, a substitution or an unquoted glob in the command name is a word built at run time.
+- A command that mentions none of `pr create` / `new` / `ready`, a pull-request API path or mutation name, `send-pack`, a push or one of the push bypasses is not read at all, so a parser fault cannot block an ordinary Bash call; one that does is read, and one that does not parse is refused.
+
+It refuses, as unreadable, only what the parse cannot resolve in a command that mentions those things: a command name or a git subcommand built at run time next to a push, a wrapped command word built at run time next to a push, a `gh` subcommand built at run time, an endpoint of a `gh api` call that sends fields and could still spell the pulls endpoint, a GraphQL query read from a file or built at run time, a `gh alias` that holds `pr create` or a pull-request API call, a `shopt` that turns on `expand_aliases` or `lastpipe`, a function named like a builtin the hook reads, a shell that runs a script it reads from a pipe, and a command that does not parse.
+
+### Not covered
+
+A pull request opened by a script file, an interpreter's `-c`, `curl` or another REST client, `hub`, `source` of a file, `sudo`/`su` (which reset the environment, and with it `CLAUDECODE`), a `gh` alias that already exists, an argument that word-splits at run time (`gh pr create $ARGS`), and `HOME=` or `XDG_CONFIG_HOME=` pointing git or `gh` at another configuration. A variable deeper in a literal `gh api` path (`issues/$N/comments`) is allowed and can still carry `../pulls`.
+
+### Tests
+
+`internal/prreviewguard/testdata/parity.json` holds the cases of the test suite of the text-based hook this one replaces, with the exit code and the message each expects; `TestParityCorpus` runs them against real repositories. `differences_test.go` lists every case where this hook decides differently on purpose, with the reason. `TestSubagentStop` ports the verdict-recording cases, `behaviour_test.go` holds the commands the old hook refused for want of a parser next to the same commands made dangerous, and `FuzzAnalyze` checks that no text makes the reading panic.
+
 ## Adding a tool
 
 1. Create `cmd/<tool>/main.go` (package `main`) and put reusable code under `internal/`.

@@ -1,0 +1,109 @@
+package prreviewguard
+
+import (
+	"bytes"
+	"errors"
+	"fmt"
+	"os"
+	"os/exec"
+	"path/filepath"
+	"regexp"
+	"strings"
+	"time"
+)
+
+const (
+	gitTimeout = 20 * time.Second
+	ghTimeout  = 30 * time.Second
+)
+
+var fullSHA = regexp.MustCompile(`^[0-9a-f]{40}$`)
+
+// failure is the panic value of a guard that broke: the call is refused rather than let through.
+type failure struct{ err error }
+
+func fail(format string, args ...any) {
+	panic(failure{err: fmt.Errorf(format, args...)})
+}
+
+type runner struct {
+	env []string
+}
+
+func (r *runner) getenv(name string) string {
+	prefix := name + "="
+	value := ""
+	for _, kv := range r.env {
+		if strings.HasPrefix(kv, prefix) {
+			value = kv[len(prefix):]
+		}
+	}
+	return value
+}
+
+func (r *runner) lookPath(name string) string {
+	for _, dir := range filepath.SplitList(r.getenv("PATH")) {
+		if dir == "" {
+			dir = "."
+		}
+		path := filepath.Join(dir, name)
+		if info, err := os.Stat(path); err == nil && !info.IsDir() && info.Mode()&0o111 != 0 {
+			return path
+		}
+	}
+	return ""
+}
+
+type result struct {
+	code   int
+	stdout string
+	stderr string
+}
+
+var errTimeout = errors.New("timed out")
+
+func (r *runner) exec(dir string, timeout time.Duration, name string, args ...string) (result, error) {
+	path := name
+	if !strings.Contains(name, "/") {
+		path = r.lookPath(name)
+	}
+	if path == "" {
+		return result{}, fmt.Errorf("%s: not found in PATH", name)
+	}
+	var stdout, stderr bytes.Buffer
+	cmd := &exec.Cmd{Path: path, Args: append([]string{name}, args...), Env: r.env, Dir: dir, Stdout: &stdout, Stderr: &stderr}
+	if err := cmd.Start(); err != nil {
+		return result{}, err
+	}
+	done := make(chan error, 1)
+	go func() { done <- cmd.Wait() }()
+	select {
+	case err := <-done:
+		var exit *exec.ExitError
+		if err != nil && !errors.As(err, &exit) {
+			return result{}, err
+		}
+	case <-time.After(timeout):
+		_ = cmd.Process.Kill()
+		return result{}, errors.Join(errTimeout, <-done)
+	}
+	return result{code: cmd.ProcessState.ExitCode(), stdout: stdout.String(), stderr: stderr.String()}, nil
+}
+
+// git runs `git -C cwd args...`: its exit code and trimmed standard output. A git that cannot run is
+// a failure of the guard.
+func (r *runner) git(cwd string, args ...string) (int, string) {
+	res, err := r.exec("", gitTimeout, "git", append([]string{"-C", cwd}, args...)...)
+	if err != nil {
+		fail("git %s: %v", strings.Join(args, " "), err)
+	}
+	return res.code, strings.TrimSpace(res.stdout)
+}
+
+func (r *runner) rev(cwd, ref string) string {
+	code, out := r.git(cwd, "rev-parse", "--verify", "-q", ref+"^{commit}")
+	if code == 0 && fullSHA.MatchString(out) {
+		return out
+	}
+	return ""
+}
