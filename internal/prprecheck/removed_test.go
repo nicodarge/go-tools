@@ -592,6 +592,39 @@ func TestWhatCannotBeCheckedIsReported(t *testing.T) {
 	}
 }
 
+func TestLongLinesOfFilesNoReaderLooksIntoAreNotReported(t *testing.T) {
+	long := "# " + strings.Repeat("x", maxLineLen) + "\n"
+	got := removedFindings(t, files{"README.md": long, "notes.txt": long, "cfg.json": long}, files{"README.md": "\n", "notes.txt": "\n", "cfg.json": "\n"})
+	if len(got) != 0 {
+		t.Fatalf("got %q", got)
+	}
+}
+
+func TestReferencesOverTheLimitAreCounted(t *testing.T) {
+	r := newTestRepo(t)
+	r.write("p/a.go", "package p\n\nfunc Load() {}\n")
+	r.write("p/b.go", "package p\n\nfunc use() {\n"+strings.Repeat("\tLoad()\n", maxHitsPerName+3)+"}\n")
+	base := r.commit("base")
+	r.write("p/a.go", "package p\n")
+	head := r.commit("head")
+	lines := r.precheck(base, head, "").lines()
+	if len(lines) != maxHitsPerName {
+		t.Fatalf("%d lines: %q", len(lines), lines)
+	}
+	for i, l := range lines {
+		if more := strings.Contains(l, "(3 more references not shown)"); more != (i == len(lines)-1) {
+			t.Fatalf("line %d: %q", i, l)
+		}
+	}
+	r.write("p/b.go", "package p\n\nfunc use() {\n"+strings.Repeat("\tLoad()\n", maxHitsPerName)+"}\n")
+	head2 := r.commit("head2")
+	for _, l := range r.precheck(base, head2, "").lines() {
+		if strings.Contains(l, "more references") {
+			t.Fatalf("exactly %d references: %q", maxHitsPerName, l)
+		}
+	}
+}
+
 func TestPythonModuleForms(t *testing.T) {
 	const lib = "def published_keys(x):\n    return x\n"
 	cases := []struct {

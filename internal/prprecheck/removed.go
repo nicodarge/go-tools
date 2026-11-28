@@ -33,7 +33,7 @@ func checkRemoved(ctx context.Context, g *gitRepo, base, head string, changes []
 		if skippedPath(fc.Path) {
 			continue
 		}
-		if fc.LongRemoved > 0 {
+		if fc.LongRemoved > 0 && langOf(fc.Path) != langAny {
 			r.note(fc.Path, fc.Path, fmt.Sprintf("%d removed lines over %d bytes were not read for declarations", fc.LongRemoved, maxLineLen))
 		}
 		var oldBlocks map[int]string
@@ -148,6 +148,7 @@ func referencesTo(ctx context.Context, r *refReader, rn removedName, addedLines 
 			}
 		}
 	}
+	more := 0
 	for i, h := range scoped {
 		if i%64 == 0 {
 			if err := ctx.Err(); err != nil {
@@ -164,6 +165,10 @@ func referencesTo(ctx context.Context, r *refReader, rn removedName, addedLines 
 		if !ref {
 			continue
 		}
+		if len(out) == maxHitsPerName {
+			more++
+			continue
+		}
 		out = append(out, finding{
 			Check:   checkRemovedReferenced,
 			Path:    h.Path,
@@ -171,9 +176,9 @@ func referencesTo(ctx context.Context, r *refReader, rn removedName, addedLines 
 			Subject: rn.Name,
 			Message: fmt.Sprintf("%s %s removed at %s:%d is still referenced", rn.Kind, clean(rn.Name), clean(rn.Path), rn.Line),
 		})
-		if len(out) == maxHitsPerName {
-			break
-		}
+	}
+	if more > 0 {
+		out[len(out)-1].Message += fmt.Sprintf(" (%d more references not shown)", more)
 	}
 	return out, nil
 }

@@ -27,7 +27,7 @@ var (
 		`no changes?|unlike|instead of|rather than|left (?:alone|as is)|out of scope|follow-?up|later|` +
 		`separate (?:pr|pull)|does not|doesn't|don't|do not|never|without|except|excluding|not in this)\b`)
 	clauseRe    = regexp.MustCompile(`;|\.\s|\s[—–]\s|\s--?\s|,\s+(?:but|while|whereas)\s`)
-	referenceRe = regexp.MustCompile(`(?i)\b(?:see|reads?|uses?|used by|calls?|imports?|mirrors?|matches|` +
+	referenceRe = regexp.MustCompile(`(?i)\b(?:see|reads?|uses?|used by|consumers?|still|calls?|imports?|mirrors?|matches|` +
 		`same as|like|per|based on|consistent with|as in|compare|refers? to|documented in|described in|from)\b`)
 )
 
@@ -189,6 +189,8 @@ func exemptFromMention(file string) bool {
 		return true
 	case strings.HasSuffix(base, "_test.go"), strings.HasPrefix(base, "test_") && strings.HasSuffix(base, ".py"),
 		strings.HasSuffix(base, "_test.py"), strings.HasSuffix(base, "_spec.rb"):
+		return true
+	case (strings.HasPrefix(base, "test-") || strings.HasPrefix(base, "check-")) && (strings.HasSuffix(base, ".py") || strings.HasSuffix(base, ".sh")):
 		return true
 	}
 	for _, seg := range strings.Split(path.Dir(file), "/") {

@@ -252,3 +252,23 @@ func TestCheckBodyRenameCountsBothPaths(t *testing.T) {
 		t.Fatalf("findings = %q", got)
 	}
 }
+
+func TestCheckBodyConsumersAndStillReadExistingFiles(t *testing.T) {
+	tree := []string{"docs/guide.md", "cfg/app.yaml"}
+	body := "## Changes\n- the consumers of `docs/guide.md` keep working\n- `cfg/app.yaml` still holds the defaults\n"
+	if got := bodyFindings(body, []string{"a.go"}, nil, tree); got != nil {
+		t.Fatalf("findings = %q", got)
+	}
+}
+
+func TestCheckBodyScriptTestsAndChecksAreNotRequired(t *testing.T) {
+	changed := []string{"cmd/a/main.go", "scripts/test-run.sh", "scripts/check-run.py", "scripts/run.sh", "scripts/test_x.py", "scripts/check-run.md"}
+	got := bodyFindings("## Changes\n- `cmd/a`: tool\n", changed, changed, changed)
+	want := []string{
+		"diff-unmentioned scripts/run.sh changed by the diff but never mentioned in the body",
+		"diff-unmentioned scripts/check-run.md changed by the diff but never mentioned in the body",
+	}
+	if !reflect.DeepEqual(got, want) {
+		t.Fatalf("got %q\nwant %q", got, want)
+	}
+}
