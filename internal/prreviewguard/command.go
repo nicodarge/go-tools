@@ -61,11 +61,11 @@ func joinPath(base, path string) string {
 func physicalPath(base, path string) (string, bool) {
 	target := path
 	if !filepath.IsAbs(path) {
-		real, err := filepath.EvalSymlinks(base)
+		resolved, err := filepath.EvalSymlinks(base)
 		if err != nil {
 			return "", false
 		}
-		target = real + string(filepath.Separator) + path
+		target = resolved + string(filepath.Separator) + path
 	}
 	out, err := filepath.EvalSymlinks(target)
 	return out, err == nil

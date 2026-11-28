@@ -161,7 +161,7 @@ func (k *walker) heredocMasked(command string, file *syntax.File) string {
 // directory each runs in; the reason is set instead when the command cannot be resolved.
 func (r *runner) analyze(command, sessionCwd string) (entries []entry, reason string) {
 	a := &analysis{keys: map[string]bool{}, funcs: map[string]funcDef{}, aliases: map[string]string{},
-		expanding: map[string]bool{}, home: r.home(), deadline: r.deadline,
+		expanding: map[string]bool{}, known: map[string]string{}, home: r.home(), deadline: r.deadline,
 		ghRepoMentioned: strings.Contains(command, "GH_REPO"),
 		cdpath:          r.getenv("CDPATH") != "" || strings.Contains(command, "CDPATH"),
 		physical:        strings.Contains(command, "SHELLOPTS")}
@@ -176,7 +176,9 @@ func (r *runner) analyze(command, sessionCwd string) (entries []entry, reason st
 	}()
 	file := a.parse(command)
 	a.file = file
+	a.shadowed = shadows(file)
 	root := &walker{a: a, src: command, root: true}
+	a.constVars = root.constants(file)
 	a.pushMentioned = pushHint(hintText(root.heredocMasked(command, file)))
 	st := state{cwd: sessionCwd, cwdKnown: true}
 	root.stmtList(file.Stmts, &st)

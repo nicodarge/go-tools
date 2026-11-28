@@ -13,6 +13,11 @@ var (
 	gitConfigUnset   = setOf("--unset", "--unset-all", "--add", "--replace-all", "--remove-section", "--rename-section")
 	gitConfigVerbs   = setOf("set", "unset", "get", "list", "edit", "rename-section", "remove-section")
 	riskyConfigKeys  = []string{"alias.", "include.", "includeif.", "init.templatedir"}
+
+	// commandKeys are the configuration keys whose value git runs as a command.
+	commandKeys = setOf("core.sshcommand", "core.editor", "core.pager", "core.askpass", "core.fsmonitor", "core.gitproxy",
+		"sequence.editor", "diff.external", "gpg.program", "credential.helper")
+	filterFlag = regexp.MustCompile(`^--(?:tree|index|env|msg|commit|parent|tag-name)-filter(?:=|$)`)
 )
 
 func isNoVerify(arg string) bool {
@@ -63,6 +68,9 @@ func optionLike(arg string) bool {
 // config`, makes the push or the hooks the guard protects unreadable. from names how it was given.
 func (k *walker) settingReasons(key, value, from string, st *state, env *envFx) []string {
 	lower := strings.ToLower(key)
+	if commandKeys[lower] && value != "" {
+		k.script(strings.TrimPrefix(value, "!"), inherit(st, env, false))
+	}
 	switch {
 	case hasDyn(key):
 		return []string{"a git configuration key built at run time may set core.hooksPath or an alias that pushes"}
@@ -173,6 +181,7 @@ func (k *walker) gitHit(args []string, st *state, env *envFx) (h *hit, cwd strin
 	if env.gitAlias || st.gitAlias {
 		reasons = append(reasons, "GIT_CONFIG_* defines a git alias, an include or a run-time key, which can hide a push")
 	}
+	k.gitRuns(sub, rest, st, env)
 	ours := false
 	switch {
 	case sub == "send-pack" || sub == "push" || (subSet && hasDyn(sub)):
@@ -186,6 +195,57 @@ func (k *walker) gitHit(args []string, st *state, env *envFx) (h *hit, cwd strin
 		return nil, cwd, cwdKnown
 	}
 	return &hit{action: actionBypass, argv: args, ours: ours, reason: dedupe(reasons) + ". Push without skipping the hooks."}, cwd, cwdKnown
+}
+
+// gitRuns reads the strings that git itself runs as commands: the commands of rebase --exec, bisect run,
+// submodule foreach, the filters of filter-branch, difftool --extcmd, and the programs that fetch, clone
+// and push run on the other side (--upload-pack, --receive-pack, --exec, clone -u).
+func (k *walker) gitRuns(sub string, rest []string, st *state, env *envFx) {
+	run := func(text string) {
+		if text != "" {
+			k.script(text, inherit(st, env, false))
+		}
+	}
+	for index, arg := range rest {
+		if arg == "--" {
+			break
+		}
+		value := ""
+		if index+1 < len(rest) {
+			value = rest[index+1]
+		}
+		name, glued, hasGlued := strings.Cut(arg, "=")
+		switch {
+		case strings.HasPrefix(arg, "ext::"):
+			run(strings.TrimPrefix(arg, "ext::"))
+		case hasGlued && (name == "--exec" || name == "--upload-pack" || name == "--receive-pack" || name == "--extcmd" ||
+			filterFlag.MatchString(arg)):
+			run(glued)
+		case arg == "--exec" || arg == "--upload-pack" || arg == "--receive-pack" || arg == "--extcmd" || filterFlag.MatchString(arg):
+			run(value)
+		case sub == "rebase" && arg == "-x", sub == "difftool" && arg == "-x", sub == "clone" && arg == "-u":
+			run(value)
+		case sub == "rebase" && strings.HasPrefix(arg, "-x") && !strings.HasPrefix(arg, "--"):
+			run(arg[2:])
+		}
+	}
+	switch {
+	case sub == "bisect" && len(rest) > 1 && rest[0] == "run":
+		inner := *st
+		k.simple(rest[1:], &envFx{}, &inner, nil)
+	case sub == "submodule":
+		for index, arg := range rest {
+			if arg == "foreach" {
+				var command []string
+				for _, w := range rest[index+1:] {
+					if !strings.HasPrefix(w, "-") || len(command) > 0 {
+						command = append(command, w)
+					}
+				}
+				run(strings.Join(command, " "))
+			}
+		}
+	}
 }
 
 // pushReasonsOf are the reasons a `git push`, a `git send-pack` or a git command whose subcommand is
@@ -203,7 +263,7 @@ func pushReasonsOf(sub string, rest []string, st *state, env *envFx) (reasons []
 			reasons = append(reasons, "`git push --no-verify` skips the pre-push review gate")
 		}
 		if hasDyn(arg) && optionLike(arg) {
-			reasons = append(reasons, "a `git push` argument is built at run time and may be --no-verify")
+			reasons = append(reasons, "a push argument is built at run time and may be --no-verify; use a literal branch name")
 		}
 	}
 	for _, arg := range rest {
@@ -246,7 +306,7 @@ func (k *walker) configReasons(rest []string, st *state, env *envFx) []string {
 		unset = unset || positionals[0] == "unset"
 		positionals = positionals[1:]
 	}
-	if len(positionals) == 0 || !(writes || unset || len(positionals) > 1) {
+	if len(positionals) == 0 || (!writes && !unset && len(positionals) <= 1) {
 		return nil
 	}
 	return k.settingReasons(positionals[0], strings.Join(positionals[1:], " "), "config", st, env)

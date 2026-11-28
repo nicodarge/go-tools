@@ -60,6 +60,11 @@ func (k *walker) simple(words []string, env *envFx, st *state, s *syntax.Stmt) b
 	case "eval":
 		k.eval(words, env, st)
 		return false
+	case "source", ".":
+		if len(words) > 1 && (k.procSubstitution(words[1]) || (stdinLike(words[1]) && st.piped && !hasStdinRedirect(s))) {
+			giveUp("source of a script it reads from a pipe or a process substitution")
+		}
+		return false
 	case "find":
 		k.find(words, st)
 		return false
@@ -239,6 +244,23 @@ func shellScript(words []string) (script string, found bool) {
 	return "", false
 }
 
+// readsProcSubstitution is true when the standard input of s is a process substitution.
+func readsProcSubstitution(s *syntax.Stmt) bool {
+	if s == nil {
+		return false
+	}
+	for _, r := range s.Redirs {
+		if r.Op == syntax.RdrIn && r.Word != nil {
+			for _, part := range r.Word.Parts {
+				if _, ok := part.(*syntax.ProcSubst); ok {
+					return true
+				}
+			}
+		}
+	}
+	return false
+}
+
 func hasStdinRedirect(s *syntax.Stmt) bool {
 	if s == nil {
 		return false
@@ -260,12 +282,41 @@ func readsPipedScript(words []string, st *state, s *syntax.Stmt) bool {
 	return !found || stdinLike(script)
 }
 
-func (k *walker) shell(words []string, env *envFx, st *state, s *syntax.Stmt) {
-	for position := 1; position+1 < len(words); position++ {
-		if shellCFlag.MatchString(words[position]) {
-			k.script(words[position+1], inherit(st, env, false))
-			return
+// shellCommand is the string a shell given -c runs: the first word after the -c that is not an option
+// of the shell.
+func shellCommand(words []string, flag int) (string, bool) {
+	valueOptions := setOf("-o", "+o", "-O", "+O", "--rcfile", "--init-file")
+	for position := flag + 1; position < len(words); position++ {
+		switch word := words[position]; {
+		case valueOptions[word]:
+			position++
+		case strings.HasPrefix(word, "-") || strings.HasPrefix(word, "+"):
+		default:
+			return word, true
 		}
+	}
+	return "", false
+}
+
+// procSubstitution is true for a word that is a process substitution, `<(...)`.
+func (k *walker) procSubstitution(word string) bool {
+	return hasDyn(word) && strings.HasPrefix(k.a.raw(word), "<(")
+}
+
+func (k *walker) shell(words []string, env *envFx, st *state, s *syntax.Stmt) {
+	for position := 1; position < len(words); position++ {
+		if shellCFlag.MatchString(words[position]) {
+			if text, ok := shellCommand(words, position); ok {
+				k.script(text, inherit(st, env, false))
+				return
+			}
+		}
+	}
+	if script, found := shellScript(words); found && k.procSubstitution(script) {
+		giveUp("a shell that runs a script it reads from a process substitution")
+	}
+	if readsProcSubstitution(s) {
+		giveUp("a shell that runs a script it reads from a process substitution")
 	}
 	if readsPipedScript(words, st, s) {
 		giveUp("a shell that runs a script it reads from a pipe")
@@ -364,6 +415,9 @@ func (k *walker) wrapper(words []string, env *envFx, st *state) {
 					env.clear = true
 				}
 				env.noteWord(word)
+				if name, value, ok := splitAssignment(word); ok {
+					k.commandVar(name, value, st, env)
+				}
 			}
 		}
 		text := k.a.raw(word)

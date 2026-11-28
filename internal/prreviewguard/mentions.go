@@ -21,7 +21,7 @@ var (
 	wordAlias    = regexp.MustCompile(`\balias\b`)
 	wordConfig   = regexp.MustCompile(`\bconfig\b|(?:^|\s)-c\b|--config-env`)
 	configHint   = regexp.MustCompile(`(?i)\bincludeif\.|\binclude\.|\btemplatedir\b|\balias\.[a-z]`)
-	specialSyn   = regexp.MustCompile("[{*?\\[]|\\$'")
+	specialSyn   = regexp.MustCompile(`[{*?\[]|\$'`)
 	percentCode  = regexp.MustCompile(`%[0-9A-Fa-f]{2}`)
 	dynamicChars = regexp.MustCompile("[$`]")
 	dynamicLead  = regexp.MustCompile("^[ \t({!]*(?:[A-Za-z_][A-Za-z0-9_]*=\\S*[ \t]+)*[$`]")

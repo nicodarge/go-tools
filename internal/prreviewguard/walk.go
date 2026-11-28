@@ -90,6 +90,9 @@ type analysis struct {
 	steps           int
 	depth           int
 	prose           int
+	shadowed        bool
+	constVars       map[string]string
+	known           map[string]string
 }
 
 func entryKey(h *hit, cwd string, known bool) string {
@@ -485,6 +488,8 @@ func (k *walker) decl(c *syntax.DeclClause, st *state) {
 				value = k.word(arg.Value)
 			}
 			scoped.note(arg.Name.Value, value)
+			k.commandVar(arg.Name.Value, value, st, scoped)
+			k.setKnown(arg.Name.Value)
 			words = append(words, arg.Name.Value+"="+value)
 		}
 	}
@@ -513,8 +518,18 @@ func (k *walker) call(c *syntax.CallExpr, s *syntax.Stmt, st *state) bool {
 		k.subs(w, st)
 	}
 	env := k.assignEnv(c.Assigns)
+	for _, as := range c.Assigns {
+		if as.Name != nil && as.Value != nil && as.Array == nil {
+			k.commandVar(as.Name.Value, k.word(as.Value), st, env)
+		}
+	}
 	if len(c.Args) == 0 {
 		fold(env, st)
+		for _, as := range c.Assigns {
+			if as.Name != nil {
+				k.setKnown(as.Name.Value)
+			}
+		}
 		return true
 	}
 	words := k.words(c.Args)

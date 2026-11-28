@@ -5,8 +5,6 @@ package prreviewguard
 // is the justification. Every other corpus case behaves exactly as the Python guard's suite expects.
 func init() {
 	const (
-		dataConsumer = "git commit -F - takes the here-document as the text of the message, so what it says is " +
-			"data: the guard reads a here-document as shell for every consumer but the ones it knows read data"
 		parsedNotGuessed = "the parser reads `a[1<<X]=1` and `${x:1<<X}` as the arithmetic shift they are, so " +
 			"the lines after them are separate commands and the call is judged where it runs"
 		singleQuoted = "inside single quotes `$`, a backtick and `$(( ))` are plain characters, so the endpoint " +
@@ -15,7 +13,6 @@ func init() {
 			"the parser knows where the commands are"
 	)
 	for name, why := range map[string]string{
-		"REFUSE quoted here-document, commit -F -, body in backticks and $( )":                         dataConsumer,
 		"REFUSE shift in an array subscript, then a call":                                              parsedNotGuessed,
 		"REFUSE shift in a parameter expansion, then a call":                                           parsedNotGuessed,
 		"REFUSE gh api endpoint as the server reads it: a variable followed by a slash and a query":    singleQuoted,
