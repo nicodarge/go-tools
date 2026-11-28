@@ -203,10 +203,6 @@ func (g *gitRepo) fileWithin(ctx context.Context, rev, path string, limit int) (
 	return out, true, nil
 }
 
-func (g *gitRepo) fileAt(ctx context.Context, rev, path string) (string, error) {
-	return g.output(ctx, "show", "--no-textconv", rev+":"+path)
-}
-
 func (g *gitRepo) patch(ctx context.Context, base, head string) (string, error) {
 	return g.output(ctx, "diff", "--no-color", "--no-ext-diff", "--no-textconv", "--no-renames",
 		"--unified=0", "--src-prefix=a/", "--dst-prefix=b/", base, head, "--")
