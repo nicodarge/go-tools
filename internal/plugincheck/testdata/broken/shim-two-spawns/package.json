@@ -1,0 +1,9 @@
+{
+  "name": "example-plugin",
+  "version": "1.2.3",
+  "type": "module",
+  "paperclipPlugin": {
+    "manifest": "./dist/manifest.js",
+    "worker": "./dist/worker.js"
+  }
+}
