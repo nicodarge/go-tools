@@ -159,20 +159,39 @@ func TestRegistryBounds(t *testing.T) {
 		t.Errorf("the run is bounded in all: %q after %s", got, took)
 	}
 
-	f = &fakeNPM{pages: honestPages(), hook: stuck}
-	got, took = timedRun(t, f, 300*time.Millisecond, 300*time.Millisecond, 300)
-	if !strings.Contains(got, "did not finish in the time allowed") || took > time.Second {
-		t.Errorf("a request cut by the run's deadline is the run running out: %q after %s", got, took)
-	}
-
-	f = &fakeNPM{pages: honestPages()}
-	if got := run(t, f, time.Second, 0, 300); got != "FAIL: a registry lookup did not finish in the time allowed" {
-		t.Errorf("a run with no time left looks nothing up: %q", got)
-	}
-
 	f = &fakeNPM{pages: honestPages()}
 	if got := run(t, f, time.Second, 5*time.Second, 1); got != "FAIL: too many new or changed packages to look up at the registry" {
 		t.Errorf("the lookups share a budget of requests: %q", got)
+	}
+}
+
+func TestRegistryLoadBounds(t *testing.T) {
+	const runOutLine = "FAIL: " + runOut
+	cases := []struct {
+		label      string
+		perRequest time.Duration
+		budget     time.Duration
+		want       string
+	}{
+		{"a request that outlasts its own timeout", 200 * time.Millisecond, 5 * time.Second, "FAIL: the registry could not be reached for foo 1.0.1 (TimeoutError)"},
+		{"a request that outlasts the run's budget", 5 * time.Second, 300 * time.Millisecond, runOutLine},
+		{"a request whose timeout is the run's budget", 300 * time.Millisecond, 300 * time.Millisecond, runOutLine},
+		{"a run with no budget left", time.Second, 0, runOutLine},
+	}
+	for _, c := range cases {
+		f := &fakeNPM{pages: honestPages(), hook: func(_ http.ResponseWriter, _ *http.Request) bool {
+			time.Sleep(time.Second)
+			return false
+		}}
+		srv := httptest.NewServer(f)
+		saved := registryURL
+		registryURL = srv.URL
+		r := newHTTPRegistry(c.perRequest, c.budget, 300, 1)
+		registryURL = saved
+		if got := core.Guard(func() { r.load(pair{name: "foo", version: "1.0.1"}) }); got != c.want {
+			t.Errorf("%s: %q, want %q", c.label, got, c.want)
+		}
+		srv.Close()
 	}
 }
 
