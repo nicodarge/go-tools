@@ -234,7 +234,10 @@ func (k *walker) ghHit(args []string) *hit {
 		}
 		return nil
 	case hasDyn(positionals[0]):
-		giveUp("gh with a subcommand built at run time")
+		if k.a.prMentioned {
+			giveUp("gh with a subcommand built at run time in a command that mentions a pull request or an api call")
+		}
+		return nil
 	}
 	if positionals[0] != "pr" || len(positionals) < 2 {
 		return nil

@@ -145,7 +145,13 @@ func (k *walker) writeParts(sb *strings.Builder, parts []syntax.WordPart, quoted
 }
 
 // globbed reports an unquoted `*`, `?` or `[` in the word: the file names it expands to are unknown.
+// A lone `[` is the test command, not a bracket expression.
 func globbed(w *syntax.Word) bool {
+	if len(w.Parts) == 1 {
+		if lit, ok := w.Parts[0].(*syntax.Lit); ok && lit.Value == "[" {
+			return false
+		}
+	}
 	for _, part := range w.Parts {
 		if lit, ok := part.(*syntax.Lit); ok && strings.ContainsAny(lit.Value, "*?[") {
 			return true

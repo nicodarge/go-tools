@@ -92,6 +92,7 @@ func (k *walker) simple(words []string, env *envFx, st *state, s *syntax.Stmt) b
 // is run by it, with the arguments that follow.
 func (k *walker) leader(words []string, st *state, env *envFx) {
 	if k.a.prose > 0 {
+		k.shellEscape(words, st, env)
 		return
 	}
 	for position := 1; position < len(words); position++ {
@@ -105,6 +106,32 @@ func (k *walker) leader(words []string, st *state, env *envFx) {
 			k.dynamicCall(words[position+2:])
 		}
 	}
+}
+
+// escapes are the words with which an interpreter that reads a here-document (psql, mysql, sqlite3,
+// gdb, ftp, ed, vi, a script) runs the rest of the line as a shell command.
+var escapes = setOf("!", ".shell", "shell", "system", "os.execute")
+
+// shellEscape reads the rest of a line of a here-document body that starts with such a word, `\! cmd`,
+// `!cmd`, `:!cmd`, `.shell cmd`, `system cmd` or `system "cmd"`, as the command it runs.
+func (k *walker) shellEscape(words []string, st *state, env *envFx) {
+	head := strings.TrimLeft(words[0], ":")
+	rest := words[1:]
+	switch {
+	case strings.HasPrefix(head, "!") && len(head) > 1:
+		rest = append([]string{head[1:]}, rest...)
+	case !escapes[head]:
+		return
+	}
+	if len(rest) == 0 {
+		return
+	}
+	inner := inherit(st, env, false)
+	if text := k.a.raw(rest[0]); len(rest) == 1 && hasSpace.MatchString(text) {
+		k.script(text, inner)
+		return
+	}
+	k.simple(rest, &envFx{}, &inner, nil)
 }
 
 // find reads the commands that find runs through -exec, -execdir, -ok and -okdir.
@@ -174,7 +201,7 @@ func (k *walker) expandAlias(name, text string, args []string, env *envFx, st *s
 	}
 	k.a.expanding[name] = true
 	defer delete(k.a.expanding, name)
-	k.script(sb.String(), inherit(st, env, false))
+	k.runInShell(sb.String(), env, st)
 }
 
 // trap reads the action of `trap action signal...`, which the shell runs later.
@@ -191,9 +218,15 @@ func (k *walker) trap(args []string, env *envFx, st *state) {
 }
 
 func (k *walker) eval(words []string, env *envFx, st *state) {
+	k.runInShell(strings.Join(words[1:], " "), env, st)
+}
+
+// runInShell reads text that the current shell runs (eval, an alias): what it changes in the working
+// directory, the environment and the git and gh settings reaches the commands that follow.
+func (k *walker) runInShell(text string, env *envFx, st *state) {
 	inner := inherit(st, env, false)
 	before := inner
-	k.runScript(strings.Join(words[1:], " "), &inner)
+	k.runScript(text, &inner)
 	if inner.cwdKnown != before.cwdKnown || inner.cwd != before.cwd {
 		st.cwd, st.cwdKnown = inner.cwd, inner.cwdKnown
 	}

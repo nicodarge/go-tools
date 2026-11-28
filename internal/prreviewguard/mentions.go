@@ -86,19 +86,24 @@ func pushHint(flat string) bool {
 	return wordPush.MatchString(flat) || wordSendPack.MatchString(flat) || bypassHint.MatchString(flat)
 }
 
-// mentions is the cheap first look at a command, on the text with quotes and backslashes removed so
-// `p"r" cr""eate` still shows up. A command that does not parse is refused only when this is true, so
-// a parser fault never blocks an ordinary Bash call; a command that parses is read only when it is true.
-func mentions(command string) bool {
-	flat := hintText(command)
+// mentionsPullRequest is true for a hint text that spells opening or readying a pull request: `pr`
+// next to create, new or ready, a GraphQL mutation, or an api call with pulls or graphql.
+func mentionsPullRequest(flat string) bool {
 	switch {
 	case wordPR.MatchString(flat) && wordCreate.MatchString(flat):
 		return true
 	case apiGraphQL.MatchString(flat):
 		return true
-	case wordAPI.MatchString(flat) && (wordPulls.MatchString(flat) || wordGraphQL.MatchString(flat)):
-		return true
-	case wordSendPack.MatchString(flat):
+	}
+	return wordAPI.MatchString(flat) && (wordPulls.MatchString(flat) || wordGraphQL.MatchString(flat))
+}
+
+// mentions is the cheap first look at a command, on the text with quotes and backslashes removed so
+// `p"r" cr""eate` still shows up. A command that does not parse is refused only when this is true, so
+// a parser fault never blocks an ordinary Bash call; a command that parses is read only when it is true.
+func mentions(command string) bool {
+	flat := hintText(command)
+	if mentionsPullRequest(flat) || wordSendPack.MatchString(flat) {
 		return true
 	}
 	if (wordGit.MatchString(flat) || wordGH.MatchString(flat)) && specialSyn.MatchString(command) {

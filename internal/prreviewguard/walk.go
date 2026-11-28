@@ -83,6 +83,7 @@ type analysis struct {
 	file            *syntax.File
 	deadline        time.Time
 	pushMentioned   bool
+	prMentioned     bool // the text spells a pull request or an api call, which a run-time gh subcommand may be
 	ghRepoMentioned bool
 	cdpath          bool
 	physical        bool
@@ -510,6 +511,16 @@ func (k *walker) decl(c *syntax.DeclClause, st *state) {
 	fold(scoped, st)
 }
 
+// markdownBullet is true for a line of a here-document body that starts with a lone `*` and goes on: a
+// list item, read like a `-` item, not a command name made of the files the glob expands to.
+func (k *walker) markdownBullet(args []*syntax.Word) bool {
+	if k.a.prose == 0 || len(args) < 2 || len(args[0].Parts) != 1 {
+		return false
+	}
+	lit, ok := args[0].Parts[0].(*syntax.Lit)
+	return ok && lit.Value == "*"
+}
+
 func (k *walker) call(c *syntax.CallExpr, s *syntax.Stmt, st *state) bool {
 	for _, as := range c.Assigns {
 		k.subs(as, st)
@@ -533,7 +544,7 @@ func (k *walker) call(c *syntax.CallExpr, s *syntax.Stmt, st *state) bool {
 		return true
 	}
 	words := k.words(c.Args)
-	if globbed(c.Args[0]) {
+	if globbed(c.Args[0]) && !k.markdownBullet(c.Args) {
 		words[0] = k.a.addDyn(k.slice(c.Args[0]))
 	}
 	return k.simple(words, env, st, s)

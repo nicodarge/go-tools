@@ -21,10 +21,11 @@ import (
 const heredocAdvice = "put the text in a file and pass it with --body-file or -F instead of a heredoc"
 
 var (
-	dataFlagsGit  = []string{"-F", "--file"}
-	dataFlagsGh   = []string{"--body-file", "-F"}
-	dataFlagsAPI  = []string{"--input"}
-	dataFlagsCurl = []string{"-d", "--data", "--data-binary", "--data-ascii", "--json"}
+	dataFlagsGit     = []string{"-F", "--file"}
+	dataFlagsGh      = []string{"--body-file", "-F"}
+	dataFlagsRelease = []string{"--notes-file", "-F"}
+	dataFlagsAPI     = []string{"--input"}
+	dataFlagsCurl    = []string{"-d", "--data", "--data-binary", "--data-ascii", "--json"}
 
 	// readers are the commands that neither run a file nor copy what they read into one.
 	readers = setOf("cd", "pushd", "popd", "echo", "printf", "test", "[", "true", "false", ":", "ls", "rm", "mkdir",
@@ -120,12 +121,14 @@ func readsStdinAsData(words []string) bool {
 	switch baseName(words[0]) {
 	case "git":
 		sub, rest := gitSubcommand(words[1:])
-		return (sub == "commit" || sub == "tag" || sub == "notes") && stdinTaken(rest, dataFlagsGit, "-") && !opensAnEditor(rest)
+		return (sub == "commit" || sub == "tag" || sub == "notes" || sub == "merge") && stdinTaken(rest, dataFlagsGit, "-") && !opensAnEditor(rest)
 	case "gh":
 		positionals := ghPositionals(words[1:])
 		switch {
-		case len(positionals) > 0 && positionals[0] == "pr":
+		case len(positionals) > 0 && (positionals[0] == "pr" || positionals[0] == "issue"):
 			return stdinTaken(words[1:], dataFlagsGh, "-") && !opensAnEditor(words[1:])
+		case len(positionals) > 0 && positionals[0] == "release":
+			return stdinTaken(words[1:], dataFlagsRelease, "-") && !opensAnEditor(words[1:])
 		case len(positionals) > 0 && positionals[0] == "api":
 			return stdinTaken(words[1:], dataFlagsAPI, "-")
 		}

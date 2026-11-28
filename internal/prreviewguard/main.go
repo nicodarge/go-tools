@@ -180,6 +180,8 @@ func (r *runner) analyze(command, sessionCwd string) (entries []entry, reason st
 	root := &walker{a: a, src: command, root: true}
 	a.constVars = root.constants(file)
 	a.pushMentioned = pushHint(hintText(root.heredocMasked(command, file)))
+	flat := hintText(command)
+	a.prMentioned = mentionsPullRequest(flat) || wordAPI.MatchString(flat) || wordPulls.MatchString(flat)
 	st := state{cwd: sessionCwd, cwdKnown: true}
 	root.stmtList(file.Stmts, &st)
 	return a.entries, ""
