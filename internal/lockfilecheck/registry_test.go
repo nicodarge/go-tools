@@ -159,6 +159,17 @@ func TestRegistryBounds(t *testing.T) {
 		t.Errorf("the run is bounded in all: %q after %s", got, took)
 	}
 
+	f = &fakeNPM{pages: honestPages(), hook: stuck}
+	got, took = timedRun(t, f, 300*time.Millisecond, 300*time.Millisecond, 300)
+	if !strings.Contains(got, "did not finish in the time allowed") || took > time.Second {
+		t.Errorf("a request cut by the run's deadline is the run running out: %q after %s", got, took)
+	}
+
+	f = &fakeNPM{pages: honestPages()}
+	if got := run(t, f, time.Second, 0, 300); got != "FAIL: a registry lookup did not finish in the time allowed" {
+		t.Errorf("a run with no time left looks nothing up: %q", got)
+	}
+
 	f = &fakeNPM{pages: honestPages()}
 	if got := run(t, f, time.Second, 5*time.Second, 1); got != "FAIL: too many new or changed packages to look up at the registry" {
 		t.Errorf("the lookups share a budget of requests: %q", got)
