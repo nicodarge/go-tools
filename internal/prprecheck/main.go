@@ -12,6 +12,7 @@ import (
 	"path/filepath"
 	"slices"
 	"strings"
+	"time"
 )
 
 const (
@@ -19,7 +20,11 @@ const (
 	checkDiffUnmentioned   = "diff-unmentioned"
 	checkRemovedReferenced = "removed-referenced"
 
-	maxBodyBytes = 1 << 20
+	maxBodyBytes  = 1 << 20
+	maxFieldLen   = 200
+	maxMessageLen = 600
+	maxPrinted    = 100
+	runTimeout    = 5 * time.Minute
 
 	exitClean    = 0
 	exitFindings = 1
@@ -40,8 +45,8 @@ var checkTitles = map[string]string{
 	checkRemovedReferenced: "A name the diff removes is still referenced",
 }
 
-// finding is one result. Every field is printable text built from a path of the repository, a
-// token of the body that passed the path rules, or a declared name.
+// finding is one result. Its fields are cleaned (see clean) before they are printed: they are built
+// from paths of the repository, tokens of the body and declared names, all of them untrusted.
 type finding struct {
 	Check   string
 	Path    string
@@ -83,7 +88,9 @@ func Main(args []string, stdout, stderr io.Writer) int {
 	if err != nil {
 		return usageError(stderr, err.Error())
 	}
-	findings, err := runChecks(context.Background(), g, base, head, body)
+	ctx, cancel := context.WithTimeout(context.Background(), runTimeout)
+	defer cancel()
+	findings, err := runChecks(ctx, g, base, head, body)
 	if err != nil {
 		_, _ = fmt.Fprintf(stderr, "pr-precheck: %v\n", err)
 		return exitError
@@ -165,8 +172,8 @@ func runChecks(ctx context.Context, g *gitRepo, base, head, body string) ([]find
 	out = append(out, removed...)
 	for i := range out {
 		out[i].Path = clean(out[i].Path)
-		out[i].Message = clean(out[i].Message)
 		out[i].Subject = clean(out[i].Subject)
+		out[i].Message = cleanMessage(out[i].Message)
 	}
 	slices.SortFunc(out, func(a, b finding) int {
 		if c := slices.Index(checkOrder, a.Check) - slices.Index(checkOrder, b.Check); c != 0 {
@@ -183,34 +190,72 @@ func runChecks(ctx context.Context, g *gitRepo, base, head, body string) ([]find
 	return slices.Compact(out), nil
 }
 
-// clean replaces what could break a line or a Markdown span in text taken from the repository.
+const cleanAllowed = "._/+@:=,()#~-"
+
+// clean maps every rune of s outside [A-Za-z0-9._/+@:=,()#~-] to `?` (a space and a backtick
+// included, so no word separated by a space and no code span can come out of a path) and cuts the
+// result to maxFieldLen runes (an ellipsis marks the cut). It is an allowlist: what git allows in a file name is not trusted.
 func clean(s string) string {
-	return strings.Map(func(r rune) rune {
-		if r < 0x20 || r == 0x7f || r == '`' || r == 0xfffd {
-			return '?'
+	return sanitize(s, cleanAllowed, maxFieldLen)
+}
+
+// cleanMessage is clean for a message, which also keeps the spaces and quotes of its own text.
+func cleanMessage(s string) string {
+	return sanitize(s, cleanAllowed+" '", maxMessageLen)
+}
+
+func sanitize(s, allowed string, limit int) string {
+	var b strings.Builder
+	n := 0
+	for _, r := range s {
+		if n == limit {
+			b.WriteString("...")
+			break
 		}
-		return r
-	}, s)
+		if r < 0x80 && (r >= 'a' && r <= 'z' || r >= 'A' && r <= 'Z' || r >= '0' && r <= '9' || strings.ContainsRune(allowed, r)) {
+			b.WriteRune(r)
+		} else {
+			b.WriteByte('?')
+		}
+		n++
+	}
+	return b.String()
+}
+
+// capFindings keeps the first maxPrinted findings and returns how many it dropped.
+func capFindings(findings []finding) ([]finding, int) {
+	if len(findings) <= maxPrinted {
+		return findings, 0
+	}
+	return findings[:maxPrinted], len(findings) - maxPrinted
 }
 
 // writeLines prints `check<TAB>path<TAB>line<TAB>subject<TAB>message`, line 0 and an empty subject
-// where a check has none.
+// where a check has none, and a last `truncated` line when findings were left out.
 func writeLines(w io.Writer, findings []finding) error {
-	for _, f := range findings {
+	shown, dropped := capFindings(findings)
+	for _, f := range shown {
 		if _, err := fmt.Fprintf(w, "%s\t%s\t%d\t%s\t%s\n", f.Check, f.Path, f.Line, f.Subject, f.Message); err != nil {
 			return err
 		}
 	}
+	if dropped > 0 {
+		_, err := fmt.Fprintf(w, "truncated\t\t0\t\t%d more findings not shown\n", dropped)
+		return err
+	}
 	return nil
 }
 
+// writeMarkdown prints the findings as a list; the location and the message of each are one code
+// span, which the cleaning leaves no backtick to close.
 func writeMarkdown(w io.Writer, findings []finding) error {
+	shown, dropped := capFindings(findings)
 	if _, err := fmt.Fprintf(w, "### pr-precheck: %d finding(s)\n", len(findings)); err != nil {
 		return err
 	}
 	for _, check := range checkOrder {
 		first := true
-		for _, f := range findings {
+		for _, f := range shown {
 			if f.Check != check {
 				continue
 			}
@@ -224,10 +269,14 @@ func writeMarkdown(w io.Writer, findings []finding) error {
 			if f.Line > 0 {
 				where = fmt.Sprintf("%s:%d", f.Path, f.Line)
 			}
-			if _, err := fmt.Fprintf(w, "- `%s`: %s\n", where, f.Message); err != nil {
+			if _, err := fmt.Fprintf(w, "- `%s: %s`\n", where, f.Message); err != nil {
 				return err
 			}
 		}
+	}
+	if dropped > 0 {
+		_, err := fmt.Fprintf(w, "\n%d more findings not shown.\n", dropped)
+		return err
 	}
 	return nil
 }

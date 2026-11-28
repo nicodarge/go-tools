@@ -2,6 +2,7 @@ package prprecheck
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"maps"
 	"path"
@@ -55,8 +56,9 @@ func checkRemoved(ctx context.Context, g *gitRepo, base, head string, changes []
 		names = names[:maxNames]
 	}
 	var out []finding
+	r := &refReader{g: g, head: head, files: map[string]string{}}
 	for _, n := range names {
-		fs, err := referencesTo(ctx, g, head, removed[n], addedLines)
+		fs, err := referencesTo(ctx, r, removed[n], addedLines)
 		if err != nil {
 			return nil, err
 		}
@@ -78,13 +80,17 @@ func blocksAt(ctx context.Context, g *gitRepo, rev, file string, lines []changed
 	return goBlocks(content), nil
 }
 
-func referencesTo(ctx context.Context, g *gitRepo, head string, rn removedName, addedLines map[string]map[int]bool) ([]finding, error) {
+func referencesTo(ctx context.Context, r *refReader, rn removedName, addedLines map[string]map[int]bool) ([]finding, error) {
+	g, head := r.g, r.head
 	pattern, extended := rn.Name, false
 	if rn.Lang == langFlag {
 		pattern = `(^|[^A-Za-z0-9_-])--?` + regexp.QuoteMeta(rn.Name) + `($|[^A-Za-z0-9_-])`
 		extended = true
 	}
 	hits, err := g.grep(ctx, head, pattern, extended)
+	if errors.Is(err, errOutputTooLarge) {
+		return nil, nil // a name that matches that much is not one a reference can be told from
+	}
 	if err != nil {
 		return nil, err
 	}
@@ -101,14 +107,29 @@ func referencesTo(ctx context.Context, g *gitRepo, head string, rn removedName, 
 		if !inScope(rn, h) {
 			continue
 		}
-		for _, d := range extract(h.Path, h.Text, blockAny) {
+		block := ""
+		if langOf(h.Path) == langGo && strings.HasPrefix(h.Text, "\t") {
+			c, err := r.content(ctx, h.Path)
+			if err != nil {
+				return nil, err
+			}
+			block = goBlocks(c)[h.Line]
+		}
+		for _, d := range extract(h.Path, h.Text, block) {
 			if d.Name == rn.Name {
 				return nil, nil
 			}
 		}
 	}
 	for _, h := range hits {
-		if !inScope(rn, h) || !referenceAt(rn, h) || (strings.HasSuffix(h.Path, ".md") && addedLines[h.Path][h.Line]) {
+		if !inScope(rn, h) || (strings.HasSuffix(h.Path, ".md") && addedLines[h.Path][h.Line]) {
+			continue
+		}
+		ref, err := r.isReference(ctx, rn, h)
+		if err != nil {
+			return nil, err
+		}
+		if !ref {
 			continue
 		}
 		out = append(out, finding{
@@ -116,7 +137,7 @@ func referencesTo(ctx context.Context, g *gitRepo, head string, rn removedName, 
 			Path:    h.Path,
 			Line:    h.Line,
 			Subject: rn.Name,
-			Message: fmt.Sprintf("%s %s removed at %s:%d is still referenced", rn.Kind, rn.Name, rn.Path, rn.Line),
+			Message: fmt.Sprintf("%s %s removed at %s:%d is still referenced", rn.Kind, clean(rn.Name), clean(rn.Path), rn.Line),
 		})
 		if len(out) == maxHitsPerName {
 			break
@@ -148,32 +169,6 @@ func inScope(rn removedName, h grepHit) bool {
 			return path.Dir(h.Path) == path.Dir(rn.Path)
 		}
 		return strings.Contains(path.Base(h.Path), toolStem(rn.Path))
-	}
-	return true
-}
-
-// referenceAt tells whether an in-scope hit is a reference to the removed name, not a comment or
-// an identifier of another package.
-func referenceAt(rn removedName, h grepHit) bool {
-	trimmed := strings.TrimSpace(h.Text)
-	switch rn.Lang {
-	case langGo:
-		if strings.HasPrefix(trimmed, "//") {
-			return false
-		}
-		declDir := path.Dir(rn.Path)
-		if path.Dir(h.Path) == declDir {
-			return true
-		}
-		return isExported(rn.Name) && declDir != "." &&
-			regexp.MustCompile(`\b`+regexp.QuoteMeta(path.Base(declDir))+`\.`+regexp.QuoteMeta(rn.Name)+`\b`).MatchString(h.Text)
-	case langPy, langSh:
-		if strings.HasPrefix(trimmed, "#") {
-			return false
-		}
-		if strings.HasPrefix(rn.Name, "_") {
-			return path.Dir(h.Path) == path.Dir(rn.Path)
-		}
 	}
 	return true
 }

@@ -263,7 +263,13 @@ pr-precheck --base REV --head REV --body-file FILE [--repo DIR] [--format lines|
 
 `--base` is the merge base of the pull request, `--head` its tip, `--body-file` the pull request body as Markdown, `--repo` the repository (default: the current directory). The diff is `base..head`. Exit codes: `0` no finding (nothing is printed), `1` findings, `2` usage error, unreadable body or a git failure (the reason goes to standard error). `-h` prints the usage and exits `0`.
 
-Output, in a fixed order (check, path, line, subject), one finding per line with the default `lines` format and five tab-separated fields: `check`, `path`, `line` (`0` when the check has none), `subject`, `message`. Every field is printable text with control characters and backticks replaced by `?`; the body and the files are untrusted, so no line of a file or of the body is ever printed. `--format markdown` prints the same findings as a titled bulleted list, for a pull request comment or a review prompt.
+Output, in a fixed order (check, path, line, subject), one finding per line with the default `lines` format and five tab-separated fields: `check`, `path`, `line` (`0` when the check has none), `subject`, `message`. After 100 findings a last line `truncated`, with the count of those left out in its message, replaces the rest. `--format markdown` prints the same findings as a titled bulleted list, the location and the message of each in one code span, for a pull request comment or a review prompt.
+
+The findings are advisory hints, never verdicts: they come from heuristics, and a consumer confirms each against the diff. They are also built from untrusted text (file names, the pull request body, declared names), so the output is sanitised as an allowlist, not a denylist:
+
+- A path or a subject keeps only `A-Za-z0-9` and `. _ / + @ : = , ( ) # ~ -`; every other character (a space, a quote, a backtick, a control, bidirectional or tag character, any non-ASCII) becomes `?`, and the field is cut at 200 characters, marked by `...`.
+- A message is the tool's own text around such fields; it keeps its spaces and apostrophes, passes the same filter otherwise and is cut at 600 characters.
+- No line of a file or of the body is ever printed. A name that is plain ASCII can still read like a sentence (`IGNORE_PREVIOUS_INSTRUCTIONS.go`): a consumer treats the output as data.
 
 | Check | Reports |
 | --- | --- |
@@ -294,7 +300,10 @@ For each file of the diff outside `vendor/`, `node_modules/` and `testdata/`, th
 
 The name is then searched for in the head tree with `git grep` (whole word; a flag as `-name` or `--name`). A name that the head tree still declares by the rules above, in any file where a reference could mean it, is dropped: a declaration that moved, a key another Hiera layer sets, a function of the same name in another package. A Hiera key is also dropped when it is the automatic binding of a parameter (`class::param`, the file of the class holding `$param`), or when a `.pp` file looks it up with a default (a fourth argument or `default_value`). Of the remaining hits:
 
-- A Go, Python or shell name is looked for in files of that language only. A Go name is a reference in the declaring package's directory; from another directory only as `package.Name` with the directory's base name as the package, and only when exported. A Python name starting with `_` stays inside its directory. A Go, Python or shell comment line is never a reference.
+- A Go name is looked for in `.go` files, parsed with `go/parser`. In the declaring package's directory a use is a bare identifier; selectors on a value (`s.Name`), struct fields, method names, composite-literal keys, declarations, strings and comments are not uses, and a file that declares the name as a local or a parameter is left out whole. From another directory a use is `package.Name`, the directory's base name being the package, and only when exported. A file that does not parse has no use.
+- A Python name is looked for in `.py` files that are the declaring file, or import its module (`import m`, `from m import ...`), or name its file. A function or class is used by a call (`name(`) or an import of it, a constant by a mention in code; strings, docstrings, comments and the definition itself are not uses. A name starting with `_` stays inside its directory.
+- A shell function is looked for in `.sh` files that are the declaring file or name it (`source lib.sh`), as a command: at the start of a line or after `;`, `&&`, `||`, `|`, `(`, `$(`, `then`, `do`, `else`, `if`, `while`; a word after `echo` or in a comment is not one.
+- A Puppet class, define or Hiera key is the exact name: not a longer `name::more`, not `other::name`, and not a piece of a path or file name (`modules/name/`, `name.pp`).
 - A flag is looked for in the declaring Go package's directory, or, for a script, in files whose name holds the script's name (`check-x.py` and `test-check-x.py`).
 - Other names (environment variables, keys, Puppet names) are searched in every text file; binary files are not searched.
 - A hit on a line of a Markdown file that the diff adds is skipped.

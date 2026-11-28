@@ -37,6 +37,7 @@ func TestParsePatch(t *testing.T) {
 		"+y",
 		"",
 	}, "\n")
+	// The first hunk removes two lines (3 and 4) and adds one.
 	want := []fileChange{
 		{
 			Path:    "a.go",
@@ -46,7 +47,6 @@ func TestParsePatch(t *testing.T) {
 		{Path: "gone.sh", Removed: []changedLine{{1, "one"}, {2, "two"}}},
 		{Path: "sp ace\t.txt", Removed: []changedLine{{1, "x"}}, Added: []changedLine{{1, "y"}}},
 	}
-	// The first hunk removes two lines (3 and 4) and adds one.
 	got := parsePatch(patch)
 	if !reflect.DeepEqual(got, want) {
 		t.Fatalf("parsePatch:\n got %+v\nwant %+v", got, want)
