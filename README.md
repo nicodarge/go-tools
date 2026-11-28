@@ -255,7 +255,7 @@ A deployment needs a read-only UniFi API key and a NetBox token allowed to view 
 
 ## pr-precheck
 
-`pr-precheck` runs two deterministic checks on a pull request before its review, in a git repository where both revisions are present. It uses the standard library and the `git` command only, reads nothing but git objects and the body file, and never writes.
+`pr-precheck` runs two deterministic checks (and says what it could not check) on a pull request before its review, in a git repository where both revisions are present. It uses the standard library and the `git` command only, reads nothing but git objects and the body file, and never writes.
 
 ```text
 pr-precheck --base REV --head REV --body-file FILE [--repo DIR] [--format lines|markdown]
@@ -276,6 +276,10 @@ The findings are advisory hints, never verdicts: they come from heuristics, and 
 | `body-names-untouched` | A path the body's Changes list names that the diff does not touch |
 | `diff-unmentioned` | A file the diff changes that the body never mentions |
 | `removed-referenced` | A name the diff removes that the head tree still refers to: `path` and `line` are the reference, `subject` the name |
+| `body-unchecked` | `diff-unmentioned` did not run, because the diff changes more than 50 files: `subject` is `diff-unmentioned` |
+| `removed-unchecked` | Something the removed-names check could not look into, so a reference there would go unreported: `subject` is the file, or the name, and `message` says why (see below) |
+
+The two `unchecked` checks are findings, not warnings: they make the exit code `1`, so a bound never turns into silence.
 
 ### Body against diff
 
@@ -283,8 +287,8 @@ The Changes list is the bullets under a heading or a bold line reading `Changes`
 
 - A path is a backticked token made of letters, digits and `_ . + / -`, with no `..`, optionally followed by `:LINE` or `#LINE`. It needs a known file extension, or a first segment that is a top-level entry of the base or head tree (`cmd/x` is a path, `and/or` is not); a bare name needs an extension.
 - A token is touched when the diff changes that file, a file below that directory, or a file whose path ends in the token. A rename touches both paths.
-- A bullet containing a negation (`unchanged`, `does not`, `follow-up`, `instead of`, ...) is skipped. A bullet that reads an existing file (`see`, `uses`, `from`, `like`, ...) is skipped when that file exists unchanged.
-- `diff-unmentioned` runs only when the list names at least one path and the diff changes at most 50 files. A file is mentioned by any backticked path of the whole body that names it or its directory, or by its path or file name appearing in the text; for a rename the old path counts. Test files and fixtures, `*.sum`, `*.lock` and `CHANGELOG*` are never required.
+- A clause of a bullet containing a negation (`unchanged`, `does not`, `follow-up`, `instead of`, ...) is skipped, and so are the paths of a clause that reads an existing file (`see`, `uses`, `from`, `like`, ...) when that file exists unchanged. A bullet is cut into clauses at `;`, at a full stop followed by a space, at a dash between spaces and at `, but`, `, while` and `, whereas`.
+- `diff-unmentioned` runs only when the list names at least one path; when the diff changes more than 50 files it does not run and a `body-unchecked` finding says so. A file is mentioned by any backticked path of the whole body that names it or its directory, or by its path or file name appearing in the text; for a rename the old path counts. Test files and fixtures, `*.sum`, `*.lock` and `CHANGELOG*` are never required.
 
 ### Removed names still referenced
 
@@ -300,15 +304,25 @@ For each file of the diff outside `vendor/`, `node_modules/` and `testdata/`, th
 
 The name is then searched for in the head tree with `git grep` (whole word; a flag as `-name` or `--name`). A name that the head tree still declares by the rules above, in any file where a reference could mean it, is dropped: a declaration that moved, a key another Hiera layer sets, a function of the same name in another package. A Hiera key is also dropped when it is the automatic binding of a parameter (`class::param`, the file of the class holding `$param`), or when a `.pp` file looks it up with a default (a fourth argument or `default_value`). Of the remaining hits:
 
-- A Go name is looked for in `.go` files, parsed with `go/parser`. In the declaring package's directory a use is a bare identifier; selectors on a value (`s.Name`), struct fields, method names, composite-literal keys, declarations, strings and comments are not uses, and a file that declares the name as a local or a parameter is left out whole. From another directory a use is `package.Name`, the directory's base name being the package, and only when exported; this does not see an import under an alias (`import x "pkg"`), a package whose name differs from its directory's, or an external `_test` package, and two directories with the same base name are not told apart. A file that does not parse has no use.
-- A Python name is looked for in `.py` files that are the declaring file, or import its module (`import m`, `from m import ...`), or name its file. A function or class is used by a call (`name(`), a call through the module (`m.name(`, or `a.name(` after `import m as a` or `from pkg import m as a`) or an import of it, a constant by a mention in code; strings, docstrings, comments and the definition itself are not uses. A name starting with `_` stays inside its directory.
+- A Go name is looked for in `.go` files, parsed with `go/parser`. In the declaring package's directory a use is a bare identifier; selectors on a value (`s.Name`), struct fields, method names, composite-literal keys, declarations, strings and comments are not uses, and a file that declares the name as a local or a parameter is left out whole. From another directory a use is `package.Name`, the directory's base name being the package, and only when exported; this does not see an import under an alias (`import x "pkg"`), a package whose name differs from its directory's, or an external `_test` package, and two directories with the same base name are not told apart. A file that does not parse is reported as `removed-unchecked`.
+- A Python name is looked for in `.py` files that are the declaring file, or import its module (`import m`, `import pkg.m`, `from m import ...`, `from pkg import m`, over several lines or in a parenthesised list, after a `;`, with `as`, among other names), or name its file. A function or class is used by a call (`name(`), by any use through the module (`m.name`, `pkg.m.name` after `import pkg.m`, `a.name` after `import m as a` or `from pkg import m as a`, called or not), or by an import of it; a constant by a mention in code, and the expressions between the braces of an f-string are code; strings, docstrings, comments and the definition itself are not uses. A name starting with `_` stays inside its directory.
 - A shell function is looked for in `.sh` files that are the declaring file or name it (`source lib.sh`), as a command: at the start of a line or after `;`, `&&`, `||`, `|`, `(`, `$(`, `then`, `do`, `else`, `if`, `while`; a word after `echo` or in a comment is not one.
 - A Puppet class, define or Hiera key is the exact name: not a longer `name::more`, not `other::name`, and not a piece of a path or file name (`modules/name/`, `name.pp`).
 - A flag is looked for in the declaring Go package's directory (removing `fs.StringVar(&x, "dry-run", ...)` reports a `--dry-run` or `-dry-run` that the package's tests still pass), or, for a script, in files whose name holds the script's name (`check-x.py` and `test-check-x.py`).
 - Other names (environment variables, keys, Puppet names) are searched in every text file; binary files are not searched.
 - A hit on a line of a Markdown file that the diff adds is skipped.
 
-At most 400 names are searched and 5 references are reported per name. Bounds, so that a hostile tree cannot make the run expensive: a file over 1 MiB is not read by the Go, Python and shell readers (it holds no use) nor by the `$param` check; a name with more than 5000 hits, or whose search output is over 128 MiB, is skipped; each file is read, split and parsed once for all the names.
+At most 400 names are searched (in alphabetical order) and 5 references are reported per name. Bounds, so that a hostile tree cannot make the run expensive. None drops something silently: each one is a `removed-unchecked` finding.
+
+| Bound | Finding |
+| --- | --- |
+| A file over 1 MiB is not read by the Go, Python and shell readers nor by the `$param` check, whether it is a file with a hit or a Go file the diff changes | `subject` is the file |
+| A name with more than 5000 hits in the files where it could be meant (the hits elsewhere do not count), or whose search output is over 128 MiB | `subject` is the name |
+| More than 400 names removed | `subject` is `removed-names`, `message` the count |
+| A Go file with a hit that does not parse | `subject` is the file |
+| A removed line over 4096 bytes is not read for declarations | `subject` is the file |
+
+A file is fetched at most once for all the names while it stays in a cache of 32 MiB, split and parsed once; the cache is emptied when full.
 
 ## paperclip-plugin-check
 

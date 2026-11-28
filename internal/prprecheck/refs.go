@@ -1,7 +1,9 @@
 package prprecheck
 
 import (
+	"cmp"
 	"context"
+	"fmt"
 	"go/ast"
 	"go/parser"
 	"go/token"
@@ -11,29 +13,28 @@ import (
 )
 
 const (
-	// maxReadBytes is the largest file the readers below look into; a bigger one has no use.
+	// maxReadBytes is the largest file the readers below look into; a bigger one is reported as
+	// unchecked.
 	maxReadBytes = 1 << 20
-	// maxScannedHits is the most hits of one name that are read; a name that matches more is
-	// skipped, like one whose search output is over the cap.
+	// maxScannedHits is the most in-scope hits of one name that are read; a name that matches more
+	// is reported as unchecked, like one whose search output is over the cap.
 	maxScannedHits = 5000
-	maxCachedFiles = 256
+	// maxCachedBytes bounds the files kept in memory, each counted as its text plus fileOverhead
+	// for what is derived from it. When it is reached the cache is emptied.
+	maxCachedBytes = 32 << 20
+	fileOverhead   = 1 << 10
 )
 
 // readFile is a file of the head tree read once: its text, and what each reader derived from it.
 type readFile struct {
-	src    string
-	big    bool
-	py     []string
-	mods   map[string]*pyModule
-	idents map[string][]identRec
-	parsed bool
-	blocks map[int]string
-}
-
-// pyModule is how a Python file reaches a module: whether it imports it, and the names it binds.
-type pyModule struct {
-	imports bool
-	names   []string
+	src      string
+	big      bool
+	py       []string
+	pyInfo   *pyImports
+	idents   map[string][]identRec
+	parsed   bool
+	parseErr bool
+	blocks   map[int]string
 }
 
 // refReader decides, from the head tree's files, whether a grep hit is a reference to a removed
@@ -45,24 +46,41 @@ type refReader struct {
 	head  string
 	files map[string]*readFile
 	res   map[string]*regexp.Regexp
+	// cached is the size of the files in the cache, maxBytes its bound, reads the number of files
+	// fetched from git.
+	cached, maxBytes, reads int
+	// unchecked is what the reader could not look into, reported instead of dropped.
+	unchecked map[finding]struct{}
 }
 
 func newRefReader(g *gitRepo, head string) *refReader {
-	return &refReader{g: g, head: head, files: map[string]*readFile{}, res: map[string]*regexp.Regexp{}}
+	return &refReader{g: g, head: head, files: map[string]*readFile{}, res: map[string]*regexp.Regexp{},
+		maxBytes: maxCachedBytes, unchecked: map[finding]struct{}{}}
+}
+
+// note records something the run could not check.
+func (r *refReader) note(path, subject, msg string) {
+	r.unchecked[finding{Check: checkRemovedUnchecked, Path: path, Subject: subject, Message: msg}] = struct{}{}
 }
 
 func (r *refReader) file(ctx context.Context, p string) (*readFile, error) {
 	if f, ok := r.files[p]; ok {
 		return f, nil
 	}
-	if len(r.files) >= maxCachedFiles {
-		clear(r.files)
-	}
 	src, ok, err := r.g.fileWithin(ctx, r.head, p, maxReadBytes)
 	if err != nil {
 		return nil, err
 	}
+	r.reads++
 	f := &readFile{src: src, big: !ok}
+	if f.big {
+		r.note(p, p, fmt.Sprintf("file over %d bytes, not read: references to removed names in it are not checked", maxReadBytes))
+	}
+	if r.cached+len(src)+fileOverhead > r.maxBytes {
+		clear(r.files)
+		r.cached = 0
+	}
+	r.cached += len(src) + fileOverhead
 	r.files[p] = f
 	return f, nil
 }
@@ -120,8 +138,11 @@ func (r *refReader) goReference(ctx context.Context, rn removedName, h grepHit) 
 		return false, err
 	}
 	if !f.parsed {
-		f.idents = goIdentifiers(f.src)
+		f.idents, f.parseErr = goIdentifiers(f.src)
 		f.parsed = true
+		if f.parseErr {
+			r.note(h.Path, h.Path, "Go file does not parse: references to removed names in it are not checked")
+		}
 	}
 	recs := f.idents[rn.Name]
 	for _, rec := range recs {
@@ -151,12 +172,12 @@ type identRec struct {
 
 // goIdentifiers parses src once and lists every identifier by name. A selector on a value, a
 // struct field, a method name, a composite-literal key, a declaration, a string and a comment are
-// not bare uses. A file that does not parse has no identifier.
-func goIdentifiers(src string) map[string][]identRec {
+// not bare uses. A file that does not parse has no identifier, and the second result is true.
+func goIdentifiers(src string) (map[string][]identRec, bool) {
 	fset := token.NewFileSet()
 	f, err := parser.ParseFile(fset, "x.go", src, parser.SkipObjectResolution)
 	if err != nil {
-		return nil
+		return nil, true
 	}
 	out := map[string][]identRec{}
 	var stack []ast.Node
@@ -173,7 +194,7 @@ func goIdentifiers(src string) map[string][]identRec {
 		stack = append(stack, n)
 		return true
 	})
-	return out
+	return out, false
 }
 
 func classifyIdent(id *ast.Ident, stack []ast.Node) identRec {
@@ -242,7 +263,8 @@ func classifyIdent(id *ast.Ident, stack []ast.Node) identRec {
 }
 
 // blankStrings returns Python source with the content of comments and of single, double and
-// triple-quoted strings (docstrings included) replaced by spaces, line structure kept.
+// triple-quoted strings (docstrings included) replaced by spaces, line structure kept. The
+// expressions between the braces of an f-string are code and stay.
 func blankStrings(src string) string {
 	out := []byte(src)
 	for i := 0; i < len(src); {
@@ -254,12 +276,17 @@ func blankStrings(src string) string {
 				i++
 			}
 		case '\'', '"':
+			fstring := isFString(src, i)
 			q := string(c)
 			if strings.HasPrefix(src[i:], strings.Repeat(q, 3)) {
 				q = strings.Repeat(q, 3)
 			}
 			i += len(q)
 			for i < len(src) && !strings.HasPrefix(src[i:], q) {
+				if fstring && src[i] == '{' {
+					i = skipFStringExpr(src, out, i, q)
+					continue
+				}
 				if src[i] == '\\' && i+1 < len(src) {
 					out[i] = ' '
 					i++
@@ -282,38 +309,142 @@ func blankStrings(src string) string {
 	return string(out)
 }
 
-// pyModuleOf tells how the Python file reaches the module declPath: it imports it (`import m`,
-// `import pkg.m as a`, `from pkg import m as a`), and under which names.
-func (r *refReader) pyModuleOf(f *readFile, declPath string) *pyModule {
-	stem := strings.TrimSuffix(path.Base(declPath), path.Ext(declPath))
-	if m, ok := f.mods[stem]; ok {
-		return m
+// isFString tells whether the quote at src[i] opens a string with an f prefix (`f`, `rf`, `Fr`).
+func isFString(src string, i int) bool {
+	j := i
+	for j > 0 && i-j < 2 && strings.IndexByte("rRbBfFuU", src[j-1]) >= 0 {
+		j--
 	}
-	q := regexp.QuoteMeta(stem)
-	plain := r.re("imp:"+stem, `^\s*import\s+(?:[\w.]*\.)?`+q+`(?:\s+as\s+(\w+))?\s*$`)
-	from := r.re("from:"+stem, `^\s*from\s+[\w.]+\s+import\s+(?:[\w\s,]*,\s*)?`+q+`(?:\s+as\s+(\w+))?\s*(?:,|$)`)
-	direct := r.re("fromm:"+stem, `^\s*from\s+(?:[\w.]*\.)?`+q+`\s+import\b`)
-	m := &pyModule{}
-	for _, l := range f.pyLines() {
-		for _, re := range []*regexp.Regexp{plain, from} {
-			if sm := re.FindStringSubmatch(l); sm != nil {
-				m.imports = true
-				if sm[1] != "" {
-					m.names = append(m.names, sm[1])
-				}
+	if j > 0 && (src[j-1] == '_' || src[j-1] >= '0' && src[j-1] <= '9' || src[j-1] >= 'a' && src[j-1] <= 'z' || src[j-1] >= 'A' && src[j-1] <= 'Z') {
+		return false
+	}
+	return strings.ContainsAny(src[j:i], "fF")
+}
+
+// skipFStringExpr is called at a `{` in the body of an f-string closed by q: it blanks `{{`, and
+// leaves the expression of a replacement field as it is. It returns the index after it.
+func skipFStringExpr(src string, out []byte, i int, q string) int {
+	if strings.HasPrefix(src[i:], "{{") {
+		out[i], out[i+1] = ' ', ' '
+		return i + 2
+	}
+	depth := 0
+	for i < len(src) && !strings.HasPrefix(src[i:], q) {
+		switch src[i] {
+		case '{':
+			depth++
+		case '}':
+			depth--
+		case '\n':
+			if len(q) == 1 {
+				return i
 			}
 		}
-		if direct.MatchString(l) {
+		i++
+		if depth == 0 {
+			break
+		}
+	}
+	return i
+}
+
+// pyImport is one name an import statement brings in: the dotted module path, the name it is
+// bound to when it has an `as`, and, for `from m import x`, the module m.
+type pyImport struct {
+	from  string
+	name  string
+	alias string
+}
+
+// pyImports is the import statements of a Python file: what each one brings in, and the lines
+// they span.
+type pyImports struct {
+	items []pyImport
+	lines map[int]bool
+}
+
+var (
+	pyStatementRe = regexp.MustCompile(`^(?:import|from)\s`)
+	pyImportRe    = regexp.MustCompile(`^import\s+(.*)$`)
+	pyFromRe      = regexp.MustCompile(`^from\s+([\w.]+)\s+import\s+(.*)$`)
+	pyAsRe        = regexp.MustCompile(`^([\w.]+)(?:\s+as\s+(\w+))?$`)
+)
+
+// parsePyImports reads the import statements of the blanked lines: `import a, b.c as d`,
+// `from m import x as y, z`, parenthesised lists over several lines, backslash continuations and
+// statements after a `;`.
+func parsePyImports(lines []string) *pyImports {
+	imps := &pyImports{lines: map[int]bool{}}
+	for i := 0; i < len(lines); i++ {
+		last := i
+		for _, seg := range strings.Split(lines[i], ";") {
+			text := strings.TrimSpace(seg)
+			if !pyStatementRe.MatchString(text) {
+				continue
+			}
+			end := i
+			for end+1 < len(lines) && (strings.Count(text, "(") > strings.Count(text, ")") || strings.HasSuffix(text, "\\")) {
+				end++
+				text = strings.TrimSuffix(text, "\\") + " " + strings.TrimSpace(lines[end])
+			}
+			last = max(last, end)
+			for n := i; n <= end; n++ {
+				imps.lines[n+1] = true
+			}
+			imps.add(text)
+		}
+		i = last
+	}
+	return imps
+}
+
+func (p *pyImports) add(stmt string) {
+	from := ""
+	list := ""
+	if m := pyFromRe.FindStringSubmatch(stmt); m != nil {
+		from, list = m[1], m[2]
+	} else if m := pyImportRe.FindStringSubmatch(stmt); m != nil {
+		list = m[1]
+	} else {
+		return
+	}
+	list = strings.TrimSpace(strings.NewReplacer("(", " ", ")", " ").Replace(list))
+	for _, item := range strings.Split(list, ",") {
+		if m := pyAsRe.FindStringSubmatch(strings.TrimSpace(item)); m != nil {
+			p.items = append(p.items, pyImport{from: from, name: m[1], alias: m[2]})
+		}
+	}
+}
+
+// pyModule is how a Python file reaches a module: whether it imports it, and the dotted names it
+// is bound to.
+type pyModule struct {
+	imports bool
+	names   []string
+}
+
+// moduleOf tells how the file reaches the module whose file is called stem: `import m`, `import
+// pkg.m` (bound to `pkg`, used as `pkg.m`), `import pkg.m as a`, `from pkg import m as a`, or
+// `from m import x` (which imports it but binds no name).
+func (p *pyImports) moduleOf(stem string) pyModule {
+	var m pyModule
+	for _, it := range p.items {
+		last := it.name[strings.LastIndex(it.name, ".")+1:]
+		fromLast := it.from[strings.LastIndex(it.from, ".")+1:]
+		switch {
+		case it.from == "" && last == stem:
+			m.imports = true
+			m.names = append(m.names, cmp.Or(it.alias, it.name))
+		case it.from != "" && it.name == stem:
+			m.imports = true
+			m.names = append(m.names, cmp.Or(it.alias, it.name))
+		case it.from != "" && fromLast == stem:
 			m.imports = true
 		}
 	}
 	if len(m.names) == 0 {
 		m.names = []string{stem}
 	}
-	if f.mods == nil {
-		f.mods = map[string]*pyModule{}
-	}
-	f.mods[stem] = m
 	return m
 }
 
@@ -324,14 +455,22 @@ func (f *readFile) pyLines() []string {
 	return f.py
 }
 
+func (f *readFile) imports() *pyImports {
+	if f.pyInfo == nil {
+		f.pyInfo = parsePyImports(f.pyLines())
+	}
+	return f.pyInfo
+}
+
 // pyReference tells whether the hit line of a Python file calls or imports the removed name, or,
 // for a constant, mentions it in code, outside strings, comments and docstrings. A file other than
-// the declaring one must import its module (or name its file, for a script loaded by path); a call
-// through the module (`m.name(`, `a.name(` after `import m as a`) counts.
+// the declaring one must import its module (or name its file, for a script loaded by path); a use
+// through the module (`m.name`, `pkg.m.name`, `a.name` after `import m as a`) counts.
 func (r *refReader) pyReference(f *readFile, rn removedName, h grepHit) bool {
-	mod := &pyModule{}
+	var mod pyModule
 	if h.Path != rn.Path {
-		mod = r.pyModuleOf(f, rn.Path)
+		stem := strings.TrimSuffix(path.Base(rn.Path), path.Ext(rn.Path))
+		mod = f.imports().moduleOf(stem)
 		if !mod.imports && !strings.Contains(f.src, path.Base(rn.Path)) {
 			return false
 		}
@@ -345,7 +484,7 @@ func (r *refReader) pyReference(f *readFile, rn removedName, h grepHit) bool {
 	if r.re("def:"+rn.Name, `^\s*(?:async\s+)?(?:def|class)\s+`+name+`\b`).MatchString(code) {
 		return false
 	}
-	if r.re("imp:"+rn.Name, `^\s*(?:from\s+\S+\s+)?import\s+.*\b`+name+`\b`).MatchString(code) {
+	if f.imports().lines[h.Line] {
 		return true
 	}
 	if rn.Kind == "const" {
@@ -356,7 +495,7 @@ func (r *refReader) pyReference(f *readFile, rn removedName, h grepHit) bool {
 	}
 	if h.Path != rn.Path && mod.imports {
 		for _, q := range mod.names {
-			if r.re("qcall:"+q+"."+rn.Name, `(^|[^\w.])`+regexp.QuoteMeta(q)+`\.`+name+`\s*\(`).MatchString(code) {
+			if r.re("qcall:"+q+"."+rn.Name, `(^|[^\w.])`+regexp.QuoteMeta(q)+`\s*\.\s*`+name+`\b`).MatchString(code) {
 				return true
 			}
 		}

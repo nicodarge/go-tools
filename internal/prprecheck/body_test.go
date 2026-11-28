@@ -204,8 +204,42 @@ func TestCheckBodyReverseNeedsPathsAndASmallDiff(t *testing.T) {
 	for i := range many {
 		many[i] = "pkg/f" + strings.Repeat("x", i) + ".go"
 	}
-	if got := bodyFindings("## Changes\n- `docs/g.md`\n", many, many, many); len(got) != 1 {
-		t.Errorf("large diff: only the forward finding expected, got %d: %q", len(got), got)
+	want := []string{
+		"body-names-untouched docs/g.md named in the Changes list but not touched by the diff (not in the tree)",
+		"body-unchecked  the diff changes 51 files, over 50: the files it changes were not compared with the body",
+	}
+	if got := bodyFindings("## Changes\n- `docs/g.md`\n", many, many, many); !reflect.DeepEqual(got, want) {
+		t.Errorf("large diff: got %q\nwant %q", got, want)
+	}
+	if got := bodyFindings("## Changes\n- refactor the parser\n", many, many, many); got != nil {
+		t.Errorf("large diff, prose list: %q", got)
+	}
+}
+
+func TestCheckBodyNegationAppliesToItsClause(t *testing.T) {
+	tree := []string{"cmd/a/main.go", "docs/guide.md", "docs/other.md", "README.md"}
+	touched := []string{"cmd/a/main.go"}
+	cases := []struct {
+		body string
+		want []string
+	}{
+		{"## Changes\n- `docs/guide.md` is unchanged; `docs/other.md` is updated\n", []string{"docs/other.md"}},
+		{"## Changes\n- `docs/guide.md` is left alone, but `docs/other.md` is rewritten\n", []string{"docs/other.md"}},
+		{"## Changes\n- `docs/guide.md` does not change. `docs/other.md` changes.\n", []string{"docs/other.md"}},
+		{"## Changes\n- `docs/guide.md` is unchanged\n", nil},
+		{"## Changes\n- `docs/guide.md` is unchanged, `docs/other.md` too\n", nil},
+		{"## Changes\n- reads `docs/guide.md`; `docs/other.md` is rewritten\n", []string{"docs/other.md"}},
+	}
+	for _, c := range cases {
+		var got []string
+		for _, f := range bodyFindings(c.body, touched, touched, tree) {
+			if fields := strings.Fields(f); fields[0] == checkBodyUntouched {
+				got = append(got, fields[1])
+			}
+		}
+		if !reflect.DeepEqual(got, c.want) {
+			t.Errorf("%q: got %q, want %q", c.body, got, c.want)
+		}
 	}
 }
 

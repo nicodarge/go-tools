@@ -3,6 +3,7 @@ package prprecheck
 import (
 	"errors"
 	"fmt"
+	"maps"
 	"reflect"
 	"strings"
 	"testing"
@@ -13,10 +14,10 @@ type files map[string]string
 // deleted, as the content of a file in the second state, deletes it.
 const deleted = "\x00delete"
 
-// removedFindings commits before, then applies after on top of it (a file in after is written, or
+// removedAll commits before, then applies after on top of it (a file in after is written, or
 // deleted when its content is deleted; the others stay), and returns the removed-name findings as
-// `path:line name`.
-func removedFindings(t *testing.T, before, after files) []string {
+// `path:line name`, and what the run could not check as `unchecked path subject`.
+func removedAll(t *testing.T, before, after files) []string {
 	t.Helper()
 	r := newTestRepo(t)
 	for p, c := range before {
@@ -38,12 +39,28 @@ func removedFindings(t *testing.T, before, after files) []string {
 	var out []string
 	for _, l := range res.lines() {
 		f := strings.Split(l, "\t")
-		if f[0] != checkRemovedReferenced {
+		switch f[0] {
+		case checkRemovedReferenced:
+			out = append(out, fmt.Sprintf("%s:%s %s", f[1], f[2], f[3]))
+		case checkRemovedUnchecked:
+			out = append(out, fmt.Sprintf("unchecked %s %s", f[1], f[3]))
+		default:
 			t.Fatalf("unexpected finding %q", l)
 		}
-		out = append(out, fmt.Sprintf("%s:%s %s", f[1], f[2], f[3]))
 	}
 	return out
+}
+
+// removedFindings is removedAll for a run that has nothing it could not check.
+func removedFindings(t *testing.T, before, after files) []string {
+	t.Helper()
+	got := removedAll(t, before, after)
+	for _, g := range got {
+		if strings.HasPrefix(g, "unchecked ") {
+			t.Fatalf("something was not checked: %q", got)
+		}
+	}
+	return got
 }
 
 func TestRemovedNames(t *testing.T) {
@@ -370,15 +387,6 @@ func TestRemovedNamesFalsePositiveClasses(t *testing.T) {
 			want:  nil,
 		},
 		{
-			name: "Go: a file that does not parse has no use",
-			before: files{
-				"p/a.go": "package p\n\nfunc Load() {}\n",
-				"p/b.go": "package p\n\nfunc use( {\n\tLoad()\n",
-			},
-			after: files{"p/a.go": "package p\n"},
-			want:  nil,
-		},
-		{
 			name: "Python: a parameter, a docstring and a string are not calls",
 			before: files{
 				"s/lib.py": "def published_keys(x):\n    return x\n",
@@ -477,29 +485,174 @@ func TestRemovedNamesFalsePositiveClasses(t *testing.T) {
 	}
 }
 
-func TestFilesOverTheReadCapAreNotRead(t *testing.T) {
+func TestWhatCannotBeCheckedIsReported(t *testing.T) {
 	pad := func(comment string, n int) string {
 		return strings.Repeat(comment+strings.Repeat("x", 60)+"\n", n)
 	}
-	small := 100
-	big := maxReadBytes/60 + 100
-	run := func(n int) []string {
-		return removedFindings(t, files{
-			"p/a.go":   "package p\n\nfunc Load() {}\n",
-			"p/b.go":   "package p\n\nfunc use() {\n\tLoad()\n}\n" + pad("// ", n),
-			"s/lib.py": "def published_keys(x):\n    return x\n",
-			"s/use.py": "import lib\n\nx = published_keys(1)\n" + pad("# ", n),
-		}, files{"p/a.go": "package p\n", "s/lib.py": "\n"})
+	small, big := 100, maxReadBytes/60+100
+	goFiles := func(n int) files {
+		return files{"p/a.go": "package p\n\nfunc Load() {}\n", "p/b.go": "package p\n\nfunc use() {\n\tLoad()\n}\n" + pad("// ", n)}
 	}
-	if got := run(small); !reflect.DeepEqual(got, []string{"p/b.go:4 Load", "s/use.py:3 published_keys"}) {
-		t.Fatalf("small files: %q", got)
+	pyFiles := func(n int) files {
+		return files{"s/lib.py": "def published_keys(x):\n    return x\n", "s/use.py": "import lib\n\nx = published_keys(1)\n" + pad("# ", n)}
 	}
-	if got := run(big); len(got) != 0 {
-		t.Fatalf("files over the cap were read: %q", got)
+	merge := func(a, b files) files {
+		maps.Copy(a, b)
+		return a
+	}
+	hits := func(n int) string {
+		return "package p\n\nfunc use() {\n" + strings.Repeat("\tLoad()\n", n) + "}\n"
+	}
+	var defs strings.Builder
+	for i := 0; i <= maxNames; i++ {
+		fmt.Fprintf(&defs, "def aaa_fn_%03d(x):\n    return x\n", i)
+	}
+	defs.WriteString("def zzz_fn_last(x):\n    return x\n")
+	cases := []struct {
+		name          string
+		before, after files
+		want          []string
+	}{
+		{
+			name:   "files under the read cap are read",
+			before: merge(goFiles(small), pyFiles(small)),
+			after:  files{"p/a.go": "package p\n", "s/lib.py": "\n"},
+			want:   []string{"p/b.go:4 Load", "s/use.py:3 published_keys"},
+		},
+		{
+			name:   "files over the read cap are reported",
+			before: merge(goFiles(big), pyFiles(big)),
+			after:  files{"p/a.go": "package p\n", "s/lib.py": "\n"},
+			want:   []string{"unchecked p/b.go p/b.go", "unchecked s/use.py s/use.py"},
+		},
+		{
+			name:   "a name with the most hits allowed is checked",
+			before: files{"p/a.go": "package p\n\nfunc Load() {}\n", "p/n.go": hits(maxScannedHits)},
+			after:  files{"p/a.go": "package p\n"},
+			want:   []string{"p/n.go:4 Load", "p/n.go:5 Load", "p/n.go:6 Load", "p/n.go:7 Load", "p/n.go:8 Load"},
+		},
+		{
+			name:   "a name with more hits is reported",
+			before: files{"p/a.go": "package p\n\nfunc Load() {}\n", "p/n.go": hits(maxScannedHits + 1)},
+			after:  files{"p/a.go": "package p\n"},
+			want:   []string{"unchecked  Load"},
+		},
+		{
+			name: "hits outside the scope of the name do not count",
+			before: merge(pyFiles(small), files{
+				"noise.txt": strings.Repeat("published_keys\n", maxScannedHits+1),
+				"n.go":      hits(maxScannedHits + 1),
+			}),
+			after: files{"s/lib.py": "\n"},
+			want:  []string{"s/use.py:3 published_keys"},
+		},
+		{
+			name: "names over the maximum are reported",
+			before: files{
+				"s/lib.py": defs.String(),
+				"s/use.py": "import lib\n\nlib.zzz_fn_last(1)\n",
+			},
+			after: files{"s/lib.py": "\n"},
+			want:  []string{"unchecked  removed-names"},
+		},
+		{
+			name: "a Go file that does not parse is reported",
+			before: files{
+				"p/a.go": "package p\n\nfunc Load() {}\n",
+				"p/b.go": "package p\n\nfunc use( {\n\tLoad()\n",
+			},
+			after: files{"p/a.go": "package p\n"},
+			want:  []string{"unchecked p/b.go p/b.go"},
+		},
+		{
+			name: "a removed line over the line cap is reported",
+			before: files{
+				"s/lib.py": "def published_keys(x):  # " + strings.Repeat("x", maxLineLen) + "\n    return x\n",
+				"s/use.py": "import lib\n\nx = published_keys(1)\n",
+			},
+			after: files{"s/lib.py": "\n"},
+			want:  []string{"unchecked s/lib.py s/lib.py"},
+		},
+		{
+			name: "a reference in a file whose name holds a newline is found",
+			before: files{
+				"s/lib.py":     "def published_keys(x):\n    return x\n",
+				"s/we\nird.py": "import lib\n\nx = published_keys(1)\n",
+			},
+			after: files{"s/lib.py": "\n"},
+			want:  []string{"s/we?ird.py:3 published_keys"},
+		},
+	}
+	for _, c := range cases {
+		t.Run(c.name, func(t *testing.T) {
+			if got := removedAll(t, c.before, c.after); !reflect.DeepEqual(got, c.want) {
+				t.Fatalf("got  %q\nwant %q", got, c.want)
+			}
+		})
 	}
 }
 
-func TestNameWithTooManyHitsIsSkipped(t *testing.T) {
+func TestPythonModuleForms(t *testing.T) {
+	const lib = "def published_keys(x):\n    return x\n"
+	cases := []struct {
+		name string
+		use  string
+		want []string
+	}{
+		{"import pkg.tool, used as pkg.tool.f(", "import pkg.tool\n\nx = pkg.tool.published_keys(1)\n", []string{"s/use.py:3 published_keys"}},
+		{"import os, pkg.tool", "import os, pkg.tool\n\nx = pkg.tool.published_keys(1)\n", []string{"s/use.py:3 published_keys"}},
+		{"import pkg.tool as t, os", "import pkg.tool as t, os\n\nx = t.published_keys(1)\n", []string{"s/use.py:3 published_keys"}},
+		{"parenthesised from-import over several lines", "from pkg import (\n    other,\n    tool,\n)\n\nx = tool.published_keys(1)\n", []string{"s/use.py:6 published_keys"}},
+		{"a call in the braces of an f-string", "from pkg import tool\n\nprint(f\"{tool.published_keys(1)}\")\n", []string{"s/use.py:3 published_keys"}},
+		{"a call in a doubled brace, a plain string or after an f-string is not one", "from pkg import tool\n\na = f\"{{tool.published_keys(1)}}\"\nb = \"{tool.published_keys(1)}\"\nc = f\"{1}\" + \"tool.published_keys(2)\"\n", nil},
+		{"the module's function used without a call", "from pkg import tool\n\nfn = tool.published_keys\nprint(map(tool.published_keys, [1]))\n", []string{"s/use.py:3 published_keys", "s/use.py:4 published_keys"}},
+		{"another object with the same attribute", "import pkg.tool\n\nx = other.published_keys(1)\ny = tool.published_keys(1)\n", nil},
+		{"a name imported over several lines", "from pkg.tool import (\n    published_keys,\n)\n", []string{"s/use.py:2 published_keys"}},
+	}
+	for _, c := range cases {
+		t.Run(c.name, func(t *testing.T) {
+			got := removedFindings(t, files{"s/pkg/tool.py": lib, "s/use.py": c.use}, files{"s/pkg/tool.py": "\n"})
+			if len(got) == 0 && len(c.want) == 0 {
+				return
+			}
+			if !reflect.DeepEqual(got, c.want) {
+				t.Fatalf("got  %q\nwant %q", got, c.want)
+			}
+		})
+	}
+}
+
+func TestReadCacheIsBoundedByBytes(t *testing.T) {
+	r := newTestRepo(t)
+	const n = 600
+	for i := range n {
+		r.write(fmt.Sprintf("f%03d.py", i), "x = 1\n")
+	}
+	head := r.commit("head")
+	rd := newRefReader(r.g, head)
+	for range 3 {
+		for i := range n {
+			if _, err := rd.file(t.Context(), fmt.Sprintf("f%03d.py", i)); err != nil {
+				t.Fatal(err)
+			}
+		}
+	}
+	if rd.reads != n {
+		t.Fatalf("%d small files read %d times: the cache must hold them all", n, rd.reads)
+	}
+	rd = newRefReader(r.g, head)
+	rd.maxBytes = 10 * (fileOverhead + 6)
+	for i := range n {
+		if _, err := rd.file(t.Context(), fmt.Sprintf("f%03d.py", i)); err != nil {
+			t.Fatal(err)
+		}
+		if rd.cached > rd.maxBytes || len(rd.files) > 10 {
+			t.Fatalf("after %d files: %d bytes cached in %d files, bound %d", i+1, rd.cached, len(rd.files), rd.maxBytes)
+		}
+	}
+}
+
+func TestNameWithTooManyHitsIsReported(t *testing.T) {
 	r := newTestRepo(t)
 	r.write("p/a.go", "package p\n\nfunc Load() {}\n")
 	r.write("p/b.go", "package p\n\nfunc use() {\n\tLoad()\n}\n")
@@ -512,13 +665,13 @@ func TestNameWithTooManyHitsIsSkipped(t *testing.T) {
 	}
 	changes := parsePatch(patch)
 	got, err := checkRemoved(t.Context(), r.g, base, head, changes)
-	if err != nil || len(got) != 1 {
+	if err != nil || len(got) != 1 || got[0].Check != checkRemovedReferenced {
 		t.Fatalf("with the default cap: %v, %v", got, err)
 	}
 	r.g.maxOutput = 20
 	got, err = checkRemoved(t.Context(), r.g, base, head, changes)
-	if err != nil || len(got) != 0 {
-		t.Fatalf("a search over the output cap must skip the name: %v, %v", got, err)
+	if err != nil || len(got) != 1 || got[0].Check != checkRemovedUnchecked || got[0].Subject != "Load" {
+		t.Fatalf("a search over the output cap must be reported: %v, %v", got, err)
 	}
 }
 

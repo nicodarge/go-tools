@@ -1,6 +1,7 @@
 package prprecheck
 
 import (
+	"fmt"
 	"path"
 	"regexp"
 	"slices"
@@ -25,6 +26,7 @@ var (
 	negationRe   = regexp.MustCompile(`(?i)\b(?:unchanged|untouched|not (?:changed|touched|modified|included|part)|` +
 		`no changes?|unlike|instead of|rather than|left (?:alone|as is)|out of scope|follow-?up|later|` +
 		`separate (?:pr|pull)|does not|doesn't|don't|do not|never|without|except|excluding|not in this)\b`)
+	clauseRe    = regexp.MustCompile(`;|\.\s|\s[—–]\s|\s--?\s|,\s+(?:but|while|whereas)\s`)
 	referenceRe = regexp.MustCompile(`(?i)\b(?:see|reads?|uses?|used by|calls?|imports?|mirrors?|matches|` +
 		`same as|like|per|based on|consistent with|as in|compare|refers? to|documented in|described in|from)\b`)
 )
@@ -36,6 +38,13 @@ var pathExts = []string{
 
 // listItem is one bullet of a Changes-style section.
 type listItem struct {
+	Text    string
+	Tokens  []string
+	Clauses []clause
+}
+
+// clause is a part of a bullet that a negation or a reference word applies to alone.
+type clause struct {
 	Text   string
 	Tokens []string
 }
@@ -87,6 +96,9 @@ func parseBody(body string, top func(string) bool) bodyInfo {
 	info.Tokens = pathTokens(info.Text, top)
 	for i := range info.Items {
 		info.Items[i].Tokens = pathTokens(info.Items[i].Text, top)
+		for _, c := range clauseRe.Split(info.Items[i].Text, -1) {
+			info.Items[i].Clauses = append(info.Items[i].Clauses, clause{Text: c, Tokens: pathTokens(c, top)})
+		}
 	}
 	return info
 }
@@ -188,7 +200,8 @@ func exemptFromMention(file string) bool {
 	return false
 }
 
-// checkBody compares the Changes-style list of the body with the diff. A changed file counts as
+// checkBody compares the Changes-style list of the body with the diff. A negation or a reference
+// word skips the paths of its own clause (see clauseRe), not the whole bullet. A changed file counts as
 // mentioned when any path token of the body (not only the list) names it or a directory holding
 // it, or its name appears in the text, or, for a rename, the same holds for its old path.
 func checkBody(info bodyInfo, cs changeSet, tree []string) []finding {
@@ -198,28 +211,34 @@ func checkBody(info bodyInfo, cs changeSet, tree []string) []finding {
 		if len(it.Tokens) > 0 {
 			pathTokenSeen = true
 		}
-		if negationRe.MatchString(it.Text) {
-			continue
-		}
-		for _, tok := range it.Tokens {
-			if touches(tok, cs.Touched) {
+		for _, c := range it.Clauses {
+			if negationRe.MatchString(c.Text) {
 				continue
 			}
-			exists := touches(tok, tree)
-			if exists && referenceRe.MatchString(it.Text) {
-				continue
+			for _, tok := range c.Tokens {
+				if touches(tok, cs.Touched) {
+					continue
+				}
+				exists := touches(tok, tree)
+				if exists && referenceRe.MatchString(c.Text) {
+					continue
+				}
+				msg := "named in the Changes list but not touched by the diff"
+				if exists {
+					msg += " (exists unchanged)"
+				} else {
+					msg += " (not in the tree)"
+				}
+				out = append(out, finding{Check: checkBodyUntouched, Path: tok, Message: msg})
 			}
-			msg := "named in the Changes list but not touched by the diff"
-			if exists {
-				msg += " (exists unchanged)"
-			} else {
-				msg += " (not in the tree)"
-			}
-			out = append(out, finding{Check: checkBodyUntouched, Path: tok, Message: msg})
 		}
 	}
-	if !pathTokenSeen || len(cs.Changed) > maxBodyChanged {
+	if !pathTokenSeen {
 		return out
+	}
+	if len(cs.Changed) > maxBodyChanged {
+		return append(out, finding{Check: checkBodyUnchecked, Subject: checkDiffUnmentioned,
+			Message: fmt.Sprintf("the diff changes %d files, over %d: the files it changes were not compared with the body", len(cs.Changed), maxBodyChanged)})
 	}
 	for _, f := range cs.Changed {
 		if exemptFromMention(f) || mentioned(info, f) || (cs.OldOf[f] != "" && mentioned(info, cs.OldOf[f])) {

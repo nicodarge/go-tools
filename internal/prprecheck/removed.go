@@ -28,15 +28,22 @@ type removedName struct {
 func checkRemoved(ctx context.Context, g *gitRepo, base, head string, changes []fileChange) ([]finding, error) {
 	removed := map[string]removedName{}
 	addedLines := map[string]map[int]bool{}
+	r := newRefReader(g, head)
 	for _, fc := range changes {
 		if skippedPath(fc.Path) {
 			continue
 		}
+		if fc.LongRemoved > 0 {
+			r.note(fc.Path, fc.Path, fmt.Sprintf("%d removed lines over %d bytes were not read for declarations", fc.LongRemoved, maxLineLen))
+		}
 		var oldBlocks map[int]string
 		if langOf(fc.Path) == langGo {
+			var ok bool
 			var err error
-			if oldBlocks, err = blocksAt(ctx, g, base, fc.Path, fc.Removed); err != nil {
+			if oldBlocks, ok, err = blocksAt(ctx, g, base, fc.Path, fc.Removed); err != nil {
 				return nil, err
+			} else if !ok {
+				r.note(fc.Path, fc.Path, fmt.Sprintf("file over %d bytes, not read: the removed const, var and type block members in it are not checked", maxReadBytes))
 			}
 		}
 		for _, l := range fc.Removed {
@@ -53,10 +60,10 @@ func checkRemoved(ctx context.Context, g *gitRepo, base, head string, changes []
 	}
 	names := slices.Sorted(maps.Keys(removed))
 	if len(names) > maxNames {
+		r.note("", "removed-names", fmt.Sprintf("the diff removes %d names, only the first %d in alphabetical order were searched", len(names), maxNames))
 		names = names[:maxNames]
 	}
 	var out []finding
-	r := newRefReader(g, head)
 	for _, n := range names {
 		if err := ctx.Err(); err != nil {
 			return nil, err
@@ -67,20 +74,24 @@ func checkRemoved(ctx context.Context, g *gitRepo, base, head string, changes []
 		}
 		out = append(out, fs...)
 	}
+	for f := range r.unchecked {
+		out = append(out, f)
+	}
 	return out, nil
 }
 
 // blocksAt reads the file at rev, only when one of the lines starts with a tab (the shape of a
-// const, var or type block member), and maps its lines to their block.
-func blocksAt(ctx context.Context, g *gitRepo, rev, file string, lines []changedLine) (map[int]string, error) {
+// const, var or type block member), and maps its lines to their block. It is false when the file
+// is over maxReadBytes and was not read.
+func blocksAt(ctx context.Context, g *gitRepo, rev, file string, lines []changedLine) (map[int]string, bool, error) {
 	if !slices.ContainsFunc(lines, func(l changedLine) bool { return strings.HasPrefix(l.Text, "\t") }) {
-		return nil, nil
+		return nil, true, nil
 	}
 	content, ok, err := g.fileWithin(ctx, rev, file, maxReadBytes)
 	if err != nil || !ok {
-		return nil, err
+		return nil, false, err
 	}
-	return goBlocks(content), nil
+	return goBlocks(content), true, nil
 }
 
 func referencesTo(ctx context.Context, r *refReader, rn removedName, addedLines map[string]map[int]bool) ([]finding, error) {
@@ -92,12 +103,15 @@ func referencesTo(ctx context.Context, r *refReader, rn removedName, addedLines 
 	}
 	hits, err := g.grep(ctx, head, pattern, extended)
 	if errors.Is(err, errOutputTooLarge) {
-		return nil, nil // a name that matches that much is not one a reference can be told from
+		r.note("", rn.Name, fmt.Sprintf("the search output is over %d bytes: the name was not checked", g.maxOutput))
+		return nil, nil
 	}
 	if err != nil {
 		return nil, err
 	}
-	if len(hits) > maxScannedHits {
+	scoped := slices.DeleteFunc(slices.Clone(hits), func(h grepHit) bool { return !inScope(rn, h) })
+	if len(scoped) > maxScannedHits {
+		r.note("", rn.Name, fmt.Sprintf("%d references over the limit of %d: the name was not checked", len(scoped), maxScannedHits))
 		return nil, nil
 	}
 	if bound, err := boundToClass(ctx, r, rn); err != nil || bound {
@@ -109,14 +123,11 @@ func referencesTo(ctx context.Context, r *refReader, rn removedName, addedLines 
 		return nil, nil
 	}
 	var out []finding
-	for i, h := range hits {
+	for i, h := range scoped {
 		if i%64 == 0 {
 			if err := ctx.Err(); err != nil {
 				return nil, err
 			}
-		}
-		if !inScope(rn, h) {
-			continue
 		}
 		block := ""
 		if langOf(h.Path) == langGo && strings.HasPrefix(h.Text, "\t") {
@@ -137,13 +148,13 @@ func referencesTo(ctx context.Context, r *refReader, rn removedName, addedLines 
 			}
 		}
 	}
-	for i, h := range hits {
+	for i, h := range scoped {
 		if i%64 == 0 {
 			if err := ctx.Err(); err != nil {
 				return nil, err
 			}
 		}
-		if !inScope(rn, h) || (strings.HasSuffix(h.Path, ".md") && addedLines[h.Path][h.Line]) {
+		if strings.HasSuffix(h.Path, ".md") && addedLines[h.Path][h.Line] {
 			continue
 		}
 		ref, err := r.isReference(ctx, rn, h)

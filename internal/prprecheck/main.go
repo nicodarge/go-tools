@@ -3,6 +3,7 @@
 package prprecheck
 
 import (
+	"cmp"
 	"context"
 	"errors"
 	"flag"
@@ -19,6 +20,8 @@ const (
 	checkBodyUntouched     = "body-names-untouched"
 	checkDiffUnmentioned   = "diff-unmentioned"
 	checkRemovedReferenced = "removed-referenced"
+	checkRemovedUnchecked  = "removed-unchecked"
+	checkBodyUnchecked     = "body-unchecked"
 
 	maxBodyBytes  = 1 << 20
 	maxFieldLen   = 200
@@ -37,12 +40,14 @@ Checks a pull request before its review, in the git repository of --repo (defaul
 directory), and prints one finding per line. Exit status: 0 no finding, 1 findings, 2 usage or error.
 `
 
-var checkOrder = []string{checkBodyUntouched, checkDiffUnmentioned, checkRemovedReferenced}
+var checkOrder = []string{checkBodyUntouched, checkDiffUnmentioned, checkBodyUnchecked, checkRemovedReferenced, checkRemovedUnchecked}
 
 var checkTitles = map[string]string{
 	checkBodyUntouched:     "The body's Changes list names a path the diff does not touch",
 	checkDiffUnmentioned:   "The diff changes a file the body never mentions",
 	checkRemovedReferenced: "A name the diff removes is still referenced",
+	checkBodyUnchecked:     "A check of the body against the diff was not run",
+	checkRemovedUnchecked:  "Something the check of removed names could not look into",
 }
 
 // finding is one result. Its fields are cleaned (see clean) before they are printed: they are built
@@ -265,7 +270,7 @@ func writeMarkdown(w io.Writer, findings []finding) error {
 				}
 				first = false
 			}
-			where := f.Path
+			where := cmp.Or(f.Path, f.Subject)
 			if f.Line > 0 {
 				where = fmt.Sprintf("%s:%d", f.Path, f.Line)
 			}

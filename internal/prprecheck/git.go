@@ -55,9 +55,14 @@ func (w *capWriter) Write(p []byte) (int, error) {
 // git could not run to completion (not found, killed on timeout, output over the cap); a non-zero
 // exit code is not an error here.
 func (g *gitRepo) run(ctx context.Context, args ...string) (string, int, error) {
+	return g.runCapped(ctx, g.maxOutput, args...)
+}
+
+// runCapped is run with its own cap on the standard output.
+func (g *gitRepo) runCapped(ctx context.Context, limit int, args ...string) (string, int, error) {
 	ctx, cancel := context.WithTimeout(ctx, gitTimeout)
 	defer cancel()
-	out := &capWriter{max: g.maxOutput}
+	out := &capWriter{max: limit}
 	var stderr capWriter
 	stderr.max = 1 << 16
 	argv := append([]string{"git", "-C", g.dir, "--no-pager", "-c", "core.quotepath=off"}, args...)
@@ -182,30 +187,20 @@ func (g *gitRepo) treeFiles(ctx context.Context, rev string, recursive bool) ([]
 	return splitNul(out), nil
 }
 
-// blobSize is the size in bytes of the file at rev.
-func (g *gitRepo) blobSize(ctx context.Context, rev, path string) (int, error) {
-	out, err := g.output(ctx, "cat-file", "-s", rev+":"+path)
-	if err != nil {
-		return 0, err
-	}
-	n, err := strconv.Atoi(strings.TrimSpace(out))
-	if err != nil {
-		return 0, fmt.Errorf("git cat-file -s: %w", err)
-	}
-	return n, nil
-}
-
-// fileWithin returns the file at rev, and false instead of its content when it is over limit bytes.
+// fileWithin returns the file at rev, and false instead of its content when it is over limit
+// bytes: git is stopped at limit+1 bytes, so a huge blob is never held in memory.
 func (g *gitRepo) fileWithin(ctx context.Context, rev, path string, limit int) (string, bool, error) {
-	size, err := g.blobSize(ctx, rev, path)
+	out, code, err := g.runCapped(ctx, limit+1, "cat-file", "blob", rev+":"+path)
+	if errors.Is(err, errOutputTooLarge) {
+		return "", false, nil
+	}
 	if err != nil {
 		return "", false, err
 	}
-	if size > limit {
-		return "", false, nil
+	if code != 0 {
+		return "", false, fmt.Errorf("git cat-file exited %d", code)
 	}
-	content, err := g.fileAt(ctx, rev, path)
-	return content, err == nil, err
+	return out, true, nil
 }
 
 func (g *gitRepo) fileAt(ctx context.Context, rev, path string) (string, error) {
@@ -243,9 +238,21 @@ func (g *gitRepo) grep(ctx context.Context, rev, pattern string, extended bool) 
 	}
 	var hits []grepHit
 	prefix := rev + ":"
+	pending := ""
 	for _, rec := range strings.Split(out, "\n") {
+		// A path may hold a newline: its record is then cut in two or more lines, which have no
+		// third field until the last one.
+		rec = pending + rec
 		parts := strings.SplitN(rec, "\x00", 3)
-		if len(parts) != 3 || !strings.HasPrefix(parts[0], prefix) {
+		if len(parts) != 3 {
+			pending = ""
+			if strings.HasPrefix(rec, prefix) {
+				pending = rec + "\n"
+			}
+			continue
+		}
+		pending = ""
+		if !strings.HasPrefix(parts[0], prefix) {
 			continue
 		}
 		n, convErr := strconv.Atoi(parts[1])
@@ -266,6 +273,8 @@ type fileChange struct {
 	Path    string
 	Removed []changedLine
 	Added   []changedLine
+	// LongRemoved counts the removed lines over maxLineLen bytes, which are not kept.
+	LongRemoved int
 }
 
 var hunkRe = regexp.MustCompile(`^@@ -(\d+)(?:,(\d+))? \+(\d+)(?:,(\d+))? @@`)
@@ -285,6 +294,8 @@ func parsePatch(data string) []fileChange {
 			case strings.HasPrefix(l, "-") && oldLeft > 0:
 				if len(l) <= maxLineLen {
 					files[cur].Removed = append(files[cur].Removed, changedLine{N: oldN, Text: l[1:]})
+				} else {
+					files[cur].LongRemoved++
 				}
 				oldN++
 				oldLeft--
