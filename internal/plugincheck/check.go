@@ -11,6 +11,8 @@ import (
 	"fmt"
 	"io"
 	"io/fs"
+	"os"
+	"path/filepath"
 	"regexp"
 	"strings"
 
@@ -38,14 +40,10 @@ type Options struct {
 	Binary string
 }
 
-type packageJSON struct {
-	Version      *string         `json:"version"`
-	Dependencies json.RawMessage `json:"dependencies"`
-	Scripts      json.RawMessage `json:"scripts"`
-	Plugin       *struct {
-		Manifest *string `json:"manifest"`
-		Worker   *string `json:"worker"`
-	} `json:"paperclipPlugin"`
+type pluginPackage struct {
+	version  string
+	manifest string
+	worker   string
 }
 
 // Check validates the plugin directory dir and returns every problem it finds, none when the
@@ -59,25 +57,19 @@ func Check(dir string, o Options) []error {
 	if err != nil {
 		return append(errs, err)
 	}
-	pkg, err := parsePackage(raw)
+	pkg, problems, err := parsePackage(raw)
 	if err != nil {
 		return append(errs, err)
 	}
-	errs = append(errs, checkPackage(pkg)...)
-	version := ""
-	if pkg.Version != nil {
-		version = *pkg.Version
+	errs = append(errs, problems...)
+	if o.Tag != "" && tagPattern.MatchString(o.Tag) && o.Tag != "v"+pkg.version {
+		errs = append(errs, fmt.Errorf("--tag %s does not match the package.json version %q", o.Tag, pkg.version))
 	}
-	if o.Tag != "" && tagPattern.MatchString(o.Tag) && o.Tag != "v"+version {
-		errs = append(errs, fmt.Errorf("--tag %s does not match the package.json version %q", o.Tag, version))
+	if pkg.manifest != "" {
+		errs = append(errs, checkManifest(dir, pkg.manifest, pkg.version)...)
 	}
-	if pkg.Plugin != nil {
-		if p := pkg.Plugin.Manifest; p != nil && *p != "" {
-			errs = append(errs, checkManifest(dir, *p, version)...)
-		}
-		if p := pkg.Plugin.Worker; p != nil && *p != "" {
-			errs = append(errs, checkShim(dir, *p)...)
-		}
+	if pkg.worker != "" {
+		errs = append(errs, checkShim(dir, pkg.worker)...)
 	}
 	if o.Binary != "" {
 		errs = append(errs, checkBinary(o.Binary)...)
@@ -85,37 +77,56 @@ func Check(dir string, o Options) []error {
 	return errs
 }
 
-func parsePackage(raw []byte) (*packageJSON, error) {
-	var pkg packageJSON
-	if err := json.Unmarshal(raw, &pkg); err != nil {
-		return nil, fmt.Errorf("package.json: %w", err)
+// decodeObject decodes a JSON object into its members; keys are matched case-sensitively, as
+// Node's JSON.parse and Paperclip read them.
+func decodeObject(raw []byte) (map[string]json.RawMessage, error) {
+	var members map[string]json.RawMessage
+	if err := json.Unmarshal(raw, &members); err != nil {
+		return nil, err
 	}
-	return &pkg, nil
+	if members == nil {
+		return nil, errors.New("not a JSON object")
+	}
+	return members, nil
 }
 
-func checkPackage(pkg *packageJSON) []error {
+func stringMember(members map[string]json.RawMessage, key string) string {
+	var s string
+	if err := json.Unmarshal(members[key], &s); err != nil {
+		return ""
+	}
+	return s
+}
+
+func parsePackage(raw []byte) (pluginPackage, []error, error) {
+	members, err := decodeObject(raw)
+	if err != nil {
+		return pluginPackage{}, nil, fmt.Errorf("package.json: %w", err)
+	}
+	var pkg pluginPackage
 	var errs []error
-	if pkg.Version == nil || *pkg.Version == "" {
+	pkg.version = stringMember(members, "version")
+	if pkg.version == "" {
 		errs = append(errs, errors.New("package.json: no version"))
 	}
-	if pkg.Dependencies != nil {
-		errs = append(errs, errors.New("package.json: has a dependencies key"))
-	}
-	if pkg.Scripts != nil {
-		errs = append(errs, errors.New("package.json: has a scripts key"))
-	}
-	switch {
-	case pkg.Plugin == nil:
-		errs = append(errs, errors.New("package.json: no paperclipPlugin object"))
-	default:
-		if p := pkg.Plugin.Manifest; p == nil || *p == "" {
-			errs = append(errs, errors.New("package.json: paperclipPlugin.manifest is missing or empty"))
-		}
-		if p := pkg.Plugin.Worker; p == nil || *p == "" {
-			errs = append(errs, errors.New("package.json: paperclipPlugin.worker is missing or empty"))
+	for _, key := range []string{"dependencies", "scripts"} {
+		if _, ok := members[key]; ok {
+			errs = append(errs, fmt.Errorf("package.json: has a %s key", key))
 		}
 	}
-	return errs
+	plugin, err := decodeObject(members["paperclipPlugin"])
+	if err != nil {
+		return pkg, append(errs, errors.New("package.json: no paperclipPlugin object")), nil
+	}
+	pkg.manifest = stringMember(plugin, "manifest")
+	if pkg.manifest == "" {
+		errs = append(errs, errors.New("package.json: paperclipPlugin.manifest is missing or empty"))
+	}
+	pkg.worker = stringMember(plugin, "worker")
+	if pkg.worker == "" {
+		errs = append(errs, errors.New("package.json: paperclipPlugin.worker is missing or empty"))
+	}
+	return pkg, errs, nil
 }
 
 func checkManifest(dir, path, version string) []error {
@@ -132,14 +143,12 @@ func checkManifest(dir, path, version string) []error {
 	if !strings.HasPrefix(body, "{") || !strings.HasSuffix(body, "}") {
 		return []error{fmt.Errorf("%s: the exported value is not a JSON object", path)}
 	}
-	var manifest struct {
-		Version json.RawMessage `json:"version"`
-	}
-	if err := json.Unmarshal([]byte(body), &manifest); err != nil {
+	members, err := decodeObject([]byte(body))
+	if err != nil {
 		return []error{fmt.Errorf("%s: the exported value is not JSON: %w", path, err)}
 	}
-	var got string
-	if err := json.Unmarshal(manifest.Version, &got); err != nil {
+	got := stringMember(members, "version")
+	if got == "" {
 		return []error{fmt.Errorf("%s: the manifest has no string version", path)}
 	}
 	if got != version {
@@ -168,7 +177,7 @@ func checkShim(dir, path string) []error {
 }
 
 func checkBinary(path string) []error {
-	f, err := core.OpenFile(path)
+	f, err := openOperatorFile(path)
 	if err != nil {
 		return []error{fmt.Errorf("binary: %w", err)}
 	}
@@ -190,7 +199,7 @@ func checkBinary(path string) []error {
 }
 
 func checkDigest(binary io.ReadSeeker, path string) []error {
-	f, err := core.OpenFile(path + ".sha256")
+	f, err := openOperatorFile(path + ".sha256")
 	if errors.Is(err, fs.ErrNotExist) {
 		return nil
 	}
@@ -217,6 +226,21 @@ func checkDigest(binary io.ReadSeeker, path string) []error {
 		return []error{fmt.Errorf("binary %s: SHA-256 %s differs from %s.sha256 (%s)", path, got, path, fields[0])}
 	}
 	return nil
+}
+
+// openOperatorFile opens a path the operator named on the command line, which may be anywhere and
+// may be a symbolic link.
+func openOperatorFile(path string) (*os.File, error) {
+	f, err := os.DirFS(filepath.Dir(path)).Open(filepath.Base(path))
+	if err != nil {
+		return nil, err
+	}
+	file, ok := f.(*os.File)
+	if !ok {
+		_ = f.Close()
+		return nil, fmt.Errorf("%s: not a file", path)
+	}
+	return file, nil
 }
 
 // readFile reads the file name inside dir, which it may not leave, and refuses one larger than

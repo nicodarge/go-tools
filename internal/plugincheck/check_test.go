@@ -3,12 +3,13 @@ package plugincheck
 import (
 	"bytes"
 	"crypto/sha256"
+	"debug/elf"
+	"encoding/binary"
 	"encoding/hex"
 	"errors"
+	"io/fs"
 	"os"
-	"os/exec"
 	"path/filepath"
-	"runtime"
 	"strings"
 	"testing"
 )
@@ -44,7 +45,7 @@ func TestBrokenDirectories(t *testing.T) {
 		"shim-two-spawns":       "2 spawn( calls",
 		"shim-no-spawn":         "0 spawn( calls",
 		"missing-manifest-file": "manifest.js",
-		"path-escape":           "outside.js",
+		"path-escape":           "path escapes from parent",
 	} {
 		t.Run(dir, func(t *testing.T) {
 			errs := Check(filepath.Join("testdata", "broken", dir), Options{})
@@ -56,6 +57,42 @@ func TestBrokenDirectories(t *testing.T) {
 			}
 		})
 	}
+}
+
+func TestPathEscapeIsTheOnlyProblem(t *testing.T) {
+	errs := Check("testdata/broken/path-escape", Options{})
+	if len(errs) != 1 || !strings.Contains(errs[0].Error(), "path escapes from parent") {
+		t.Errorf("problems = %v", errs)
+	}
+}
+
+func TestKeysAreCaseSensitive(t *testing.T) {
+	good := string(readBytes(t, "testdata/good/package.json"))
+	for name, text := range map[string]string{
+		"Version":         strings.Replace(good, `"version"`, `"Version"`, 1),
+		"PaperclipPlugin": strings.Replace(good, `"paperclipPlugin"`, `"PaperclipPlugin"`, 1),
+		"Manifest":        strings.Replace(good, `"manifest"`, `"Manifest"`, 1),
+		"Worker":          strings.Replace(good, `"worker"`, `"Worker"`, 1),
+	} {
+		t.Run(name, func(t *testing.T) {
+			if text == good {
+				t.Fatal("the key was not replaced")
+			}
+			dir := copyGood(t)
+			write(t, filepath.Join(dir, "package.json"), text)
+			if errs := Check(dir, Options{}); len(errs) == 0 {
+				t.Error("accepted")
+			}
+		})
+	}
+	t.Run("manifest Version", func(t *testing.T) {
+		dir := copyGood(t)
+		write(t, filepath.Join(dir, "dist", "manifest.js"), `export default {"Version":"1.2.3"};`+"\n")
+		errs := Check(dir, Options{})
+		if len(errs) != 1 || !strings.Contains(errs[0].Error(), "no string version") {
+			t.Errorf("problems = %v", errs)
+		}
+	})
 }
 
 func TestMissingDirectoryAndPackage(t *testing.T) {
@@ -137,7 +174,7 @@ func TestShimLineCount(t *testing.T) {
 }
 
 func TestBinary(t *testing.T) {
-	static := buildStatic(t)
+	static := writeELF(t, "")
 	t.Run("static", func(t *testing.T) {
 		if errs := Check("testdata/good", Options{Binary: static}); len(errs) != 0 {
 			t.Errorf("problems: %v", errs)
@@ -174,6 +211,15 @@ func TestBinary(t *testing.T) {
 			t.Errorf("problems: %v", errs)
 		}
 	})
+	t.Run("symbolic link", func(t *testing.T) {
+		link := filepath.Join(t.TempDir(), "worker")
+		if err := os.Symlink(static, link); err != nil {
+			t.Skipf("no symbolic links here: %v", err)
+		}
+		if errs := Check("testdata/good", Options{Binary: link}); len(errs) != 0 {
+			t.Errorf("problems: %v", errs)
+		}
+	})
 	t.Run("not ELF", func(t *testing.T) {
 		bin := filepath.Join(t.TempDir(), "worker")
 		write(t, bin, "#!/bin/sh\n")
@@ -188,7 +234,7 @@ func TestBinary(t *testing.T) {
 		}
 	})
 	t.Run("dynamic", func(t *testing.T) {
-		bin := buildDynamic(t)
+		bin := writeELF(t, "/lib64/ld-linux-x86-64.so.2")
 		errs := Check("testdata/good", Options{Binary: bin})
 		if len(errs) != 1 || !strings.Contains(errs[0].Error(), "PT_INTERP") {
 			t.Errorf("problems: %v", errs)
@@ -197,7 +243,7 @@ func TestBinary(t *testing.T) {
 }
 
 func TestCommandLine(t *testing.T) {
-	static := buildStatic(t)
+	static := writeELF(t, "")
 	for name, tc := range map[string]struct {
 		args []string
 		code int
@@ -225,22 +271,36 @@ func TestCommandLine(t *testing.T) {
 
 func write(t *testing.T, path, text string) {
 	t.Helper()
-	if err := os.MkdirAll(filepath.Dir(path), 0o700); err != nil {
-		t.Fatal(err)
-	}
-	if err := os.WriteFile(path, []byte(text), 0o600); err != nil {
+	if err := writeBytes(path, []byte(text)); err != nil {
 		t.Fatal(err)
 	}
 }
 
-func copyFile(t *testing.T, src string) string {
+func writeBytes(path string, data []byte) error {
+	if err := os.MkdirAll(filepath.Dir(path), 0o700); err != nil {
+		return err
+	}
+	root, err := os.OpenRoot(filepath.Dir(path))
+	if err != nil {
+		return err
+	}
+	defer func() { _ = root.Close() }()
+	return root.WriteFile(filepath.Base(path), data, 0o600)
+}
+
+func readBytes(t *testing.T, path string) []byte {
 	t.Helper()
-	data, err := os.ReadFile(src)
+	data, err := fs.ReadFile(os.DirFS(filepath.Dir(path)), filepath.Base(path))
 	if err != nil {
 		t.Fatal(err)
 	}
+	return data
+}
+
+func copyFile(t *testing.T, src string) string {
+	t.Helper()
 	dst := filepath.Join(t.TempDir(), "worker")
-	if err := os.WriteFile(dst, data, 0o700); err != nil {
+	if err := writeBytes(dst, readBytes(t, src)); err != nil {
 		t.Fatal(err)
 	}
 	return dst
@@ -249,56 +309,58 @@ func copyFile(t *testing.T, src string) string {
 func copyGood(t *testing.T) string {
 	t.Helper()
 	dir := t.TempDir()
-	for _, name := range []string{"package.json", "dist/manifest.js", "dist/worker.js"} {
-		data, err := os.ReadFile(filepath.Join("testdata", "good", name))
-		if err != nil {
-			t.Fatal(err)
-		}
-		write(t, filepath.Join(dir, name), string(data))
+	if err := os.CopyFS(dir, os.DirFS("testdata/good")); err != nil {
+		t.Fatal(err)
 	}
 	return dir
 }
 
 func digest(t *testing.T, path string) string {
 	t.Helper()
-	data, err := os.ReadFile(path)
-	if err != nil {
-		t.Fatal(err)
-	}
-	sum := sha256.Sum256(data)
+	sum := sha256.Sum256(readBytes(t, path))
 	return hex.EncodeToString(sum[:])
 }
 
-func buildStatic(t *testing.T) string {
+// writeELF writes a minimal 64-bit little-endian x86-64 ELF executable with one PT_LOAD segment,
+// and a PT_INTERP segment when interp is set.
+func writeELF(t *testing.T, interp string) string {
 	t.Helper()
-	dir := t.TempDir()
-	write(t, filepath.Join(dir, "main.go"), "package main\n\nfunc main() {}\n")
-	out := filepath.Join(dir, "static")
-	cmd := exec.Command("go", "build", "-o", out, "main.go")
-	cmd.Dir = dir
-	cmd.Env = append(os.Environ(), "CGO_ENABLED=0", "GOOS=linux", "GO111MODULE=off", "GOFLAGS=")
-	if msg, err := cmd.CombinedOutput(); err != nil {
-		t.Fatalf("go build: %v\n%s", err, msg)
+	phnum := uint16(1)
+	if interp != "" {
+		phnum = 2
 	}
-	return out
-}
-
-func buildDynamic(t *testing.T) string {
-	t.Helper()
-	if runtime.GOOS != "linux" {
-		t.Skip("a dynamic ELF needs a Linux C toolchain")
+	const ehsize, phentsize = 64, 56
+	hdr := elf.Header64{
+		Type:      uint16(elf.ET_EXEC),
+		Machine:   uint16(elf.EM_X86_64),
+		Version:   uint32(elf.EV_CURRENT),
+		Phoff:     ehsize,
+		Ehsize:    ehsize,
+		Phentsize: phentsize,
+		Phnum:     phnum,
 	}
-	cc, err := exec.LookPath("cc")
-	if err != nil {
-		t.Skip("no C compiler")
+	copy(hdr.Ident[:], elf.ELFMAG)
+	hdr.Ident[elf.EI_CLASS] = byte(elf.ELFCLASS64)
+	hdr.Ident[elf.EI_DATA] = byte(elf.ELFDATA2LSB)
+	hdr.Ident[elf.EI_VERSION] = byte(elf.EV_CURRENT)
+	end := uint64(ehsize + phentsize*uint32(phnum))
+	progs := []elf.Prog64{{Type: uint32(elf.PT_LOAD), Flags: uint32(elf.PF_R), Filesz: end, Memsz: end, Align: 1}}
+	tail := []byte(interp + "\x00")
+	if interp != "" {
+		progs = append(progs, elf.Prog64{Type: uint32(elf.PT_INTERP), Flags: uint32(elf.PF_R), Off: end, Filesz: uint64(len(tail)), Memsz: uint64(len(tail)), Align: 1})
+	} else {
+		tail = nil
 	}
-	dir := t.TempDir()
-	write(t, filepath.Join(dir, "main.c"), "int main(void) { return 0; }\n")
-	out := filepath.Join(dir, "dynamic")
-	cmd := exec.Command(cc, "-o", out, "main.c")
-	cmd.Dir = dir
-	if msg, err := cmd.CombinedOutput(); err != nil {
-		t.Skipf("the C compiler cannot build a program: %v\n%s", err, msg)
+	var buf bytes.Buffer
+	for _, v := range []any{hdr, progs} {
+		if err := binary.Write(&buf, binary.LittleEndian, v); err != nil {
+			t.Fatal(err)
+		}
 	}
-	return out
+	buf.Write(tail)
+	path := filepath.Join(t.TempDir(), "worker")
+	if err := writeBytes(path, buf.Bytes()); err != nil {
+		t.Fatal(err)
+	}
+	return path
 }
