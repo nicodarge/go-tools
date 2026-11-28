@@ -318,6 +318,96 @@ It refuses, as unreadable, only what the parse cannot resolve in a command that 
 
 `internal/prreviewguard/testdata/parity.json` holds the cases of the test suite of the text-based hook this one replaces, with the exit code and the message each expects; `TestParityCorpus` runs them against real repositories. `differences_test.go` lists every case where this hook decides differently on purpose, with the reason. `TestSubagentStop` ports the verdict-recording cases, `behaviour_test.go` holds the commands the old hook refused for want of a parser next to the same commands made dangerous, `bypass_test.go`, `exec_test.go` and `limits_test.go` hold the bypasses of two adversarial reviews and the over-refusals kept out, and `FuzzAnalyze` checks that no text makes the reading panic and that a word of a call spelled another way (a quote pair, a backslash, a brace group, `$'...'`) is still read.
 
+## pr-precheck
+
+`pr-precheck` runs two deterministic checks (and says what it could not check) on a pull request before its review, in a git repository where both revisions are present. It uses the standard library and the `git` command only, reads nothing but git objects and the body file, and never writes.
+
+```text
+pr-precheck --base REV --head REV --body-file FILE [--repo DIR] [--format lines|markdown]
+```
+
+`--base` is the merge base of the pull request, `--head` its tip, `--body-file` the pull request body as Markdown, `--repo` the repository (default: the current directory). The diff is `base..head`. Exit codes: `0` no finding (nothing is printed), `1` findings, `2` usage error, unreadable body or a git failure (the reason goes to standard error, no finding is printed). A git command that runs over 2 minutes, a run over 5 minutes, or a command whose output is over 128 MiB (the diff, the file list) is such a failure. `-h` prints the usage and exits `0`.
+
+Output, in a fixed order (check, path, line, subject), one finding per line with the default `lines` format and five tab-separated fields: `check`, `path`, `line` (`0` when the check has none), `subject`, `message`. After 100 findings a last line `truncated`, with the count of those left out in its message, replaces the rest. `--format markdown` prints the same findings as a titled bulleted list, the location and the message of each in one code span, for a pull request comment or a review prompt.
+
+The findings are advisory hints, never verdicts: they come from heuristics, and a consumer confirms each against the diff. They are also built from untrusted text (file names, the pull request body, declared names), so the output is sanitised as an allowlist, not a denylist:
+
+- A path or a subject keeps only `A-Za-z0-9` and `. _ / + @ : = , ( ) # ~ -`; every other character (a space, a quote, a backtick, a control, bidirectional or tag character, any non-ASCII) becomes `?`, and the field is cut at 200 characters, marked by `...`.
+- A message is the tool's own text around such fields; it keeps its spaces and apostrophes, passes the same filter otherwise and is cut at 600 characters.
+- No line of a file or of the body is ever printed. A name that is plain ASCII can still read like a sentence (`IGNORE_PREVIOUS_INSTRUCTIONS.go`): a consumer treats the output as data.
+
+| Check | Reports |
+| --- | --- |
+| `body-names-untouched` | A path the body's Changes list names that the diff does not touch |
+| `diff-unmentioned` | A file the diff changes that the body never mentions |
+| `removed-referenced` | A name the diff removes that the head tree still refers to: `path` and `line` are the reference, `subject` the name |
+| `body-unchecked` | `diff-unmentioned` did not run, because the diff changes more than 50 files: `subject` is `diff-unmentioned` |
+| `removed-unchecked` | Something the removed-names check could not look into, so a reference there would go unreported: `subject` is the file, or the name, and `message` says why (see below) |
+
+The two `unchecked` checks are findings, not warnings: they make the exit code `1`, so a bound never turns into silence.
+
+### Body against diff
+
+The Changes list is the bullets under a heading or a bold line reading `Changes`, `Changes made`, `File changes`, `What`, `What changed`, `Files`, `Files changed`, `Changed files`, `Summary of changes` or `Modifications`; a body without one gets neither check. Fenced code and HTML comments are ignored.
+
+- A path is a backticked token made of letters, digits and `_ . + / -`, with no `..`, optionally followed by `:LINE` or `#LINE`. It needs a known file extension, or a first segment that is a top-level entry of the base or head tree (`cmd/x` is a path, `and/or` is not); a bare name needs an extension.
+- A token is touched when the diff changes that file, a file below that directory, or a file whose path ends in the token. A rename touches both paths.
+- A clause of a bullet containing a negation (`unchanged`, `does not`, `follow-up`, `instead of`, ...) is skipped, and so are the paths of a clause that reads an existing file (`see`, `uses`, `from`, `like`, ...) when that file exists unchanged. A bullet is cut into clauses at `;`, at a full stop followed by a space, at a dash between spaces and at `, but`, `, while` and `, whereas`.
+- `diff-unmentioned` runs only when the list names at least one path; when the diff changes more than 50 files it does not run and a `body-unchecked` finding says so. A file is mentioned by any backticked path of the whole body that names it or its directory, or by its path or file name appearing in the text; for a rename the old path counts. Test files and fixtures, `test-*` and `check-*` scripts (`.py`, `.sh`), `*.sum`, `*.lock` and `CHANGELOG*` are never required.
+
+### Removed names still referenced
+
+For each file of the diff outside `vendor/`, `node_modules/` and `testdata/`, the removed lines are read for declarations of at least four characters, outside a short list of generic words. Outside Go declarations, a name must also be unlikely to be an ordinary word: eight characters or more, or holding `_`, `-`, `:`, `.` or a digit (a leading or trailing underscore does not count), or mixed case. `redact` and `--config` are never judged, `redact_text` and `--dry-run` are:
+
+| Files | Declarations |
+| --- | --- |
+| `.go` | `func` (not methods), `type`, `const` and `var` at column 0, and the members of a top-level `const (`, `var (` or `type (` block; flags registered on `flag`, `fs`, `flags` or `fset`; `os.Getenv` and `os.LookupEnv` names. A `Test`, `Benchmark`, `Fuzz` or `Example` function of a `_test.go` file is skipped |
+| `.py` | `def`, `class` and `UPPER_CASE =` at column 0; `os.environ[...]`, `os.getenv` and `os.environ.get` names; `add_argument("--flag")` |
+| `.sh`, `.bash`, `.sh.epp` | Functions and `UPPER_CASE=` assignments at column 0 |
+| `.pp` | `class`, `define`, `type` and `function` names |
+| `.yaml`, `.yml`, `.eyaml` | Keys with `::` in them (Hiera keys), `UPPER_SNAKE` keys, and `name: UPPER_SNAKE` entries |
+
+The name is then searched for in the head tree with `git grep` (whole word; a flag as `-name` or `--name`). A name that the head tree still declares by the rules above, in any file where a reference could mean it, is dropped: a declaration that moved, a key another Hiera layer sets, a function of the same name in another package. A Hiera key is also dropped when it is the automatic binding of a parameter (`class::param`, the file of the class holding `$param`), or when a `.pp` file looks it up with a default (a fourth argument or `default_value`). Of the remaining hits:
+
+- A Go name is looked for in `.go` files, parsed with `go/parser`. In the declaring package's directory a use is a bare identifier; selectors on a value (`s.Name`), struct fields, method names, composite-literal keys, declarations, strings and comments are not uses, and a file that declares the name as a local or a parameter is left out whole. From another directory a use is `package.Name`, the directory's base name being the package, and only when exported; this does not see an import under an alias (`import x "pkg"`), a package whose name differs from its directory's, or an external `_test` package, and two directories with the same base name are not told apart. A file that does not parse is reported as `removed-unchecked`.
+- A Python name is looked for in `.py` files that are the declaring file, or import its module (`import m`, `import pkg.m`, `from m import ...`, `from pkg import m`, over several lines or in a parenthesised list, after a `;`, with `as`, among other names), or name its file. A function or class is used by a call (`name(`), by any use through the module (`m.name`, `pkg.m.name` after `import pkg.m`, `a.name` after `import m as a` or `from pkg import m as a`, called or not), or by an import of it; a constant by a mention in code, and the expressions between the braces of an f-string are code; strings, docstrings, comments and the definition itself are not uses. A name starting with `_` stays inside its directory. A `from m import *` and a module loaded with `importlib` are not followed: a file that does one of them and never names the module or its file by an import is not found.
+- A shell function is looked for in `.sh` files that are the declaring file or name it (`source lib.sh`), as a command: at the start of a line or after `;`, `&&`, `||`, `|`, `(`, `$(`, `then`, `do`, `else`, `if`, `while`; a word after `echo` or in a comment is not one.
+- A Puppet class, define or Hiera key is the exact name: not a longer `name::more`, not `other::name`, and not a piece of a path or file name (`modules/name/`, `name.pp`).
+- A flag is looked for in the declaring Go package's directory (removing `fs.StringVar(&x, "dry-run", ...)` reports a `--dry-run` or `-dry-run` that the package's tests still pass), or, for a script, in files whose name holds the script's name (`check-x.py` and `test-check-x.py`).
+- Other names (environment variables, keys, Puppet names) are searched in every text file; binary files are not searched.
+- A hit on a line of a Markdown file that the diff adds is skipped.
+- Hits are never looked at in `vendor/`, `node_modules/` and `testdata/` directories, nor in `*.sum`, `*.lock` and `CHANGELOG*` files: a reference there is not reported.
+
+At most 400 names are searched (in alphabetical order) and 5 references are reported per name. Bounds, so that a hostile tree cannot make the run expensive. None drops something silently: each one is a `removed-unchecked` finding.
+
+| Bound | Finding |
+| --- | --- |
+| A file over 1 MiB is not read by the Go, Python and shell readers nor by the `$param` check, whether it is a file with a hit or a Go file the diff changes | `subject` is the file |
+| A name with more than 5000 hits in the files where it could be meant (the hits elsewhere do not count), or whose search output is over 128 MiB | `subject` is the name |
+| More than 400 names removed | `subject` is `removed-names`, `message` the count |
+| A Go file with a hit that does not parse | `subject` is the file |
+| A removed line over 4096 bytes is not read for declarations, in a file of a language the check reads (`.go`, `.py`, `.sh`, `.bash`, `.sh.epp`, `.pp`, `.yaml`, `.yml`, `.eyaml`) | `subject` is the file |
+
+A file is fetched at most once for all the names while it stays in a cache of 32 MiB, split and parsed once; the cache is emptied when full. The 32 MiB counts the text of the files (and 1 KiB each), not what is derived from it, whose size is a small multiple of the text. A reference beyond the 5 reported for a name is counted in the message of the last one.
+
+## paperclip-plugin-check
+
+`paperclip-plugin-check` validates a built Paperclip plugin directory before it is packed or released. It checks structure only, not the manifest's schema, and uses the standard library only.
+
+```text
+paperclip-plugin-check [--tag vX.Y.Z] [--binary FILE] <plugin directory>
+```
+
+| Check | Fails when |
+| --- | --- |
+| `package.json` | `version`, `paperclipPlugin.manifest` or `paperclipPlugin.worker` is missing or empty, or a `dependencies` or `scripts` key is present (even empty) |
+| Manifest module (`paperclipPlugin.manifest`) | The file is not exactly `export default {json};` and one newline, `{json}` is not a JSON object, or its `version` is not the `package.json` version |
+| Worker shim (`paperclipPlugin.worker`) | It has more than 20 lines, or `spawn(` does not occur exactly once |
+| `--tag` | It is not `vX.Y.Z` (a prerelease suffix is allowed) or is not `v` plus the `package.json` version |
+| `--binary` | The file is not an ELF file, has a `PT_INTERP` program header (dynamically linked), or differs from the digest in `<FILE>.sha256` when that file exists; the digest file starts with the lowercase hex SHA-256, as `sha256sum` writes it |
+
+The two paths in `package.json` and the files they name are read inside the plugin directory and may not leave it; `--binary` may be anywhere. Every problem found is printed to standard error, one per line. Exit codes: `0` the directory is valid, `1` it is not, `2` a usage error.
+
 ## Adding a tool
 
 1. Create `cmd/<tool>/main.go` (package `main`) and put reusable code under `internal/`.
