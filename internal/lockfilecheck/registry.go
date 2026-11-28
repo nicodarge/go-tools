@@ -20,6 +20,10 @@ const (
 	maxDownloadBytes = 64 * 1024 * 1024
 )
 
+// runOut is the one refusal for a lookup the run's time budget cut short, whichever of the lookup
+// and the run's own timer notices the deadline first.
+const runOut = "a registry lookup did not finish in the time allowed"
+
 // registryURL is a variable so the tests can point the registry at a server of their own.
 var registryURL = "https://registry.npmjs.org"
 
@@ -170,23 +174,32 @@ func unreachable(p pair, err error) {
 func (h *HTTPRegistry) load(p pair) result {
 	remaining := time.Until(h.deadline)
 	if remaining <= 0 {
-		core.Reject("the time allowed for registry lookups ran out")
+		core.Reject(runOut)
 	}
+	// A request cut by the run's deadline instead of its own is the run running out, which the
+	// run's timer reports as well: both must give the same answer.
+	bounded := remaining <= h.perRequest
 	timeout := h.perRequest
-	if remaining < timeout {
+	if bounded {
 		timeout = remaining
 	}
 	ctx, cancel := context.WithTimeout(context.Background(), timeout)
 	defer cancel()
+	fail := func(err error) {
+		if bounded && ctx.Err() != nil {
+			core.Reject(runOut)
+		}
+		unreachable(p, err)
+	}
 	req, err := http.NewRequestWithContext(ctx, http.MethodGet, h.url(p), nil)
 	if err != nil {
-		unreachable(p, err)
+		fail(err)
 	}
 	req.Header.Set("Accept", "application/json")
 	req.Header.Set("User-Agent", "bump-checkers")
 	resp, err := h.client.Do(req)
 	if err != nil {
-		unreachable(p, err)
+		fail(err)
 	}
 	defer func() { _ = resp.Body.Close() }()
 	if resp.StatusCode != http.StatusOK {
@@ -195,13 +208,13 @@ func (h *HTTPRegistry) load(p pair) result {
 	if p.isPack {
 		pk, readErr := core.ParsePackument(resp.Body, p.name, maxDownloadBytes)
 		if readErr != nil {
-			unreachable(p, readErr)
+			fail(readErr)
 		}
 		return result{pack: checkPackument(pk, p.name)}
 	}
 	manifest, readErr := parseManifest(resp.Body, p.name, p.version)
 	if readErr != nil {
-		unreachable(p, readErr)
+		fail(readErr)
 	}
 	return result{manifest: manifest}
 }
@@ -270,7 +283,7 @@ func (h *HTTPRegistry) Prefetch(pairs []pair) {
 	defer h.mu.Unlock()
 	for _, p := range todo {
 		if _, done := h.cache[p]; !done {
-			h.cache[p] = result{err: core.Rejection{Msg: "a registry lookup did not finish in the time allowed"}}
+			h.cache[p] = result{err: core.Rejection{Msg: runOut}}
 		}
 	}
 }

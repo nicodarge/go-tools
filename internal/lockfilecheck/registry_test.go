@@ -165,6 +165,36 @@ func TestRegistryBounds(t *testing.T) {
 	}
 }
 
+func TestRegistryLoadBounds(t *testing.T) {
+	const runOutLine = "FAIL: " + runOut
+	cases := []struct {
+		label      string
+		perRequest time.Duration
+		budget     time.Duration
+		want       string
+	}{
+		{"a request that outlasts its own timeout", 200 * time.Millisecond, 5 * time.Second, "FAIL: the registry could not be reached for foo 1.0.1 (TimeoutError)"},
+		{"a request that outlasts the run's budget", 5 * time.Second, 300 * time.Millisecond, runOutLine},
+		{"a request whose timeout is the run's budget", 300 * time.Millisecond, 300 * time.Millisecond, runOutLine},
+		{"a run with no budget left", time.Second, 0, runOutLine},
+	}
+	for _, c := range cases {
+		f := &fakeNPM{pages: honestPages(), hook: func(_ http.ResponseWriter, _ *http.Request) bool {
+			time.Sleep(time.Second)
+			return false
+		}}
+		srv := httptest.NewServer(f)
+		saved := registryURL
+		registryURL = srv.URL
+		r := newHTTPRegistry(c.perRequest, c.budget, 300, 1)
+		registryURL = saved
+		if got := core.Guard(func() { r.load(pair{name: "foo", version: "1.0.1"}) }); got != c.want {
+			t.Errorf("%s: %q, want %q", c.label, got, c.want)
+		}
+		srv.Close()
+	}
+}
+
 func TestRegistrySlowDripIsBounded(t *testing.T) {
 	f := &fakeNPM{pages: honestPages(), hook: func(w http.ResponseWriter, r *http.Request) bool {
 		if r.URL.Path != "/foo/1.0.1" {
