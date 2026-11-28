@@ -5,7 +5,6 @@ import (
 	"regexp"
 	"slices"
 	"strings"
-	"unicode/utf8"
 )
 
 // apiPath is the path a `gh api` endpoint reaches as the server reads it: without host, query or
@@ -169,51 +168,8 @@ func (k *walker) apiHit(args []string) *hit {
 	return h
 }
 
-// subcommandValues are the values of the variable that is the subcommand of a gh call, when it is
-// known here: the subcommand is one run-time word that is `$name` or `${name}` and nothing else, the
-// program has set the variable to plain literal words before this call (literalValues), gh is written
-// as itself, and no other word of the call is built at run time or spells create, new or ready.
-func (k *walker) subcommandValues(sub string, args []string) ([]string, bool) {
-	match := bareParam.FindStringSubmatch(k.a.raw(sub))
-	if utf8.RuneCountInString(sub) != 1 || match == nil {
-		return nil, false
-	}
-	values, ok := k.a.literals[match[1]+match[2]]
-	if !ok || !k.a.liveLiterals[match[1]+match[2]] {
-		return nil, false
-	}
-	skipped := false
-	for _, arg := range args {
-		if arg == sub && !skipped {
-			skipped = true
-			continue
-		}
-		if hasDyn(arg) || arg == "create" || arg == "new" || arg == "ready" {
-			return nil, false
-		}
-	}
-	return values, true
-}
-
-// valueHit judges the call once for each value its subcommand variable holds, as the words the value
-// splits into; it is the hit of the one value that makes one, and the call is refused when several do.
-func (k *walker) valueHit(args []string, sub string, values []string) *hit {
-	at := slices.Index(args, sub)
-	var found *hit
-	for _, value := range values {
-		words := append(append(append([]string{}, args[:at]...), strings.Fields(value)...), args[at+1:]...)
-		if h := k.ghHit(words, true); h != nil {
-			if found != nil {
-				giveUp("a gh subcommand variable that holds more than one pull request call")
-			}
-			found = h
-		}
-	}
-	return found
-}
-
 // ghHit is the Hit when `gh <args>` creates a pull request or marks one ready, else nil.
-func (k *walker) ghHit(args []string, literalGh bool) *hit {
+func (k *walker) ghHit(args []string) *hit {
 	var positionals []string
 	var repo, head string
 	var headSet, undo, helping bool
@@ -278,11 +234,7 @@ func (k *walker) ghHit(args []string, literalGh bool) *hit {
 		}
 		return nil
 	case hasDyn(positionals[0]):
-		values, known := k.subcommandValues(positionals[0], args)
-		if k.a.prMentioned || !literalGh || !known {
-			giveUp("gh with a subcommand built at run time that is not a variable set to literal words in this command")
-		}
-		return k.valueHit(args, positionals[0], values)
+		giveUp("gh with a subcommand built at run time")
 	}
 	if positionals[0] != "pr" || len(positionals) < 2 {
 		return nil

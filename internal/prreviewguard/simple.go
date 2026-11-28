@@ -520,7 +520,7 @@ func (k *walker) dynamicCall(rest []string) {
 		runTimeWord = runTimeWord || hasDyn(w)
 	}
 	if literalAPI || runTimeWord {
-		if h := k.ghHit(rest, false); h != nil {
+		if h := k.ghHit(rest); h != nil {
 			giveUp("a command word built at run time followed by a gh call that opens a pull request")
 		}
 	}
@@ -538,7 +538,7 @@ func (k *walker) dynamicCall(rest []string) {
 
 func (k *walker) emit(args []string, st *state, env *envFx, tool string) {
 	if tool == "gh" {
-		h := k.ghHit(args, true)
+		h := k.ghHit(args)
 		if h == nil {
 			return
 		}

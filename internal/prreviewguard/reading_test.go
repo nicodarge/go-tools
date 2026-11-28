@@ -236,10 +236,18 @@ func TestMoreCommandsTakeTheirBodyAsData(t *testing.T) {
 	}, "@unreviewed@", refused, "Refused:")
 }
 
-// A run-time gh subcommand is allowed only when the variable's value is known in the same command.
-func TestRunTimeGhSubcommandIsAnAllowlist(t *testing.T) {
+// A gh subcommand built at run time is refused, whatever the variable holds: only a variable the
+// command sets once to one plain word is known, and then it is that word.
+func TestRunTimeGhSubcommandIsRefused(t *testing.T) {
 	fx := bypassFixture(t)
 	runCases(t, fx, map[string]string{
+		"a constant that is read-only":      `X=issue; gh $X list`,
+		"a constant as a verb":              `X=list; gh pr $X`,
+		"a constant and a plain push":       `X=issue; gh $X list; git push origin feat`,
+		"a constant that holds api, a path": `X=api; gh $X repos/nicodarge/unreviewed/issues -f body=x`,
+	}, "@unreviewed@", allowed, "")
+	runCases(t, fx, map[string]string{
+		// a loop or a value with words is not known, even when every word is a read
 		"a loop over read-only subcommands": `for c in "pr list" "issue list"; do gh $c; done`,
 		"a loop over single quotes":         `for c in 'pr list' 'issue list'; do gh $c; done`,
 		"a loop over words, a verb after":   `for c in issue repo; do gh $c list; done`,
@@ -247,12 +255,34 @@ func TestRunTimeGhSubcommandIsAnAllowlist(t *testing.T) {
 		"a variable holding a read":         `X='pr list'; gh $X`,
 		"a variable with a flag after":      `X='issue list'; gh $X --json number`,
 		"a variable set twice to literals":  `X='issue list'; X='pr list'; gh $X`,
-		"a variable that holds api, a path": `X=api; gh $X repos/nicodarge/unreviewed/issues -f body=x`,
 		"a loop, then a plain push":         `for c in 'pr list'; do gh $c; done; git push origin feat`,
 		"export of a literal":               `export X='issue list'; gh $X`,
 		"a loop variable in a nested loop":  `for a in issue; do for c in 'pr list'; do gh $c; done; done`,
-	}, "@unreviewed@", allowed, "")
-	runCases(t, fx, map[string]string{
+		// IFS, a trap and PROMPT_COMMAND change what a known word holds
+		"IFS splits a known value":         `IFS=Z; X=prZcreate; gh $X --fill`,
+		"IFS set after the value":          `X=prZcreate; IFS=Z; gh $X --fill`,
+		"IFS set to an underscore":         `X=pr_create; IFS=_; gh $X --fill`,
+		"IFS splits a known push argument": `IFS=Z; X=aZ--no-verify; git push origin $X`,
+		"IFS and a branch name":            `IFS=_; B=feat_--no-verify; git push origin $B`,
+		"a DEBUG trap changes the value":   `X=issue; trap 'X=pr' DEBUG; gh $X create --fill`,
+		"a RETURN trap changes the value":  `X=issue; trap 'X=pr' RETURN; gh $X create --fill`,
+		"an EXIT trap":                     `X=issue; trap 'X=pr' EXIT; gh $X create --fill`,
+		"a trap on a signal":               `B=feat; trap 'B=--no-verify' USR1; git push origin $B`,
+		"PROMPT_COMMAND changes the value": `X=issue; PROMPT_COMMAND='X=pr'; gh $X create --fill`,
+		"PROMPT_COMMAND exported":          `X=issue; export PROMPT_COMMAND='X=pr'; gh $X create --fill`,
+		// a nested string or body does not see the variable the outer command set
+		"a nested string reassigns by a substitution": `X=issue; bash -c 'X=$(cat f); gh $X --fill'`,
+		"a nested string reads the value":             `X=issue; sh -c 'read X; gh $X --fill'`,
+		"a nested loop over a substitution":           `X=issue; bash -c 'for X in $(cat f); do gh $X --fill; done'`,
+		"a nested printf -v":                          `X=issue; bash -c 'printf -v X %s $(cat f); gh $X --fill'`,
+		"a body that reads the value":                 "X=issue; bash <<'A'\nread X\ngh $X --fill\nA",
+		"a body that assigns a substitution":          "X=issue; bash <<'A'\nX=$(cat f)\ngh $X --fill\nA",
+		"an env prefix of a child shell":              `X=issue; env X=$(cat f) bash -c 'gh $X --fill'`,
+		"a child shell under timeout":                 `X=issue; timeout 5 bash -c 'X=$(cat f); gh $X --fill'`,
+		"a child shell under sudo":                    `X=issue; sudo bash -c 'X=$(cat f); gh $X --fill'`,
+		"a child shell under xargs":                   `X=issue; echo a | xargs -I{} bash -c 'X={}; gh $X --fill'`,
+		"a child shell under find":                    `X=issue; find . -name f -exec bash -c 'X=$(cat f); gh $X --fill' \;`,
+		"a child shell under env -S":                  `X=issue; env -S "bash -c 'X=\$(cat f); gh \$X --fill'"`,
 		// the value is not known in this command
 		"no assignment":                             `gh $X`,
 		"no assignment, with a verb":                `gh ${X} list`,
