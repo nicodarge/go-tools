@@ -1,0 +1,220 @@
+package prprecheck
+
+import (
+	"reflect"
+	"slices"
+	"strings"
+	"testing"
+)
+
+func topOf(names ...string) func(string) bool {
+	return func(s string) bool { return slices.Contains(names, s) }
+}
+
+func TestNormalizeToken(t *testing.T) {
+	top := topOf("cmd", "internal", "modules", ".github")
+	accepted := map[string]string{
+		"cmd/pr-precheck":         "cmd/pr-precheck",
+		"cmd/pr-precheck/":        "cmd/pr-precheck",
+		"./README.md":             "README.md",
+		"internal/x/main.go:12":   "internal/x/main.go",
+		"internal/x/main.go#L3":   "internal/x/main.go",
+		"internal/x/main.go:3-9":  "internal/x/main.go",
+		"scripts/pr-review.sh":    "scripts/pr-review.sh",
+		".github/workflows/a.yml": ".github/workflows/a.yml",
+		"go.mod":                  "go.mod",
+		"other/dir/file.yaml":     "other/dir/file.yaml",
+	}
+	for raw, want := range accepted {
+		if got, ok := normalizeToken(raw, top); !ok || got != want {
+			t.Errorf("normalizeToken(%q) = %q, %v; want %q", raw, got, ok, want)
+		}
+	}
+	refused := []string{
+		"", "and/or", "yes/no", "TCP/UDP", "1/2", "foo/bar", "/etc/ssh/sshd_config", "~/x.go", "../x.go",
+		"cmd/../x", "a//b.go", "git commit -m", "$HOME/x.go", "*.go", "cmd/*", "https://x.io/a.go",
+		"github.com/foo/bar.go", "foo::bar", "--flag", "v1.2.3", "Node.js", "example.com", "main", "x\ny.go",
+		"cmd/<tool>", "{a,b}/c.go", ".gitignore", "a;b.go",
+	}
+	for _, raw := range refused {
+		if got, ok := normalizeToken(raw, top); ok {
+			t.Errorf("normalizeToken(%q) = %q, accepted", raw, got)
+		}
+	}
+}
+
+func TestParseBodyFindsOnlyChangesSections(t *testing.T) {
+	top := topOf("cmd", "docs")
+	body := strings.Join([]string{
+		"## Summary",
+		"- touches `cmd/summary-only`",
+		"",
+		"## Changes",
+		"- `cmd/a`: new tool",
+		"  continued on `docs/a.md`",
+		"* second `README.md` and `and/or`",
+		"1. numbered `cmd/b`",
+		"```",
+		"- `cmd/in-fence`",
+		"```",
+		"<!-- - `cmd/in-comment` -->",
+		"",
+		"## Test plan",
+		"- [ ] run `cmd/test-plan`",
+		"",
+		"**What changed**",
+		"- `docs/c.md`",
+		"",
+		"**Other**",
+		"- `docs/not-in-section.md`",
+	}, "\n")
+	info := parseBody(body, top)
+	var got [][]string
+	for _, it := range info.Items {
+		got = append(got, it.Tokens)
+	}
+	want := [][]string{{"cmd/a", "docs/a.md"}, {"README.md"}, {"cmd/b"}, {"docs/c.md"}}
+	if !reflect.DeepEqual(got, want) {
+		t.Fatalf("tokens per item = %v, want %v", got, want)
+	}
+}
+
+func TestParseBodyHeadingVariants(t *testing.T) {
+	for _, h := range []string{"## What", "### Changes", "**Changes**", "Changes:", "## Files changed", "## What changed"} {
+		info := parseBody(h+"\n\n- `cmd/a`\n", topOf("cmd"))
+		if len(info.Items) != 1 {
+			t.Errorf("%q: items = %+v", h, info.Items)
+		}
+	}
+	for _, h := range []string{"## Why", "## Change log", "## Test plan", "Changes to the tests are listed below"} {
+		if info := parseBody(h+"\n\n- `cmd/a`\n", topOf("cmd")); len(info.Items) != 0 {
+			t.Errorf("%q: items = %+v", h, info.Items)
+		}
+	}
+}
+
+func TestParseBodyWithoutChangesList(t *testing.T) {
+	info := parseBody("Fixes the thing in `cmd/a`.\n\n- a bullet about `cmd/b`\n", topOf("cmd"))
+	if len(info.Items) != 0 {
+		t.Fatalf("items = %+v", info.Items)
+	}
+	if got := checkBody(info, changeSet{Changed: []string{"x.go"}, Touched: []string{"x.go"}}, nil); got != nil {
+		t.Fatalf("findings = %+v", got)
+	}
+}
+
+func bodyFindings(body string, touched, changed, tree []string) []string {
+	return bodyFindingsOld(body, touched, changed, nil, tree)
+}
+
+func bodyFindingsOld(body string, touched, changed []string, oldOf map[string]string, tree []string) []string {
+	info := parseBody(body, topOf("cmd", "internal", "docs", "modules"))
+	var out []string
+	for _, f := range checkBody(info, changeSet{Changed: changed, Touched: touched, OldOf: oldOf}, tree) {
+		out = append(out, f.Check+" "+f.Path+" "+f.Message)
+	}
+	return out
+}
+
+func TestCheckBodyNamedButUntouched(t *testing.T) {
+	tree := []string{"cmd/a/main.go", "docs/guide.md", "README.md"}
+	body := "## Changes\n- `cmd/a`: tool\n- `docs/guide.md`: doc\n- `docs/missing.md`: new doc\n"
+	got := bodyFindings(body, []string{"cmd/a/main.go"}, []string{"cmd/a/main.go"}, tree)
+	want := []string{
+		"body-names-untouched docs/guide.md named in the Changes list but not touched by the diff (exists unchanged)",
+		"body-names-untouched docs/missing.md named in the Changes list but not touched by the diff (not in the tree)",
+	}
+	if !reflect.DeepEqual(got, want) {
+		t.Fatalf("got %q\nwant %q", got, want)
+	}
+}
+
+func TestCheckBodyTokenMatching(t *testing.T) {
+	touched := []string{"internal/pkg/foo.go", "modules/gr_x/manifests/init.pp", "README.md"}
+	body := "## Changes\n- `internal/pkg` and `pkg/foo.go` and `foo.go`\n- `modules/gr_x`\n- `README.md`\n"
+	if got := bodyFindings(body, touched, touched, touched); got != nil {
+		t.Fatalf("findings = %q", got)
+	}
+}
+
+func TestCheckBodySkipsNegationsAndReferences(t *testing.T) {
+	tree := []string{"docs/guide.md", "cmd/x/main.go", "cfg/app.yaml"}
+	body := strings.Join([]string{
+		"## Changes",
+		"- `docs/guide.md` is unchanged",
+		"- does not touch `cmd/x`",
+		"- reads its defaults from `cfg/app.yaml`",
+		"- a follow-up will update `docs/other.md`",
+		"- see `docs/guide.md`",
+	}, "\n")
+	got := bodyFindings(body, []string{"a.go"}, nil, tree)
+	if len(got) != 0 {
+		t.Fatalf("findings = %q", got)
+	}
+}
+
+func TestCheckBodyReferenceVerbDoesNotHideAMissingFile(t *testing.T) {
+	body := "## Changes\n- uses `docs/new.md`\n"
+	got := bodyFindings(body, []string{"a.go"}, nil, []string{"a.go"})
+	if len(got) != 1 || !strings.Contains(got[0], "not in the tree") {
+		t.Fatalf("findings = %q", got)
+	}
+}
+
+func TestCheckBodyChangedButUnmentioned(t *testing.T) {
+	changed := []string{
+		"cmd/a/main.go", "cmd/a/main_test.go", "go.sum", "internal/x/testdata/in.txt",
+		"docs/guide.md", "scripts/run.sh", "internal/y/y.go",
+	}
+	body := "## Changes\n- `cmd/a`: tool\n\nAlso edited run.sh and docs/guide.md.\n"
+	got := bodyFindings(body, changed, changed, changed)
+	want := []string{"diff-unmentioned internal/y/y.go changed by the diff but never mentioned in the body"}
+	if !reflect.DeepEqual(got, want) {
+		t.Fatalf("got %q\nwant %q", got, want)
+	}
+}
+
+func TestCheckBodyMentionBoundaries(t *testing.T) {
+	cases := []struct {
+		text, file string
+		want       bool
+	}{
+		{"edit main.go now", "cmd/a/main.go", true},
+		{"edit cmd/a/main.go", "cmd/a/main.go", true},
+		{"edit domain.go", "cmd/a/main.go", false},
+		{"edit main.gox", "cmd/a/main.go", false},
+		{"edit my-main.go", "cmd/a/main.go", false},
+		{"main.go", "main.go", true},
+		{"edited main.go. Then", "cmd/a/main.go", true},
+		{"edited main.go.bak", "cmd/a/main.go", false},
+	}
+	for _, c := range cases {
+		if got := mentions(c.text, c.file); got != c.want {
+			t.Errorf("mentions(%q, %q) = %v", c.text, c.file, got)
+		}
+	}
+}
+
+func TestCheckBodyReverseNeedsPathsAndASmallDiff(t *testing.T) {
+	changed := []string{"a.go", "b.go"}
+	if got := bodyFindings("## Changes\n- refactor the parser\n", changed, changed, changed); got != nil {
+		t.Errorf("prose list: %q", got)
+	}
+	many := make([]string, maxBodyChanged+1)
+	for i := range many {
+		many[i] = "pkg/f" + strings.Repeat("x", i) + ".go"
+	}
+	if got := bodyFindings("## Changes\n- `docs/g.md`\n", many, many, many); len(got) != 1 {
+		t.Errorf("large diff: only the forward finding expected, got %d: %q", len(got), got)
+	}
+}
+
+func TestCheckBodyRenameCountsBothPaths(t *testing.T) {
+	touched := []string{"old/name.go", "new/name.go"}
+	changed := []string{"new/name.go"}
+	got := bodyFindingsOld("## Changes\n- renamed `old/name.go`\n", touched, changed,
+		map[string]string{"new/name.go": "old/name.go"}, []string{"new/name.go"})
+	if got != nil {
+		t.Fatalf("findings = %q", got)
+	}
+}

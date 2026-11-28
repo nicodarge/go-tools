@@ -253,6 +253,54 @@ The tool only ever deletes cables carrying the tag, and only with `--prune`; it 
 
 A deployment needs a read-only UniFi API key and a NetBox token allowed to view `dcim.interface`, `dcim.cable` and `extras.tag`, to add `dcim.interface`, `dcim.cable` and `extras.tag`, and, for `--prune`, to delete `dcim.cable`.
 
+## pr-precheck
+
+`pr-precheck` runs two deterministic checks on a pull request before its review, in a git repository where both revisions are present. It uses the standard library and the `git` command only, reads nothing but git objects and the body file, and never writes.
+
+```text
+pr-precheck --base REV --head REV --body-file FILE [--repo DIR] [--format lines|markdown]
+```
+
+`--base` is the merge base of the pull request, `--head` its tip, `--body-file` the pull request body as Markdown, `--repo` the repository (default: the current directory). The diff is `base..head`. Exit codes: `0` no finding (nothing is printed), `1` findings, `2` usage error, unreadable body or a git failure (the reason goes to standard error). `-h` prints the usage and exits `0`.
+
+Output, in a fixed order (check, path, line, subject), one finding per line with the default `lines` format and five tab-separated fields: `check`, `path`, `line` (`0` when the check has none), `subject`, `message`. Every field is printable text with control characters and backticks replaced by `?`; the body and the files are untrusted, so no line of a file or of the body is ever printed. `--format markdown` prints the same findings as a titled bulleted list, for a pull request comment or a review prompt.
+
+| Check | Reports |
+| --- | --- |
+| `body-names-untouched` | A path the body's Changes list names that the diff does not touch |
+| `diff-unmentioned` | A file the diff changes that the body never mentions |
+| `removed-referenced` | A name the diff removes that the head tree still refers to: `path` and `line` are the reference, `subject` the name |
+
+### Body against diff
+
+The Changes list is the bullets under a heading or a bold line reading `Changes`, `Changes made`, `File changes`, `What`, `What changed`, `Files`, `Files changed`, `Changed files`, `Summary of changes` or `Modifications`; a body without one gets neither check. Fenced code and HTML comments are ignored.
+
+- A path is a backticked token made of letters, digits and `_ . + / -`, with no `..`, optionally followed by `:LINE` or `#LINE`. It needs a known file extension, or a first segment that is a top-level entry of the base or head tree (`cmd/x` is a path, `and/or` is not); a bare name needs an extension.
+- A token is touched when the diff changes that file, a file below that directory, or a file whose path ends in the token. A rename touches both paths.
+- A bullet containing a negation (`unchanged`, `does not`, `follow-up`, `instead of`, ...) is skipped. A bullet that reads an existing file (`see`, `uses`, `from`, `like`, ...) is skipped when that file exists unchanged.
+- `diff-unmentioned` runs only when the list names at least one path and the diff changes at most 50 files. A file is mentioned by any backticked path of the whole body that names it or its directory, or by its path or file name appearing in the text; for a rename the old path counts. Test files and fixtures, `*.sum`, `*.lock` and `CHANGELOG*` are never required.
+
+### Removed names still referenced
+
+For each file of the diff outside `vendor/`, `node_modules/` and `testdata/`, the removed lines are read for declarations of at least four characters, outside a short list of generic words. Outside Go declarations, a name must also be unlikely to be an ordinary word: eight characters or more, or holding `_`, `-`, `:`, `.` or a digit (a leading or trailing underscore does not count), or mixed case. `redact` and `--config` are never judged, `redact_text` and `--dry-run` are:
+
+| Files | Declarations |
+| --- | --- |
+| `.go` | `func` (not methods), `type`, `const` and `var` at column 0, and the members of a top-level `const (`, `var (` or `type (` block; flags registered on `flag`, `fs`, `flags` or `fset`; `os.Getenv` and `os.LookupEnv` names. A `Test`, `Benchmark`, `Fuzz` or `Example` function of a `_test.go` file is skipped |
+| `.py` | `def`, `class` and `UPPER_CASE =` at column 0; `os.environ[...]`, `os.getenv` and `os.environ.get` names; `add_argument("--flag")` |
+| `.sh`, `.bash`, `.sh.epp` | Functions and `UPPER_CASE=` assignments at column 0 |
+| `.pp` | `class`, `define`, `type` and `function` names |
+| `.yaml`, `.yml`, `.eyaml` | Keys with `::` in them (Hiera keys), `UPPER_SNAKE` keys, and `name: UPPER_SNAKE` entries |
+
+The name is then searched for in the head tree with `git grep` (whole word; a flag as `-name` or `--name`). A name that the head tree still declares by the rules above, in any file where a reference could mean it, is dropped: a declaration that moved, a key another Hiera layer sets, a function of the same name in another package. A Hiera key is also dropped when it is the automatic binding of a parameter (`class::param`, the file of the class holding `$param`), or when a `.pp` file looks it up with a default (a fourth argument or `default_value`). Of the remaining hits:
+
+- A Go, Python or shell name is looked for in files of that language only. A Go name is a reference in the declaring package's directory; from another directory only as `package.Name` with the directory's base name as the package, and only when exported. A Python name starting with `_` stays inside its directory. A Go, Python or shell comment line is never a reference.
+- A flag is looked for in the declaring Go package's directory, or, for a script, in files whose name holds the script's name (`check-x.py` and `test-check-x.py`).
+- Other names (environment variables, keys, Puppet names) are searched in every text file; binary files are not searched.
+- A hit on a line of a Markdown file that the diff adds is skipped.
+
+At most 400 names are searched and 5 references are reported per name.
+
 ## Adding a tool
 
 1. Create `cmd/<tool>/main.go` (package `main`) and put reusable code under `internal/`.

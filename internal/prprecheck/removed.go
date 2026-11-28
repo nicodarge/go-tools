@@ -1,0 +1,243 @@
+package prprecheck
+
+import (
+	"context"
+	"fmt"
+	"maps"
+	"path"
+	"regexp"
+	"slices"
+	"strings"
+)
+
+const (
+	maxNames       = 400
+	maxHitsPerName = 5
+)
+
+type removedName struct {
+	decl
+	Path string
+	Line int
+}
+
+// checkRemoved reports every name the diff declares no more that the head tree still refers to.
+// A name is dropped from the report when the head tree still declares it anywhere a reference could
+// mean it: a moved declaration, another Hiera layer, another package.
+func checkRemoved(ctx context.Context, g *gitRepo, base, head string, changes []fileChange) ([]finding, error) {
+	removed := map[string]removedName{}
+	addedLines := map[string]map[int]bool{}
+	for _, fc := range changes {
+		if skippedPath(fc.Path) {
+			continue
+		}
+		var oldBlocks map[int]string
+		if langOf(fc.Path) == langGo {
+			var err error
+			if oldBlocks, err = blocksAt(ctx, g, base, fc.Path, fc.Removed); err != nil {
+				return nil, err
+			}
+		}
+		for _, l := range fc.Removed {
+			for _, d := range extract(fc.Path, l.Text, oldBlocks[l.N]) {
+				if _, seen := removed[d.Name]; !seen {
+					removed[d.Name] = removedName{decl: d, Path: fc.Path, Line: l.N}
+				}
+			}
+		}
+		addedLines[fc.Path] = map[int]bool{}
+		for _, l := range fc.Added {
+			addedLines[fc.Path][l.N] = true
+		}
+	}
+	names := slices.Sorted(maps.Keys(removed))
+	if len(names) > maxNames {
+		names = names[:maxNames]
+	}
+	var out []finding
+	for _, n := range names {
+		fs, err := referencesTo(ctx, g, head, removed[n], addedLines)
+		if err != nil {
+			return nil, err
+		}
+		out = append(out, fs...)
+	}
+	return out, nil
+}
+
+// blocksAt reads the file at rev, only when one of the lines starts with a tab (the shape of a
+// const, var or type block member), and maps its lines to their block.
+func blocksAt(ctx context.Context, g *gitRepo, rev, file string, lines []changedLine) (map[int]string, error) {
+	if !slices.ContainsFunc(lines, func(l changedLine) bool { return strings.HasPrefix(l.Text, "\t") }) {
+		return nil, nil
+	}
+	content, err := g.fileAt(ctx, rev, file)
+	if err != nil {
+		return nil, err
+	}
+	return goBlocks(content), nil
+}
+
+func referencesTo(ctx context.Context, g *gitRepo, head string, rn removedName, addedLines map[string]map[int]bool) ([]finding, error) {
+	pattern, extended := rn.Name, false
+	if rn.Lang == langFlag {
+		pattern = `(^|[^A-Za-z0-9_-])--?` + regexp.QuoteMeta(rn.Name) + `($|[^A-Za-z0-9_-])`
+		extended = true
+	}
+	hits, err := g.grep(ctx, head, pattern, extended)
+	if err != nil {
+		return nil, err
+	}
+	if bound, err := boundToClass(ctx, g, head, rn); err != nil || bound {
+		return nil, err
+	}
+	if rn.Kind == "key" && slices.ContainsFunc(hits, func(h grepHit) bool {
+		return langOf(h.Path) == langPP && lookupHasDefault(h.Text, rn.Name)
+	}) {
+		return nil, nil
+	}
+	var out []finding
+	for _, h := range hits {
+		if !inScope(rn, h) {
+			continue
+		}
+		for _, d := range extract(h.Path, h.Text, blockAny) {
+			if d.Name == rn.Name {
+				return nil, nil
+			}
+		}
+	}
+	for _, h := range hits {
+		if !inScope(rn, h) || !referenceAt(rn, h) || (strings.HasSuffix(h.Path, ".md") && addedLines[h.Path][h.Line]) {
+			continue
+		}
+		out = append(out, finding{
+			Check:   checkRemovedReferenced,
+			Path:    h.Path,
+			Line:    h.Line,
+			Subject: rn.Name,
+			Message: fmt.Sprintf("%s %s removed at %s:%d is still referenced", rn.Kind, rn.Name, rn.Path, rn.Line),
+		})
+		if len(out) == maxHitsPerName {
+			break
+		}
+	}
+	return out, nil
+}
+
+// toolStem is the file name of a script without its extension and its test marker, which the file
+// of its tests shares.
+func toolStem(p string) string {
+	stem := strings.TrimSuffix(path.Base(p), path.Ext(p))
+	stem = strings.TrimPrefix(strings.TrimPrefix(stem, "test-"), "test_")
+	return strings.TrimSuffix(strings.TrimSuffix(stem, "-test"), "_test")
+}
+
+// inScope tells whether a hit is in a file where the removed name could be meant: same language
+// for a language-bound declaration; for a flag, the declaring Go package's directory, or the files
+// whose name holds the declaring script's.
+func inScope(rn removedName, h grepHit) bool {
+	if skippedPath(h.Path) {
+		return false
+	}
+	switch rn.Lang {
+	case langGo, langPy, langSh:
+		return langOf(h.Path) == rn.Lang
+	case langFlag:
+		if langOf(rn.Path) == langGo {
+			return path.Dir(h.Path) == path.Dir(rn.Path)
+		}
+		return strings.Contains(path.Base(h.Path), toolStem(rn.Path))
+	}
+	return true
+}
+
+// referenceAt tells whether an in-scope hit is a reference to the removed name, not a comment or
+// an identifier of another package.
+func referenceAt(rn removedName, h grepHit) bool {
+	trimmed := strings.TrimSpace(h.Text)
+	switch rn.Lang {
+	case langGo:
+		if strings.HasPrefix(trimmed, "//") {
+			return false
+		}
+		declDir := path.Dir(rn.Path)
+		if path.Dir(h.Path) == declDir {
+			return true
+		}
+		return isExported(rn.Name) && declDir != "." &&
+			regexp.MustCompile(`\b`+regexp.QuoteMeta(path.Base(declDir))+`\.`+regexp.QuoteMeta(rn.Name)+`\b`).MatchString(h.Text)
+	case langPy, langSh:
+		if strings.HasPrefix(trimmed, "#") {
+			return false
+		}
+		if strings.HasPrefix(rn.Name, "_") {
+			return path.Dir(h.Path) == path.Dir(rn.Path)
+		}
+	}
+	return true
+}
+
+// boundToClass tells whether a Hiera key `class::param` is the automatic binding of a parameter of
+// a class or defined type the head tree still declares (its file holds `$param`): removing the key
+// from one data file leaves the parameter and its other values.
+func boundToClass(ctx context.Context, g *gitRepo, head string, rn removedName) (bool, error) {
+	i := strings.LastIndex(rn.Name, "::")
+	if rn.Kind != "key" || i < 0 {
+		return false, nil
+	}
+	owner, param := rn.Name[:i], rn.Name[i+2:]
+	hits, err := g.grep(ctx, head, owner, false)
+	if err != nil {
+		return false, err
+	}
+	for _, h := range hits {
+		if langOf(h.Path) != langPP {
+			continue
+		}
+		for _, d := range extract(h.Path, h.Text, "") {
+			if d.Name != owner {
+				continue
+			}
+			content, err := g.fileAt(ctx, head, h.Path)
+			if err != nil {
+				return false, err
+			}
+			if regexp.MustCompile(`\$` + regexp.QuoteMeta(param) + `\b`).MatchString(content) {
+				return true, nil
+			}
+		}
+	}
+	return false, nil
+}
+
+// lookupHasDefault tells whether the line holds a Puppet `lookup(` of the key with a default: a
+// fourth argument or `default_value`. A call that does not close on the line has none we can see.
+func lookupHasDefault(line, key string) bool {
+	i := strings.Index(line, "lookup(")
+	if i < 0 || !strings.Contains(line[i:], key) {
+		return false
+	}
+	args, depth, quote := 1, 0, byte(0)
+	body := line[i+len("lookup("):]
+	for j := 0; j < len(body); j++ {
+		c := body[j]
+		switch {
+		case quote != 0:
+			if c == quote {
+				quote = 0
+			}
+		case c == '\'' || c == '"':
+			quote = c
+		case c == '(' || c == '[' || c == '{':
+			depth++
+		case c == ')' && depth == 0:
+			return args >= 4 || strings.Contains(body[:j], "default_value")
+		case c == ')' || c == ']' || c == '}':
+			depth--
+		case c == ',' && depth == 0:
+			args++
+		}
+	}
+	return false
+}
