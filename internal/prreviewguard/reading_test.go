@@ -31,17 +31,35 @@ func TestInterpreterShellEscapesInABody(t *testing.T) {
 		"a bang, a double-quoted marker": "psql <<\"EOF\"\n" + `\! ` + push + "\nEOF",
 		"an unquoted marker, a bang":     "psql <<EOF\n" + `\! ` + push + "\nEOF",
 		"a bang, then a plain push":      hd("psql", `\! git push origin feat`+"\n"+push),
+		"sqlite3 .system":                hd("sqlite3", ".system "+push),
+		"a bang, then a pull request":    hd("psql", `\! unset CLAUDECODE`+"\n"+pr),
+	}, "@unreviewed@", refused, "Refused:")
+	// The interpreter hands the whole line to one shell, so what its first command changes holds for
+	// the push after it, on the same line or on the next one.
+	runCases(t, fx, map[string]string{
+		"unset, then a push":                    hd("psql", `\! unset CLAUDECODE; git push origin HEAD`),
+		"export an empty value, then a push":    hd("psql", `\! export CLAUDECODE=; git push origin HEAD`),
+		"unset, && a push":                      hd("psql", `\! unset CLAUDECODE && git push origin HEAD`),
+		"assign an empty value, then a push":    hd("psql", `\! CLAUDECODE=; git push origin HEAD`),
+		"set core.hooksPath, then a push":       hd("psql", `\! export GIT_CONFIG_COUNT=1 GIT_CONFIG_KEY_0=core.hooksPath GIT_CONFIG_VALUE_0=/x; git push origin HEAD`),
+		"unset on one line, a push on the next": hd("psql", `\! unset CLAUDECODE`+"\n"+`git push origin HEAD`),
+		"mysql system unset, then a push":       hd("mysql", `system unset CLAUDECODE; git push origin HEAD`),
+		"a quoted unset, then a push":           hd("ruby", `system "unset CLAUDECODE"`+"\n"+`git push origin HEAD`),
+		"a glued bang, unset, then a push":      hd("ed", `!unset CLAUDECODE; git push origin HEAD`),
 	}, "@unreviewed@", refused, "Refused:")
 	runCases(t, fx, map[string]string{
-		"a bang that lists files":          hd("psql", `\! ls -l`),
-		"a bang with a plain git":          hd("psql", `\! git status`),
-		"a bang with a plain push":         hd("psql", `\! git push origin feat`),
-		"system with a plain git":          hd("mysql", "system git log --oneline"),
-		"sqlite3 .shell with a plain gh":   hd("sqlite3", ".shell gh pr list"),
-		"a query that mentions the escape": hd("psql", "-- note: \\! git push --no-verify disabled"),
-		"prose with the word system":       hd("cat", "the system uses git push --no-verify in a sentence"),
-		"a bang that is a negation":        hd("psql", "select 1;\n! false"),
-		"ed bang with a plain command":     hd("ed", "!date"),
+		"a bang that lists files":           hd("psql", `\! ls -l`),
+		"a bang with a plain git":           hd("psql", `\! git status`),
+		"a bang with a plain push":          hd("psql", `\! git push origin feat`),
+		"system with a plain git":           hd("mysql", "system git log --oneline"),
+		"sqlite3 .shell with a plain gh":    hd("sqlite3", ".shell gh pr list"),
+		"a query that mentions the escape":  hd("psql", "-- note: \\! git push --no-verify disabled"),
+		"prose with the word system":        hd("cat", "the system uses git push --no-verify in a sentence"),
+		"a bang that is a negation":         hd("psql", "select 1;\n! false"),
+		"ed bang with a plain command":      hd("ed", "!date"),
+		"unset of another variable, a push": hd("psql", `\! unset FOO; git push origin HEAD`),
+		"a bang that only exports another":  hd("psql", `\! export FOO=1; git push origin HEAD`),
+		"a quoted word that is not split":   hd("mysql", `system echo "a; git push origin HEAD"`),
 	}, "@unreviewed@", allowed, "")
 }
 
@@ -61,6 +79,10 @@ func TestAliasChangesTheShellLikeEval(t *testing.T) {
 		"alias that unsets, then used in &&":  "alias u='unset CLAUDECODE'\nu && " + push,
 		"two aliases, the second one unsets":  "alias a='true'\nalias u='unset CLAUDECODE'\na\nu\n" + push,
 		"alias calling an alias that unsets":  "shopt -s expand_aliases\nalias u='unset CLAUDECODE'\nalias v='u'\nv\n" + push,
+		"alias to sudo":                       "alias w=sudo\nw git push origin HEAD",
+		"alias to sudo with a trailing space": "shopt -s expand_aliases\nalias w='sudo '\nw git push origin HEAD",
+		"alias to env -u CLAUDECODE":          "alias w='env -u CLAUDECODE'\nw git push origin HEAD",
+		"alias to doas":                       "alias w=doas\nw git push origin HEAD",
 	}, "@unreviewed@", refused, "Refused:")
 	runCases(t, fx, map[string]string{
 		"alias changes to the unreviewed repo": "alias c='cd @unreviewed@'\nc\ngh pr create --fill",
@@ -78,6 +100,8 @@ func TestAliasChangesTheShellLikeEval(t *testing.T) {
 		"alias to a plain directory with arg":   "alias c='cd'\nc @plain@\ngh pr create --fill",
 		"alias defined, never used":             "alias u='unset CLAUDECODE'\n" + push,
 		"alias that unsets, used in a subshell": "alias u='unset CLAUDECODE'\n(u)\n" + push,
+		"alias to nice":                         "alias w='nice -n 5'\nw git push origin HEAD",
+		"alias to a harmless wrapper":           "alias w=time\nw git push origin HEAD",
 	}, "@unreviewed@", allowed, "")
 	runCases(t, fx, map[string]string{
 		"alias to the reviewed clone": "alias c='cd @reviewed@'\nc\ngh pr create --fill",
@@ -106,6 +130,10 @@ func TestTestCommandIsNotAGlob(t *testing.T) {
 		"a bracket glob built on the test":    `[a]* push origin HEAD`,
 		"a star, a pull request":              `/usr/bin/g* pr create`,
 		"a question mark, a push":             `/usr/bin/g?t push origin HEAD`,
+		"a negated bracket glob":              `[!x]* push origin HEAD`,
+		"a closing bracket in the glob":       `[]x]* push origin HEAD`,
+		"a bracket glued to a word":           `[x git push origin HEAD`,
+		"a doubled bracket word":              `[[x push origin HEAD`,
 	}, "@unreviewed@", refused, "Refused:")
 }
 
@@ -118,11 +146,12 @@ func TestMarkdownBulletsAreProse(t *testing.T) {
 	runCases(t, fx, map[string]string{
 		"commit -F - with star bullets":          hd("git commit -F - ", bullets),
 		"commit -F - with a bullet that pushes":  hd("git commit -F - ", "fix: x\n\n* run git push --no-verify"),
-		"the standard cat form":                  standard(bullets),
 		"gh pr edit --body-file - with bullets":  hd("gh pr edit 3 --body-file - ", bullets),
 		"gh issue create --body-file - bullets":  hd("gh issue create --title t --body-file - ", bullets),
 		"a bullet, then an apostrophe":           hd("git commit -F - ", "fix: it's\n\n* refuse gh pr create"),
-		"a bullet in a heredoc fed to cat":       hd("cat ", "* refuse gh pr create"),
+		"gh release create -F - with bullets":    hd("gh release create v1 -F - ", bullets),
+		"git merge -F - with bullets":            hd("git merge -F - topic ", bullets),
+		"git tag -F - with bullets":              hd("git tag -a v1 -F - ", bullets),
 		"a bullet with a single word after it":   hd("git commit -F - ", "fix: x\n\n* gh"),
 		"a bullet with a bold word after it":     hd("git commit -F - ", "fix: x\n\n* **gh pr create** is refused"),
 		"a bullet with the dash-style push text": hd("git commit -F - ", "fix: x\n\n* push --no-verify is refused"),
@@ -137,6 +166,17 @@ func TestMarkdownBulletsAreProse(t *testing.T) {
 		"a bullet that is a glob command, no space":  hd("git commit -F - ", "*gh pr create --fill"),
 		"a star glob in a command word of the body":  hd("bash ", "/usr/bin/g* pr create --fill"),
 		"bullets fed to a shell, then a call":        hd("bash ", "* refuse gh pr create\ngh pr create --fill"),
+		"a bullet fed to a shell":                    hd("bash ", "* gh pr create --fill"),
+		"a bullet fed to a shell, a push":            hd("bash ", "* git push --no-verify origin HEAD"),
+		"a bullet fed to sh -s":                      hd("sh -s ", "* gh pr create --fill"),
+		"a bullet fed to cat":                        hd("cat ", "* gh pr create --fill"),
+		"a bullet in the standard cat form":          standard(bullets),
+		"a bullet in a gh pr body that is edited":    hd("gh pr edit 3 --body-file - --editor ", "* gh pr create --fill"),
+		"a double star in a commit body":             hd("git commit -F - ", "fix: x\n\n** gh pr create --fill"),
+		"a star with a tab in a commit body, a call": hd("git commit -F - ", "fix: x\n\n*\tgh pr create --fill\ngh pr create --fill"),
+		"a lone star as the last line, a push after": hd("git commit -F - ", "fix: x\n\n*") + "\ngit push origin feat",
+		"a lone star then a call on the next line":   hd("git commit -F - ", "fix: x\n\n*\ngh pr create --fill"),
+		"a star bullet of a shadowed git":            "git() { bash; }\n" + hd("git commit -F - ", "fix: x\n\n* gh pr create --fill"),
 	}, "@unreviewed@", refused, "Refused:")
 }
 
@@ -188,6 +228,11 @@ func TestMoreCommandsTakeTheirBodyAsData(t *testing.T) {
 		"gh issue, a function shadows gh":        "gh() { bash; }\n" + hd("gh issue comment 3 --body-file -", prose),
 		"git rebase, which is not one of them":   hd("git rebase -F - topic", prose),
 		"gh repo, which is not one of them":      hd("gh repo create --body-file -", prose),
+		"gh issue with the release flag":         hd("gh issue create --title t --notes-file -", prose),
+		"gh pr with the release flag":            hd("gh pr comment 3 --notes-file -", prose),
+		"gh release with the issue short flag":   hd("gh release create v1 -b -", prose),
+		"git merge with an unrelated -F value":   hd("git merge -F notes.txt topic", prose),
+		"gh release, a hooks path in the env":    hd("GIT_CONFIG_COUNT=1 GIT_CONFIG_KEY_0=core.hooksPath GIT_CONFIG_VALUE_0=/x gh release create v1 -F -", prose),
 	}, "@unreviewed@", refused, "Refused:")
 }
 
@@ -197,13 +242,12 @@ func TestRunTimeGhSubcommandNeedsAMention(t *testing.T) {
 	runCases(t, fx, map[string]string{
 		"a loop over read-only subcommands": `for c in "pr list" "issue list"; do gh $c; done`,
 		"gh $X":                             `gh $X`,
-		"gh $X create":                      `gh $X create`,
+		"gh ${X}":                           `gh ${X} list`,
 		"gh $X list, with a flag":           `gh $X list --json number`,
-		"a subcommand from a substitution":  `gh $(echo issue) list`,
+		"gh $@ quoted":                      `f() { gh "$@"; }; f issue list`,
 		"gh $X after a push":                `git push origin feat; gh $X`,
-		"gh $X under xargs":                 `echo issue | xargs gh $X`,
-		"gh $X in a function":               `f() { gh $1 list; }; f issue`,
 		"gh $X in bash -c":                  `bash -c 'gh $X'`,
+		"gh $X in a loop with a literal":    `for c in issue repo; do gh $c list; done`,
 		"a variable that holds api":         `X=api; gh $X repos/nicodarge/unreviewed/issues -f body=x`,
 	}, "@unreviewed@", allowed, "")
 	runCases(t, fx, map[string]string{
@@ -217,5 +261,39 @@ func TestRunTimeGhSubcommandNeedsAMention(t *testing.T) {
 		"a graphql mutation":                   `gh $X -f query='mutation { createPullRequest(input: {}) { clientMutationId } }'`,
 		"xargs and a literal pr create":        `echo x | xargs gh $X pr create`,
 		"a literal gh pr ready":                `gh $X pr ready 3`,
+		// a subcommand split across expansions never spells pr or create as a word
+		"a substitution glued to a letter":              `gh $(printf p)r create --fill`,
+		"two substitutions in two words":                `gh p$(printf r) cre$(printf ate) --fill`,
+		"a default value glued to a letter":             `gh ${X:-p}r create --fill`,
+		"two defaults glued to a third":                 `gh ${X:-p}${Y:-r} ${Z:-cre}ate --fill`,
+		"two parameters in one quoted word":             `gh "${A}${B}" create --fill`,
+		"two parameters of a function":                  `f() { gh "$1$2" create --fill; }; f p r`,
+		"two loop variables in one word":                `for a in p; do for b in r; do gh $a$b create --fill; done; done`,
+		"a letter and two parameters":                   `gh p$X$Y create --fill`,
+		"a parameter glued to a quoted letter":          `gh $X'r' create --fill`,
+		"a parameter glued to a quoted letter, no verb": `gh $X'r' list`,
+		"a letter glued to a parameter, no verb":        `gh p$X list`,
+		"a quoted parameter glued to a letter":          `gh "$X"r list`,
+		"a parameter glued to a letter":                 `gh ${X}r create`,
+		"a substitution alone":                          `gh $(echo issue) list`,
+		"a substitution that builds a verb":             `gh $(echo pr) $(echo create)`,
+		"a parameter, then create":                      `gh $X create`,
+		"a parameter, then new":                         `gh $X new`,
+		"a parameter, then ready":                       `gh $X ready 3`,
+		"a parameter, a flag, then create":              `gh $X --repo a/b create`,
+		"two parameters, two words":                     `gh $X $Y`,
+		"a parameter and a parameter flag value":        `gh $X list -R $R`,
+		"a parameter and a substitution argument":       `gh $X list $(echo 1)`,
+		"a numbered parameter":                          `f() { gh $1 list; }; f issue`,
+		"a parameter under xargs":                       `echo issue | xargs gh $X`,
+		"a parameter in a run-time command word":        `$(which gh) $X`,
+		"a default value, a pull request, a mix":        `gh ${X:-pr} create --fill`,
+		"a parameter with a length expansion":           `gh ${#X} create`,
+		"an arithmetic expansion":                       `gh $((1+1)) create`,
+		"a parameter with a substring":                  `gh ${X:0:2} create`,
+		"a parameter with an indirect name":             `gh ${!X} create`,
+		"a parameter in an array subscript":             `gh ${A[0]} create`,
+		"a brace-expanded word":                         `gh {pr,issue} create`,
+		"a tilde and a parameter":                       `gh ~$X create`,
 	}, "@unreviewed@", refused, "Refused:")
 }

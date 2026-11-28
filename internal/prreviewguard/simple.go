@@ -110,10 +110,11 @@ func (k *walker) leader(words []string, st *state, env *envFx) {
 
 // escapes are the words with which an interpreter that reads a here-document (psql, mysql, sqlite3,
 // gdb, ftp, ed, vi, a script) runs the rest of the line as a shell command.
-var escapes = setOf("!", ".shell", "shell", "system", "os.execute")
+var escapes = setOf("!", ".shell", ".system", "shell", "system", "os.execute")
 
 // shellEscape reads the rest of a line of a here-document body that starts with such a word, `\! cmd`,
-// `!cmd`, `:!cmd`, `.shell cmd`, `system cmd` or `system "cmd"`, as the command it runs.
+// `!cmd`, `:!cmd`, `.shell cmd`, `system cmd` or `system "cmd"`, as the command the interpreter hands
+// to a shell: what it changes reaches the statements after it, as the line is one shell command.
 func (k *walker) shellEscape(words []string, st *state, env *envFx) {
 	head := strings.TrimLeft(words[0], ":")
 	rest := words[1:]
@@ -126,12 +127,22 @@ func (k *walker) shellEscape(words []string, st *state, env *envFx) {
 	if len(rest) == 0 {
 		return
 	}
-	inner := inherit(st, env, false)
-	if text := k.a.raw(rest[0]); len(rest) == 1 && hasSpace.MatchString(text) {
-		k.script(text, inner)
-		return
+	text := k.a.raw(rest[0])
+	if len(rest) != 1 || !hasSpace.MatchString(text) {
+		var sb strings.Builder
+		for index, w := range rest {
+			if index > 0 {
+				sb.WriteByte(' ')
+			}
+			if hasDyn(w) || plainWord.MatchString(w) {
+				sb.WriteString(k.a.raw(w))
+			} else {
+				sb.WriteString(shellQuote(w))
+			}
+		}
+		text = sb.String()
 	}
-	k.simple(rest, &envFx{}, &inner, nil)
+	k.runInShell(text, env, st)
 }
 
 // find reads the commands that find runs through -exec, -execdir, -ok and -okdir.
@@ -227,6 +238,12 @@ func (k *walker) runInShell(text string, env *envFx, st *state) {
 	inner := inherit(st, env, false)
 	before := inner
 	k.runScript(text, &inner)
+	carryBack(before, inner, st)
+}
+
+// carryBack copies to st what a script run in place changed: before is its state at the start, after at
+// the end.
+func carryBack(before, inner state, st *state) {
 	if inner.cwdKnown != before.cwdKnown || inner.cwd != before.cwd {
 		st.cwd, st.cwdKnown = inner.cwd, inner.cwdKnown
 	}
@@ -500,7 +517,7 @@ func (k *walker) dynamicCall(rest []string) {
 		runTimeWord = runTimeWord || hasDyn(w)
 	}
 	if literalAPI || runTimeWord {
-		if h := k.ghHit(rest); h != nil {
+		if h := k.ghHit(rest, false); h != nil {
 			giveUp("a command word built at run time followed by a gh call that opens a pull request")
 		}
 	}
@@ -518,7 +535,7 @@ func (k *walker) dynamicCall(rest []string) {
 
 func (k *walker) emit(args []string, st *state, env *envFx, tool string) {
 	if tool == "gh" {
-		h := k.ghHit(args)
+		h := k.ghHit(args, true)
 		if h == nil {
 			return
 		}

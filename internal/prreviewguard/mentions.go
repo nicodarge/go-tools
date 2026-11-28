@@ -113,7 +113,7 @@ func mentions(command string) bool {
 		specialSyn.MatchString(command) {
 		return true
 	}
-	if wordGH.MatchString(flat) && wordAlias.MatchString(flat) {
+	if wordAlias.MatchString(flat) && (wordGH.MatchString(flat) || pushHint(flat)) {
 		return true
 	}
 	if wordGit.MatchString(flat) && configHint.MatchString(flat) {

@@ -5,6 +5,7 @@ import (
 	"regexp"
 	"slices"
 	"strings"
+	"unicode/utf8"
 )
 
 // apiPath is the path a `gh api` endpoint reaches as the server reads it: without host, query or
@@ -169,7 +170,28 @@ func (k *walker) apiHit(args []string) *hit {
 }
 
 // ghHit is the Hit when `gh <args>` creates a pull request or marks one ready, else nil.
-func (k *walker) ghHit(args []string) *hit {
+// bareSubcommand is true for a gh subcommand that is one parameter on its own (`$c`, `${c}`, `"$@"`),
+// with nothing built around it, written as the command gh itself, when no other word of the call is built at run time or spells create,
+// new or ready: `gh $c` and `gh $c list --json number`, not `gh $a$b`, `gh p$(...)r`, `gh $c $d` or
+// `gh $c create`.
+func (k *walker) bareSubcommand(sub string, args []string) bool {
+	if utf8.RuneCountInString(sub) != 1 || !bareParam.MatchString(k.a.raw(sub)) {
+		return false
+	}
+	skipped := false
+	for _, arg := range args {
+		if arg == sub && !skipped {
+			skipped = true
+			continue
+		}
+		if hasDyn(arg) || arg == "create" || arg == "new" || arg == "ready" {
+			return false
+		}
+	}
+	return true
+}
+
+func (k *walker) ghHit(args []string, literalGh bool) *hit {
 	var positionals []string
 	var repo, head string
 	var headSet, undo, helping bool
@@ -234,7 +256,7 @@ func (k *walker) ghHit(args []string) *hit {
 		}
 		return nil
 	case hasDyn(positionals[0]):
-		if k.a.prMentioned {
+		if k.a.prMentioned || !literalGh || !k.bareSubcommand(positionals[0], args) {
 			giveUp("gh with a subcommand built at run time in a command that mentions a pull request or an api call")
 		}
 		return nil

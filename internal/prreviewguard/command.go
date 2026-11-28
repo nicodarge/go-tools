@@ -17,6 +17,7 @@ var (
 	sudoChdirFlag  = regexp.MustCompile(`^-[AbEHhKklnPSsv]*D`)
 	physicalFlag   = regexp.MustCompile(`^[-+][A-Za-z]*P[A-Za-z]*$`)
 	hasSpace       = regexp.MustCompile(`\s`)
+	plainWord      = regexp.MustCompile(`^[A-Za-z0-9_./=:@%+,-]+$`)
 	sendingWord    = regexp.MustCompile(`^(?:-[A-Za-z]*[fFX]|--(?:field|raw-field|method|input)(?:=|$))`)
 )
 

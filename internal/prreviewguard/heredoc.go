@@ -358,6 +358,9 @@ func (k *walker) readAsShell(r *syntax.Redirect, st *state, data bool) {
 	inner.piped = false
 	k.a.prose++
 	defer func() { k.a.prose-- }()
+	wasData := k.a.dataBody
+	k.a.dataBody = data
+	defer func() { k.a.dataBody = wasData }()
 	k.nested(raw).stmtList(file.Stmts, &inner)
 	for _, e := range k.a.entries {
 		if !keys[entryKey(e.hit, e.cwd, e.cwdKnown)] {
