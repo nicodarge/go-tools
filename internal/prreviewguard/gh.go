@@ -54,7 +54,7 @@ var (
 	trickyPercent  = regexp.MustCompile(`(?i)%2e`)
 	trickyQuote    = regexp.MustCompile(`['"]`)
 	trickyBackslsh = regexp.MustCompile(`\\`)
-	bareParam      = regexp.MustCompile(`^\$(?:[A-Za-z_][A-Za-z0-9_]*|\{[A-Za-z_][A-Za-z0-9_]*\}|@)$`)
+	bareParam      = regexp.MustCompile(`^\$(?:([A-Za-z_][A-Za-z0-9_]*)|\{([A-Za-z_][A-Za-z0-9_]*)\})$`)
 	aliasPR        = regexp.MustCompile(`(?s)\bpr\s+(?:create|new|ready)\b|\bapi\b.*\bpulls\b`)
 )
 

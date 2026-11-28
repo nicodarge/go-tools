@@ -86,13 +86,30 @@ func pushHint(flat string) bool {
 	return wordPush.MatchString(flat) || wordSendPack.MatchString(flat) || bypassHint.MatchString(flat)
 }
 
-// mentionsPullRequest is true for a hint text that spells opening or readying a pull request: `pr`
-// next to create, new or ready, a GraphQL mutation, or an api call with pulls or graphql.
-func mentionsPullRequest(flat string) bool {
-	switch {
-	case wordPR.MatchString(flat) && wordCreate.MatchString(flat):
+// mentionsPRCreate is true for a hint text that spells `pr` next to create, new or ready, or a GraphQL
+// mutation that opens or readies a pull request.
+func mentionsPRCreate(flat string) bool {
+	return (wordPR.MatchString(flat) && wordCreate.MatchString(flat)) || apiGraphQL.MatchString(flat)
+}
+
+// mentionsOpening is true for a hint text with a call that opens a pull request: mentionsPRCreate, or
+// one line that has an api call with pulls or graphql in it.
+func mentionsOpening(flat string) bool {
+	if mentionsPRCreate(flat) {
 		return true
-	case apiGraphQL.MatchString(flat):
+	}
+	for _, segment := range segmentSplit.Split(flat, -1) {
+		if wordAPI.MatchString(segment) && (wordPulls.MatchString(segment) || wordGraphQL.MatchString(segment)) {
+			return true
+		}
+	}
+	return false
+}
+
+// mentionsPullRequest is true for a hint text that spells opening or readying a pull request: the above,
+// or an api call with pulls or graphql.
+func mentionsPullRequest(flat string) bool {
+	if mentionsPRCreate(flat) {
 		return true
 	}
 	return wordAPI.MatchString(flat) && (wordPulls.MatchString(flat) || wordGraphQL.MatchString(flat))

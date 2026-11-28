@@ -236,20 +236,79 @@ func TestMoreCommandsTakeTheirBodyAsData(t *testing.T) {
 	}, "@unreviewed@", refused, "Refused:")
 }
 
-// A run-time gh subcommand is refused only in a command that spells a pull request or an api call.
-func TestRunTimeGhSubcommandNeedsAMention(t *testing.T) {
+// A run-time gh subcommand is allowed only when the variable's value is known in the same command.
+func TestRunTimeGhSubcommandIsAnAllowlist(t *testing.T) {
 	fx := bypassFixture(t)
 	runCases(t, fx, map[string]string{
 		"a loop over read-only subcommands": `for c in "pr list" "issue list"; do gh $c; done`,
-		"gh $X":                             `gh $X`,
-		"gh ${X}":                           `gh ${X} list`,
-		"gh $X list, with a flag":           `gh $X list --json number`,
-		"gh $@ quoted":                      `f() { gh "$@"; }; f issue list`,
-		"gh $X after a push":                `git push origin feat; gh $X`,
-		"gh $X in bash -c":                  `bash -c 'gh $X'`,
-		"gh $X in a loop with a literal":    `for c in issue repo; do gh $c list; done`,
-		"a variable that holds api":         `X=api; gh $X repos/nicodarge/unreviewed/issues -f body=x`,
+		"a loop over single quotes":         `for c in 'pr list' 'issue list'; do gh $c; done`,
+		"a loop over words, a verb after":   `for c in issue repo; do gh $c list; done`,
+		"a loop with braces":                `for c in issue repo; do gh ${c} list --json number; done`,
+		"a variable holding a read":         `X='pr list'; gh $X`,
+		"a variable with a flag after":      `X='issue list'; gh $X --json number`,
+		"a variable set twice to literals":  `X='issue list'; X='pr list'; gh $X`,
+		"a variable that holds api, a path": `X=api; gh $X repos/nicodarge/unreviewed/issues -f body=x`,
+		"a loop, then a plain push":         `for c in 'pr list'; do gh $c; done; git push origin feat`,
+		"export of a literal":               `export X='issue list'; gh $X`,
+		"a loop variable in a nested loop":  `for a in issue; do for c in 'pr list'; do gh $c; done; done`,
 	}, "@unreviewed@", allowed, "")
+	runCases(t, fx, map[string]string{
+		// the value is not known in this command
+		"no assignment":                             `gh $X`,
+		"no assignment, with a verb":                `gh ${X} list`,
+		"no assignment, a flag":                     `gh $X list --json number`,
+		"no assignment, after a push":               `git push origin feat; gh $X`,
+		"quoted all-arguments in a function":        `f() { gh "$@"; }; f issue list`,
+		"a function that hands on a run-time word":  `f() { gh "$@"; }; f p$(printf r) create --fill`,
+		"a variable in bash -c":                     `bash -c 'gh $X'`,
+		"the assignment comes after the call":       `gh $X; X='pr list'`,
+		"the value is set on the command":           `X='pr list' gh $X`,
+		"a substitution":                            `X=$(echo pr); gh $X list`,
+		"a default expansion":                       `X=${Y:-pr}; gh $X list`,
+		"a literal then a substitution":             `X='pr list'; X=$(echo pr); gh $X`,
+		"a literal then read":                       `X='pr list'; read X; gh $X`,
+		"a literal then a here-string read":         `X='pr list'; read X <<< "$Y"; gh $X`,
+		"a literal then unset":                      `X='pr list'; unset X; gh $X`,
+		"a literal then printf -v":                  `X='pr list'; printf -v X %s "$Y"; gh $X`,
+		"a literal then arithmetic":                 `X='pr list'; ((X++)); gh $X`,
+		"a literal then let":                        `X='pr list'; let X=1; gh $X`,
+		"a literal then append":                     `X='pr list'; X+=' x'; gh $X`,
+		"a literal then an array":                   `X='pr list'; X=(a b); gh $X`,
+		"a literal then a default assignment":       `X='pr list'; : ${X:=a}; gh $X`,
+		"a literal then mapfile":                    `X='pr list'; mapfile X < f; gh $X`,
+		"a literal then a redirect variable":        `X='pr list'; exec {X}> f; gh $X`,
+		"a literal glob value":                      `X='p*'; gh $X list`,
+		"IFS set":                                   `IFS=p; X='pr list'; gh $X`,
+		"a function defined":                        `f() { :; }; X='pr list'; gh $X`,
+		"an eval":                                   `X='pr list'; eval "$Y"; gh $X`,
+		"a declare":                                 `declare X='pr list'; gh $X`,
+		"a nameref":                                 `declare -n R=X; X='pr list'; R=$Y; gh $X`,
+		"a loop over a substitution":                `for X in $(echo pr); do gh $X list; done`,
+		"a loop over a glob":                        `for X in *; do gh $X list; done`,
+		"a loop over a brace expansion":             `for X in {pr,issue}; do gh $X list; done`,
+		"a loop over the arguments":                 `for X; do gh $X list; done`,
+		"a literal, then a loop over the arguments": `X='pr list'; for X; do gh $X; done`,
+		"a known value, a run-time command word":    `X='pr list'; $(which gh) $X`,
+		"the loop variable reset":                   `for c in 'pr list'; do c=$Y; gh $c; done`,
+		// the value is known and is a pull request
+		"a loop over pr create":              `for c in 'pr create'; do gh $c --fill; done`,
+		"a loop with pr create among others": `for c in 'pr list' 'pr create'; do gh $c --fill; done`,
+		"a variable holding pr create":       `X='pr create'; gh $X --fill`,
+		"a variable holding pr ready":        `X='pr ready'; gh $X 3`,
+		"a variable holding pr, then new":    `X=pr; Y=new; gh $X $Y`,
+		// the forms of the review that assemble the subcommand
+		"assembled: two substitutions":           `X="p$(printf r) cre$(printf ate)"; gh $X --fill`,
+		"assembled: a substitution and text":     `X=$(printf 'p%s' r)' create'; gh $X --fill`,
+		"assembled: two printf":                  `X=$(printf 'pr cr'; printf eate); gh $X --fill`,
+		"assembled: read from a here-string":     `read X <<< "p$(printf r) create"; gh $X --fill`,
+		"assembled: three defaults":              `X=${Y:-p}${Z:-r}" "${W:-create}; gh $X --fill`,
+		"assembled: a loop over a substitution":  `for X in "p$(printf r) cre$(printf ate)"; do gh $X --fill; done`,
+		"assembled: all arguments of a function": `f() { gh "$@"; }; f p$(printf r) create --fill`,
+		"assembled: a file":                      `X=$(cat f); gh $X --fill`,
+	}, "@unreviewed@", refused, "Refused:")
+	runCases(t, fx, map[string]string{
+		"a variable holding pr create, in the reviewed clone": `X='pr create'; gh $X --fill`,
+	}, "@reviewed@", refused, "Refused:")
 	runCases(t, fx, map[string]string{
 		"a variable that holds pr create":      `X="pr create"; gh $X --fill`,
 		"a subcommand and a literal pr create": `gh $X pr create --fill`,
@@ -296,4 +355,39 @@ func TestRunTimeGhSubcommandNeedsAMention(t *testing.T) {
 		"a brace-expanded word":                         `gh {pr,issue} create`,
 		"a tilde and a parameter":                       `gh ~$X create`,
 	}, "@unreviewed@", refused, "Refused:")
+}
+
+// A command word built at run time is refused in a command that spells a pull request, as it is in one
+// that spells a push.
+func TestRunTimeCommandWordNextToAPullRequest(t *testing.T) {
+	fx := bypassFixture(t)
+	runCases(t, fx, map[string]string{
+		"an array run with [@]":        `cmd=(gh pr create); "${cmd[@]}"`,
+		"an array with a flag":         "cmd=(gh pr create --fill)\n\"${cmd[@]}\"",
+		"an unquoted array":            `c=(gh pr create); ${c[@]}`,
+		"an array run with [*]":        `c=(gh pr create); "${c[*]}"`,
+		"a declared array":             `declare -a c=(gh pr create); "${c[@]}"`,
+		"a string variable":            `c='gh pr create'; $c`,
+		"a string variable, eval":      `c='gh pr create'; eval $c`,
+		"set then all arguments":       `set -- gh pr create; "$@"`,
+		"an array of a plain push":     `cmd=(git push origin feat); "${cmd[@]}"`,
+		"an array of a push":           `cmd=(git push --no-verify); "${cmd[@]}"`,
+		"a run-time word, an api path": `c=(gh api repos/nicodarge/unreviewed/pulls -f head=feat); "${c[@]}"`,
+		"a run-time word, a mutation":  `c=(gh api graphql -f query='mutation { createPullRequest(input: {}) { clientMutationId } }'); "${c[@]}"`,
+	}, "@unreviewed@", refused, "Refused:")
+	runCases(t, fx, map[string]string{
+		"an array in a body a shell runs, a call": "bash <<'X'\nc=(gh pr create); \"${c[@]}\"\nX",
+		"an array in a body a shell runs, an api": "bash <<'X'\nc=(gh api repos/nicodarge/unreviewed/pulls -f head=feat)\n\"${c[@]}\"\nX",
+		"an array of a push in a body":            "bash <<'X'\nc=(git push --no-verify); \"${c[@]}\"\nX",
+	}, "@unreviewed@", refused, "Refused:")
+	runCases(t, fx, map[string]string{
+		"a parameter in a here-string body, the call outside": `gh pr create --fill --body-file - <<< "$B"`,
+		"a substitution command word in a body":               "cat <<EOF\n`gh pr create`\nEOF",
+		"an api word and a pulls word on other lines":         "echo repos/x/pulls\n$G api repos/x/issues",
+	}, "@reviewed@", allowed, "")
+	runCases(t, fx, map[string]string{
+		"an array of a read":               `cmd=(gh issue list); "${cmd[@]}"`,
+		"a string variable of a read":      `c='gh issue list'; $c`,
+		"a run-time word, no pull request": `$HOME/bin/tool --flag`,
+	}, "@unreviewed@", allowed, "")
 }

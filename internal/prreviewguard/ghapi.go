@@ -169,14 +169,18 @@ func (k *walker) apiHit(args []string) *hit {
 	return h
 }
 
-// ghHit is the Hit when `gh <args>` creates a pull request or marks one ready, else nil.
-// bareSubcommand is true for a gh subcommand that is one parameter on its own (`$c`, `${c}`, `"$@"`),
-// with nothing built around it, written as the command gh itself, when no other word of the call is built at run time or spells create,
-// new or ready: `gh $c` and `gh $c list --json number`, not `gh $a$b`, `gh p$(...)r`, `gh $c $d` or
-// `gh $c create`.
-func (k *walker) bareSubcommand(sub string, args []string) bool {
-	if utf8.RuneCountInString(sub) != 1 || !bareParam.MatchString(k.a.raw(sub)) {
-		return false
+// subcommandValues are the values of the variable that is the subcommand of a gh call, when it is
+// known here: the subcommand is one run-time word that is `$name` or `${name}` and nothing else, the
+// program has set the variable to plain literal words before this call (literalValues), gh is written
+// as itself, and no other word of the call is built at run time or spells create, new or ready.
+func (k *walker) subcommandValues(sub string, args []string) ([]string, bool) {
+	match := bareParam.FindStringSubmatch(k.a.raw(sub))
+	if utf8.RuneCountInString(sub) != 1 || match == nil {
+		return nil, false
+	}
+	values, ok := k.a.literals[match[1]+match[2]]
+	if !ok || !k.a.liveLiterals[match[1]+match[2]] {
+		return nil, false
 	}
 	skipped := false
 	for _, arg := range args {
@@ -185,12 +189,30 @@ func (k *walker) bareSubcommand(sub string, args []string) bool {
 			continue
 		}
 		if hasDyn(arg) || arg == "create" || arg == "new" || arg == "ready" {
-			return false
+			return nil, false
 		}
 	}
-	return true
+	return values, true
 }
 
+// valueHit judges the call once for each value its subcommand variable holds, as the words the value
+// splits into; it is the hit of the one value that makes one, and the call is refused when several do.
+func (k *walker) valueHit(args []string, sub string, values []string) *hit {
+	at := slices.Index(args, sub)
+	var found *hit
+	for _, value := range values {
+		words := append(append(append([]string{}, args[:at]...), strings.Fields(value)...), args[at+1:]...)
+		if h := k.ghHit(words, true); h != nil {
+			if found != nil {
+				giveUp("a gh subcommand variable that holds more than one pull request call")
+			}
+			found = h
+		}
+	}
+	return found
+}
+
+// ghHit is the Hit when `gh <args>` creates a pull request or marks one ready, else nil.
 func (k *walker) ghHit(args []string, literalGh bool) *hit {
 	var positionals []string
 	var repo, head string
@@ -256,10 +278,11 @@ func (k *walker) ghHit(args []string, literalGh bool) *hit {
 		}
 		return nil
 	case hasDyn(positionals[0]):
-		if k.a.prMentioned || !literalGh || !k.bareSubcommand(positionals[0], args) {
-			giveUp("gh with a subcommand built at run time in a command that mentions a pull request or an api call")
+		values, known := k.subcommandValues(positionals[0], args)
+		if k.a.prMentioned || !literalGh || !known {
+			giveUp("gh with a subcommand built at run time that is not a variable set to literal words in this command")
 		}
-		return nil
+		return k.valueHit(args, positionals[0], values)
 	}
 	if positionals[0] != "pr" || len(positionals) < 2 {
 		return nil

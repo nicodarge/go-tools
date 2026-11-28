@@ -493,6 +493,9 @@ func (k *walker) dynamicWord(words []string) {
 	if k.a.pushMentioned {
 		giveUp("a command word built at run time in a command that mentions push")
 	}
+	if raw := k.a.raw(words[0]); k.a.prCreateMentioned && (k.a.prose == 0 || (!strings.HasPrefix(raw, "$(") && !strings.HasPrefix(raw, "`"))) {
+		giveUp("a command word built at run time in a command that mentions opening a pull request")
+	}
 	k.dynamicCall(words[1:])
 }
 

@@ -74,27 +74,30 @@ type funcDef struct {
 }
 
 type analysis struct {
-	dyn             []string
-	entries         []entry
-	keys            map[string]bool
-	funcs           map[string]funcDef
-	aliases         map[string]string
-	expanding       map[string]bool
-	file            *syntax.File
-	deadline        time.Time
-	pushMentioned   bool
-	prMentioned     bool // the text spells a pull request or an api call, which a run-time gh subcommand may be
-	ghRepoMentioned bool
-	cdpath          bool
-	physical        bool
-	home            string
-	steps           int
-	depth           int
-	prose           int
-	dataBody        bool
-	shadowed        bool
-	constVars       map[string]string
-	known           map[string]string
+	dyn               []string
+	entries           []entry
+	keys              map[string]bool
+	funcs             map[string]funcDef
+	aliases           map[string]string
+	expanding         map[string]bool
+	file              *syntax.File
+	deadline          time.Time
+	pushMentioned     bool
+	prCreateMentioned bool
+	prMentioned       bool // the text spells a pull request or an api call, which a run-time gh subcommand may be
+	ghRepoMentioned   bool
+	cdpath            bool
+	physical          bool
+	home              string
+	steps             int
+	depth             int
+	prose             int
+	dataBody          bool
+	literals          map[string][]string
+	liveLiterals      map[string]bool
+	shadowed          bool
+	constVars         map[string]string
+	known             map[string]string
 }
 
 func entryKey(h *hit, cwd string, known bool) string {
@@ -340,6 +343,9 @@ func (k *walker) forClause(c *syntax.ForClause, st *state) {
 	if loop, ok := c.Loop.(*syntax.WordIter); ok && loop.Name != nil && loop.Name.Value == claudeCode {
 		st.clear = true
 	}
+	if loop, ok := c.Loop.(*syntax.WordIter); ok && loop.Name != nil {
+		k.setLive(loop.Name.Value)
+	}
 	start := *st
 	body := start
 	k.stmtList(c.Do, &body)
@@ -492,6 +498,7 @@ func (k *walker) decl(c *syntax.DeclClause, st *state) {
 			scoped.note(arg.Name.Value, value)
 			k.commandVar(arg.Name.Value, value, st, scoped)
 			k.setKnown(arg.Name.Value)
+			k.setLive(arg.Name.Value)
 			words = append(words, arg.Name.Value+"="+value)
 		}
 	}
@@ -541,6 +548,7 @@ func (k *walker) call(c *syntax.CallExpr, s *syntax.Stmt, st *state) bool {
 		for _, as := range c.Assigns {
 			if as.Name != nil {
 				k.setKnown(as.Name.Value)
+				k.setLive(as.Name.Value)
 			}
 		}
 		return true

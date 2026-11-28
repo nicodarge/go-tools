@@ -179,7 +179,11 @@ func (r *runner) analyze(command, sessionCwd string) (entries []entry, reason st
 	a.shadowed = shadows(file)
 	root := &walker{a: a, src: command, root: true}
 	a.constVars = root.constants(file)
-	a.pushMentioned = pushHint(hintText(root.heredocMasked(command, file)))
+	a.literals = root.literalValues(file)
+	a.liveLiterals = map[string]bool{}
+	masked := hintText(root.heredocMasked(command, file))
+	a.pushMentioned = pushHint(masked)
+	a.prCreateMentioned = mentionsOpening(masked)
 	flat := hintText(command)
 	a.prMentioned = mentionsPullRequest(flat) || wordAPI.MatchString(flat) || wordPulls.MatchString(flat)
 	st := state{cwd: sessionCwd, cwdKnown: true}
