@@ -23,16 +23,30 @@ func (k *walker) commandVar(name, value string, st *state, env *envFx) {
 	}
 }
 
-// constants are the variables the program sets once, to a plain word, and never changes any other way:
-// what `"$B"` holds after `B=feat` is known, so a push of it is readable. A program with a function,
-// an eval, a source, a trap or an assignment of IFS or PROMPT_COMMAND gives up all of them: text that
-// runs later or splits a value differently changes what a word holds.
+// shellVariables are the names that change how the shell splits a word or runs text between commands.
+var (
+	shellVariables = regexp.MustCompile(`\b(?:IFS|PROMPT_COMMAND)\b`)
+	unsetVariables = regexp.MustCompile(`\bunset(?:[ \t]+-[A-Za-z]+)*[ \t]+(?:IFS|PROMPT_COMMAND)\b`)
+)
+
+// constants are the variables the program sets once, in the straight line of the program, to a plain
+// word, and never changes any other way: what `"$B"` holds after `B=feat` is known, so a push of it is
+// readable. A program with a function, an eval, a source, a trap, or the name IFS or PROMPT_COMMAND
+// anywhere in its text (but `unset IFS`) gives up all of them: text that runs later or splits a value
+// differently changes what a word holds. An assignment in a subshell, a substitution, a pipeline, a
+// condition, a loop, a branch, the right side of `&&` or `||` or the background is not one.
 func (k *walker) constants(file *syntax.File) map[string]string {
 	counts := map[string]int{}
 	values := map[string]string{}
 	changed := map[string]bool{}
-	disabled := false
+	disabled := shellVariables.MatchString(unsetVariables.ReplaceAllString(k.src, ""))
+	var path []syntax.Node
 	syntax.Walk(file, func(n syntax.Node) bool {
+		if n == nil {
+			path = path[:len(path)-1]
+			return true
+		}
+		defer func() { path = append(path, n) }()
 		switch x := n.(type) {
 		case *syntax.FuncDecl:
 			disabled = true
@@ -51,10 +65,10 @@ func (k *walker) constants(file *syntax.File) map[string]string {
 				break
 			}
 			name := x.Name.Value
-			if name == "IFS" || name == "PROMPT_COMMAND" {
-				disabled = true
-			}
 			counts[name]++
+			if !straightLine(path) {
+				changed[name] = true
+			}
 			value := ""
 			if x.Value != nil {
 				value = k.staticWords([]*syntax.Word{x.Value})[0]
@@ -74,6 +88,10 @@ func (k *walker) constants(file *syntax.File) map[string]string {
 			case "read", "mapfile", "readarray", "getopts", "printf", "unset", "let", "export":
 				for _, w := range words[1:] {
 					changed[strings.TrimLeft(w, "-")] = true
+					disabled = disabled || (hasDyn(w) && baseName(words[0]) != "printf")
+				}
+				if baseName(words[0]) == "printf" && len(words) > 2 && words[1] == "-v" && hasDyn(words[2]) {
+					disabled = true
 				}
 			}
 			if hasDyn(words[0]) {
@@ -92,6 +110,31 @@ func (k *walker) constants(file *syntax.File) map[string]string {
 		}
 	}
 	return out
+}
+
+// straightLine is true when the nodes above an assignment run it in the shell the program runs in, once
+// and unconditionally: not in a subshell, a substitution, a pipeline, a condition, a loop, a branch, the
+// right side of `&&` or `||`, a coprocess or the background.
+func straightLine(path []syntax.Node) bool {
+	for index, n := range path {
+		switch x := n.(type) {
+		case *syntax.Subshell, *syntax.CmdSubst, *syntax.ProcSubst, *syntax.IfClause, *syntax.WhileClause,
+			*syntax.ForClause, *syntax.CaseClause, *syntax.CoprocClause, *syntax.TestClause:
+			return false
+		case *syntax.Stmt:
+			if x.Background || x.Coprocess {
+				return false
+			}
+		case *syntax.BinaryCmd:
+			if x.Op != syntax.AndStmt && x.Op != syntax.OrStmt {
+				return false
+			}
+			if index+1 < len(path) && path[index+1] == syntax.Node(x.Y) {
+				return false
+			}
+		}
+	}
+	return true
 }
 
 // knownValue is what a plain `$name` or `${name}` holds when the program has set it once to a plain

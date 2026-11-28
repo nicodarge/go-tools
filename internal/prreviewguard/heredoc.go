@@ -270,6 +270,11 @@ func (k *walker) safeCommand(words []string, noAssignments bool) bool {
 	if readers[name] {
 		return true
 	}
+	for _, w := range words {
+		if strings.Contains(w, "::") {
+			return false
+		}
+	}
 	if !noAssignments || (name != "git" && name != "gh") {
 		return false
 	}

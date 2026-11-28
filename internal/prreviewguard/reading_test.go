@@ -421,3 +421,100 @@ func TestRunTimeCommandWordNextToAPullRequest(t *testing.T) {
 		"a run-time word, no pull request": `$HOME/bin/tool --flag`,
 	}, "@unreviewed@", allowed, "")
 }
+
+// A word the command sets is known only while nothing can split or change it: the name IFS or
+// PROMPT_COMMAND anywhere in the text, whatever the form, takes every known word away.
+func TestKnownWordsStopAtIFS(t *testing.T) {
+	fx := bypassFixture(t)
+	forms := map[string]string{
+		"read":                  `read -r IFS <<< Z`,
+		"for":                   `for IFS in Z; do :; done`,
+		"printf -v":             `printf -v IFS Z`,
+		"mapfile":               `mapfile IFS <<< Z`,
+		"let":                   `let IFS=1`,
+		"arithmetic command":    `((IFS=1))`,
+		"select":                `select IFS in Z; do break; done`,
+		"coproc":                `coproc IFS { :; }`,
+		"an assignment":         `IFS=Z`,
+		"an env prefix":         `IFS=Z true`,
+		"a quoted word":         `echo "IFS"`,
+		"export":                `export IFS=Z`,
+		"PROMPT_COMMAND":        `PROMPT_COMMAND=:`,
+		"PROMPT_COMMAND export": `export PROMPT_COMMAND=:`,
+		"a name in two parts":   `a=IF; b=S; printf -v $a$b Z`,
+		"read of a built name":  `a=IF; b=S; read $a$b <<< Z`,
+	}
+	cases := map[string]string{}
+	for name, form := range forms {
+		cases[name+", a pull request"] = "X=prZcreate; " + form + "; gh $X --fill"
+		cases[name+", a push"] = "X=aZ--no-verify; " + form + "; git push origin $X"
+		cases[name+", a branch"] = "B=feat_--no-verify; " + form + "; git push origin $B"
+		cases[name+", a nested string"] = "X=aZ--no-verify; bash -c '" + form + "; git push origin $X'"
+	}
+	cases["a comment, a pull request"] = "X=prZcreate\n: # IFS\ngh $X --fill"
+	cases["a comment, a push"] = "X=aZ--no-verify\n: # IFS\ngit push origin $X"
+	runCases(t, fx, cases, "@unreviewed@", refused, "Refused:")
+	runCases(t, fx, map[string]string{
+		"unset IFS, then a constant branch":     `unset IFS; B=feat; git push origin "$B"`,
+		"unset -v IFS":                          `unset -v IFS; B=feat; git push origin "$B"`,
+		"unset PROMPT_COMMAND":                  `unset PROMPT_COMMAND; B=feat; git push origin "$B"`,
+		"no IFS at all":                         `B=feat; git push origin "$B"`,
+		"a word that only holds the letters":    `B=feat; echo IFSX; git push origin "$B"`,
+		"a constant read-only subcommand":       `X=issue; gh $X list`,
+		"unset IFS, then a constant subcommand": `X=issue; unset IFS; gh $X list`,
+	}, "@unreviewed@", allowed, "")
+}
+
+// An assignment counts as a constant only when it runs in the shell the command runs in, once.
+func TestKnownWordsNeedAStraightLine(t *testing.T) {
+	fx := bypassFixture(t)
+	runCases(t, fx, map[string]string{
+		"a subshell":                  `(B=feat); git push origin "$B"`,
+		"the background":              `B=feat & git push origin "$B"`,
+		"a group in the background":   `{ B=feat; } & git push origin "$B"`,
+		"the right side of &&":        `true && B=feat; git push origin "$B"`,
+		"the right side of ||":        `false || B=feat; git push origin "$B"`,
+		"a condition":                 `[ -n "$Z" ] && B=feat; git push origin "$B"`,
+		"an if":                       `if [ -n "$Z" ]; then B=feat; fi; git push origin "$B"`,
+		"an else":                     `if [ -n "$Z" ]; then :; else B=feat; fi; git push origin "$B"`,
+		"a loop":                      `for i in 1; do B=feat; done; git push origin "$B"`,
+		"a while":                     `while false; do B=feat; done; git push origin "$B"`,
+		"a case":                      `case $Z in a) B=feat;; esac; git push origin "$B"`,
+		"a pipeline stage":            `B=feat | cat; git push origin "$B"`,
+		"a substitution":              `echo $(B=feat); git push origin "$B"`,
+		"a process substitution":      `cat <(B=feat); git push origin "$B"`,
+		"a coprocess":                 `coproc B=feat; git push origin "$B"`,
+		"an assignment used in an if": `if [ -n "$Z" ]; then B=feat; git push origin "$B"; fi`,
+	}, "@unreviewed@", refused, "Refused:")
+	runCases(t, fx, map[string]string{
+		"a plain line":             `B=feat; git push origin "$B"`,
+		"two lines":                "B=feat\ngit push origin \"$B\"",
+		"the left side of &&":      `B=feat && git push origin "$B"`,
+		"a group":                  `{ B=feat; }; git push origin "$B"`,
+		"a negated assignment":     `! B=feat; git push origin "$B"`,
+		"an assignment before if":  `B=feat; if [ -n "$Z" ]; then git push origin "$B"; fi`,
+		"an assignment before for": `B=feat; for i in 1; do git push origin "$B"; done`,
+	}, "@unreviewed@", allowed, "")
+}
+
+// A word that holds `::` can name a transport that runs a program, so a written script followed by it
+// is not a plain git call.
+func TestWrittenFileThenAnExtTransport(t *testing.T) {
+	fx := bypassFixture(t)
+	written := "cat > s <<'EOF'\ngh pr create (\nEOF\n"
+	runCases(t, fx, map[string]string{
+		"fetch a quoted transport":      written + `git fetch 'ext::sh s'`,
+		"pull a transport":              written + `git pull ext::sh s`,
+		"push a quoted transport":       written + `git push 'ext::sh s'`,
+		"add a remote with a transport": written + `git remote add o 'ext::sh s'`,
+		"a transport after the options": written + `git fetch --prune 'ext::sh s'`,
+		"a transport in the middle":     written + `git add s && git fetch 'ext::sh s'`,
+	}, "@unreviewed@", refused, "Refused:")
+	runCases(t, fx, map[string]string{
+		"fetch":               written + `git fetch origin`,
+		"pull":                written + `git pull origin feat`,
+		"push":                written + `git push origin feat`,
+		"remote add":          written + `git remote add o https://example.com/x.git`,
+		"a colon in a branch": written + `git fetch origin refs/heads/feat:refs/remotes/o/feat`,
+	}, "@unreviewed@", allowed, "")
+}
