@@ -52,6 +52,15 @@ builds:
     goarch: [amd64, arm64]
     flags: [-trimpath]
 
+  - id: pr-precheck
+    main: ./cmd/pr-precheck
+    binary: pr-precheck
+    env:
+      - CGO_ENABLED=0
+    goos: [linux]
+    goarch: [amd64, arm64]
+    flags: [-trimpath]
+
   - id: paperclip-plugin-check
     main: ./cmd/paperclip-plugin-check
     binary: paperclip-plugin-check
