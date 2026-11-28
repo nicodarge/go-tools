@@ -253,6 +253,24 @@ The tool only ever deletes cables carrying the tag, and only with `--prune`; it 
 
 A deployment needs a read-only UniFi API key and a NetBox token allowed to view `dcim.interface`, `dcim.cable` and `extras.tag`, to add `dcim.interface`, `dcim.cable` and `extras.tag`, and, for `--prune`, to delete `dcim.cable`.
 
+## paperclip-plugin-check
+
+`paperclip-plugin-check` validates a built Paperclip plugin directory before it is packed or released. It checks structure only, not the manifest's schema, and uses the standard library only.
+
+```text
+paperclip-plugin-check [--tag vX.Y.Z] [--binary FILE] <plugin directory>
+```
+
+| Check | Fails when |
+| --- | --- |
+| `package.json` | `version`, `paperclipPlugin.manifest` or `paperclipPlugin.worker` is missing or empty, or a `dependencies` or `scripts` key is present (even empty) |
+| Manifest module (`paperclipPlugin.manifest`) | The file is not exactly `export default {json};` and one newline, `{json}` is not a JSON object, or its `version` is not the `package.json` version |
+| Worker shim (`paperclipPlugin.worker`) | It has more than 20 lines, or `spawn(` does not occur exactly once |
+| `--tag` | It is not `vX.Y.Z` (a prerelease suffix is allowed) or is not `v` plus the `package.json` version |
+| `--binary` | The file is not an ELF file, has a `PT_INTERP` program header (dynamically linked), or differs from the digest in `<FILE>.sha256` when that file exists; the digest file starts with the lowercase hex SHA-256, as `sha256sum` writes it |
+
+The two paths in `package.json` and the files they name are read inside the plugin directory and may not leave it; `--binary` may be anywhere. Every problem found is printed to standard error, one per line. Exit codes: `0` the directory is valid, `1` it is not, `2` a usage error.
+
 ## Adding a tool
 
 1. Create `cmd/<tool>/main.go` (package `main`) and put reusable code under `internal/`.
