@@ -56,8 +56,11 @@ func checkRemoved(ctx context.Context, g *gitRepo, base, head string, changes []
 		names = names[:maxNames]
 	}
 	var out []finding
-	r := &refReader{g: g, head: head, files: map[string]string{}}
+	r := newRefReader(g, head)
 	for _, n := range names {
+		if err := ctx.Err(); err != nil {
+			return nil, err
+		}
 		fs, err := referencesTo(ctx, r, removed[n], addedLines)
 		if err != nil {
 			return nil, err
@@ -73,8 +76,8 @@ func blocksAt(ctx context.Context, g *gitRepo, rev, file string, lines []changed
 	if !slices.ContainsFunc(lines, func(l changedLine) bool { return strings.HasPrefix(l.Text, "\t") }) {
 		return nil, nil
 	}
-	content, err := g.fileAt(ctx, rev, file)
-	if err != nil {
+	content, ok, err := g.fileWithin(ctx, rev, file, maxReadBytes)
+	if err != nil || !ok {
 		return nil, err
 	}
 	return goBlocks(content), nil
@@ -94,7 +97,10 @@ func referencesTo(ctx context.Context, r *refReader, rn removedName, addedLines 
 	if err != nil {
 		return nil, err
 	}
-	if bound, err := boundToClass(ctx, g, head, rn); err != nil || bound {
+	if len(hits) > maxScannedHits {
+		return nil, nil
+	}
+	if bound, err := boundToClass(ctx, r, rn); err != nil || bound {
 		return nil, err
 	}
 	if rn.Kind == "key" && slices.ContainsFunc(hits, func(h grepHit) bool {
@@ -103,17 +109,27 @@ func referencesTo(ctx context.Context, r *refReader, rn removedName, addedLines 
 		return nil, nil
 	}
 	var out []finding
-	for _, h := range hits {
+	for i, h := range hits {
+		if i%64 == 0 {
+			if err := ctx.Err(); err != nil {
+				return nil, err
+			}
+		}
 		if !inScope(rn, h) {
 			continue
 		}
 		block := ""
 		if langOf(h.Path) == langGo && strings.HasPrefix(h.Text, "\t") {
-			c, err := r.content(ctx, h.Path)
+			f, err := r.file(ctx, h.Path)
 			if err != nil {
 				return nil, err
 			}
-			block = goBlocks(c)[h.Line]
+			if !f.big {
+				if f.blocks == nil {
+					f.blocks = goBlocks(f.src)
+				}
+				block = f.blocks[h.Line]
+			}
 		}
 		for _, d := range extract(h.Path, h.Text, block) {
 			if d.Name == rn.Name {
@@ -121,7 +137,12 @@ func referencesTo(ctx context.Context, r *refReader, rn removedName, addedLines 
 			}
 		}
 	}
-	for _, h := range hits {
+	for i, h := range hits {
+		if i%64 == 0 {
+			if err := ctx.Err(); err != nil {
+				return nil, err
+			}
+		}
 		if !inScope(rn, h) || (strings.HasSuffix(h.Path, ".md") && addedLines[h.Path][h.Line]) {
 			continue
 		}
@@ -176,13 +197,16 @@ func inScope(rn removedName, h grepHit) bool {
 // boundToClass tells whether a Hiera key `class::param` is the automatic binding of a parameter of
 // a class or defined type the head tree still declares (its file holds `$param`): removing the key
 // from one data file leaves the parameter and its other values.
-func boundToClass(ctx context.Context, g *gitRepo, head string, rn removedName) (bool, error) {
+func boundToClass(ctx context.Context, r *refReader, rn removedName) (bool, error) {
 	i := strings.LastIndex(rn.Name, "::")
 	if rn.Kind != "key" || i < 0 {
 		return false, nil
 	}
 	owner, param := rn.Name[:i], rn.Name[i+2:]
-	hits, err := g.grep(ctx, head, owner, false)
+	hits, err := r.g.grep(ctx, r.head, owner, false)
+	if errors.Is(err, errOutputTooLarge) {
+		return false, nil
+	}
 	if err != nil {
 		return false, err
 	}
@@ -194,11 +218,11 @@ func boundToClass(ctx context.Context, g *gitRepo, head string, rn removedName) 
 			if d.Name != owner {
 				continue
 			}
-			content, err := g.fileAt(ctx, head, h.Path)
+			f, err := r.file(ctx, h.Path)
 			if err != nil {
 				return false, err
 			}
-			if regexp.MustCompile(`\$` + regexp.QuoteMeta(param) + `\b`).MatchString(content) {
+			if !f.big && r.re("param:"+param, `\$`+regexp.QuoteMeta(param)+`\b`).MatchString(f.src) {
 				return true, nil
 			}
 		}

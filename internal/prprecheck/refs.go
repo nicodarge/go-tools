@@ -10,25 +10,74 @@ import (
 	"strings"
 )
 
-// refReader decides, from the head tree's files, whether a grep hit is a reference to a removed
-// name: a call or an import in code, not a string, a comment, a field or a local variable.
-type refReader struct {
-	g      *gitRepo
-	head   string
-	files  map[string]string
-	goRefs map[string]map[int]bool
+const (
+	// maxReadBytes is the largest file the readers below look into; a bigger one has no use.
+	maxReadBytes = 1 << 20
+	// maxScannedHits is the most hits of one name that are read; a name that matches more is
+	// skipped, like one whose search output is over the cap.
+	maxScannedHits = 5000
+	maxCachedFiles = 256
+)
+
+// readFile is a file of the head tree read once: its text, and what each reader derived from it.
+type readFile struct {
+	src    string
+	big    bool
+	py     []string
+	mods   map[string]*pyModule
+	idents map[string][]identRec
+	parsed bool
+	blocks map[int]string
 }
 
-func (r *refReader) content(ctx context.Context, p string) (string, error) {
-	if c, ok := r.files[p]; ok {
-		return c, nil
+// pyModule is how a Python file reaches a module: whether it imports it, and the names it binds.
+type pyModule struct {
+	imports bool
+	names   []string
+}
+
+// refReader decides, from the head tree's files, whether a grep hit is a reference to a removed
+// name: a call or an import in code, not a string, a comment, a field or a local variable. Every
+// file is read, split and parsed once whatever the number of names and hits, and a file over
+// maxReadBytes is not read.
+type refReader struct {
+	g     *gitRepo
+	head  string
+	files map[string]*readFile
+	res   map[string]*regexp.Regexp
+}
+
+func newRefReader(g *gitRepo, head string) *refReader {
+	return &refReader{g: g, head: head, files: map[string]*readFile{}, res: map[string]*regexp.Regexp{}}
+}
+
+func (r *refReader) file(ctx context.Context, p string) (*readFile, error) {
+	if f, ok := r.files[p]; ok {
+		return f, nil
 	}
-	c, err := r.g.fileAt(ctx, r.head, p)
+	if len(r.files) >= maxCachedFiles {
+		clear(r.files)
+	}
+	src, ok, err := r.g.fileWithin(ctx, r.head, p, maxReadBytes)
 	if err != nil {
-		return "", err
+		return nil, err
 	}
-	r.files[p] = c
-	return c, nil
+	f := &readFile{src: src, big: !ok}
+	r.files[p] = f
+	return f, nil
+}
+
+// re compiles a pattern once per key.
+func (r *refReader) re(key, pattern string) *regexp.Regexp {
+	if re, ok := r.res[key]; ok {
+		return re
+	}
+	re := regexp.MustCompile(pattern)
+	if len(r.res) > 4096 {
+		clear(r.res)
+	}
+	r.res[key] = re
+	return re
 }
 
 func (r *refReader) isReference(ctx context.Context, rn removedName, h grepHit) (bool, error) {
@@ -39,17 +88,17 @@ func (r *refReader) isReference(ctx context.Context, rn removedName, h grepHit) 
 		if strings.HasPrefix(rn.Name, "_") && path.Dir(h.Path) != path.Dir(rn.Path) {
 			return false, nil
 		}
-		c, err := r.content(ctx, h.Path)
-		if err != nil {
+		f, err := r.file(ctx, h.Path)
+		if err != nil || f.big {
 			return false, err
 		}
-		if h.Path != rn.Path && !strings.Contains(c, path.Base(rn.Path)) && !importsModule(c, rn.Path) {
+		if rn.Lang == langPy {
+			return r.pyReference(f, rn, h), nil
+		}
+		if h.Path != rn.Path && !strings.Contains(f.src, path.Base(rn.Path)) {
 			return false, nil
 		}
-		if rn.Lang == langPy {
-			return pyReference(c, rn, h.Line), nil
-		}
-		return shReference(h.Text, rn.Name), nil
+		return r.shReference(h.Text, rn.Name), nil
 	}
 	if rn.Kind == "puppet" || rn.Kind == "key" {
 		return exactRef(h.Text, rn.Name), nil
@@ -66,67 +115,70 @@ func (r *refReader) goReference(ctx context.Context, rn removedName, h grepHit) 
 		}
 		qualifier = path.Base(declDir)
 	}
-	key := h.Path + "\x00" + rn.Name + "\x00" + qualifier
-	lines, ok := r.goRefs[key]
-	if !ok {
-		c, err := r.content(ctx, h.Path)
-		if err != nil {
-			return false, err
-		}
-		lines = goReferenceLines(c, rn.Name, qualifier)
-		if r.goRefs == nil {
-			r.goRefs = map[string]map[int]bool{}
-		}
-		r.goRefs[key] = lines
+	f, err := r.file(ctx, h.Path)
+	if err != nil || f.big {
+		return false, err
 	}
-	return lines[h.Line], nil
+	if !f.parsed {
+		f.idents = goIdentifiers(f.src)
+		f.parsed = true
+	}
+	recs := f.idents[rn.Name]
+	for _, rec := range recs {
+		if rec.Local {
+			return false, nil
+		}
+	}
+	for _, rec := range recs {
+		if rec.Line != h.Line {
+			continue
+		}
+		if (qualifier == "" && rec.Bare) || (qualifier != "" && rec.SelX == qualifier) {
+			return true, nil
+		}
+	}
+	return false, nil
 }
 
-// goReferenceLines returns the lines where the Go source uses the package-level name: a bare
-// identifier when qualifier is empty (a file of the declaring package), `qualifier.name` otherwise.
-// Selectors on a value, struct fields, method names, composite-literal keys and declarations are
-// not uses, and a file that declares the name as a local or a parameter is left out whole. A file
-// that does not parse has no use.
-func goReferenceLines(src, name, qualifier string) map[int]bool {
+// identRec is one identifier of a Go file: the line, whether it declares a local or a parameter,
+// whether it is a bare use, and the left side of the selector it follows, if any.
+type identRec struct {
+	Line  int
+	Local bool
+	Bare  bool
+	SelX  string
+}
+
+// goIdentifiers parses src once and lists every identifier by name. A selector on a value, a
+// struct field, a method name, a composite-literal key, a declaration, a string and a comment are
+// not bare uses. A file that does not parse has no identifier.
+func goIdentifiers(src string) map[string][]identRec {
 	fset := token.NewFileSet()
 	f, err := parser.ParseFile(fset, "x.go", src, parser.SkipObjectResolution)
 	if err != nil {
 		return nil
 	}
-	refs := map[int]bool{}
-	shadowed := false
+	out := map[string][]identRec{}
 	var stack []ast.Node
 	ast.Inspect(f, func(n ast.Node) bool {
 		if n == nil {
 			stack = stack[:len(stack)-1]
 			return true
 		}
-		if id, ok := n.(*ast.Ident); ok && id.Name == name {
-			switch classifyIdent(id, stack, qualifier) {
-			case identUse:
-				refs[fset.Position(id.Pos()).Line] = true
-			case identLocal:
-				shadowed = true
-			}
+		if id, ok := n.(*ast.Ident); ok {
+			rec := classifyIdent(id, stack)
+			rec.Line = fset.Position(id.Pos()).Line
+			out[id.Name] = append(out[id.Name], rec)
 		}
 		stack = append(stack, n)
 		return true
 	})
-	if shadowed {
-		return nil
-	}
-	return refs
+	return out
 }
 
-const (
-	identSkip = iota
-	identUse
-	identLocal
-)
-
-func classifyIdent(id *ast.Ident, stack []ast.Node, qualifier string) int {
+func classifyIdent(id *ast.Ident, stack []ast.Node) identRec {
 	if len(stack) == 0 {
-		return identSkip
+		return identRec{}
 	}
 	parent := stack[len(stack)-1]
 	inFunc := false
@@ -139,61 +191,54 @@ func classifyIdent(id *ast.Ident, stack []ast.Node, qualifier string) int {
 	switch p := parent.(type) {
 	case *ast.SelectorExpr:
 		if p.Sel == id {
-			x, ok := p.X.(*ast.Ident)
-			if ok && qualifier != "" && x.Name == qualifier {
-				return identUse
+			if x, ok := p.X.(*ast.Ident); ok {
+				return identRec{SelX: x.Name}
 			}
-			return identSkip
+			return identRec{}
 		}
 	case *ast.Field:
 		for _, nm := range p.Names {
 			if nm == id {
 				if len(stack) >= 3 {
 					if _, isFunc := stack[len(stack)-3].(*ast.FuncType); isFunc {
-						return identLocal
+						return identRec{Local: true}
 					}
 				}
-				return identSkip
+				return identRec{}
 			}
 		}
 	case *ast.ValueSpec:
 		for _, nm := range p.Names {
 			if nm == id {
-				if inFunc {
-					return identLocal
-				}
-				return identSkip
+				return identRec{Local: inFunc}
 			}
 		}
 	case *ast.AssignStmt:
 		if p.Tok == token.DEFINE {
 			for _, l := range p.Lhs {
 				if l == id {
-					return identLocal
+					return identRec{Local: true}
 				}
 			}
 		}
 	case *ast.RangeStmt:
 		if p.Tok == token.DEFINE && (p.Key == id || p.Value == id) {
-			return identLocal
+			return identRec{Local: true}
 		}
 	case *ast.TypeSpec:
 		if p.Name == id {
-			return identSkip
+			return identRec{}
 		}
 	case *ast.FuncDecl, *ast.LabeledStmt, *ast.BranchStmt, *ast.ImportSpec:
-		return identSkip
+		return identRec{}
 	case *ast.KeyValueExpr:
 		if p.Key == id && len(stack) >= 2 {
 			if _, lit := stack[len(stack)-2].(*ast.CompositeLit); lit {
-				return identSkip
+				return identRec{}
 			}
 		}
 	}
-	if qualifier != "" {
-		return identSkip
-	}
-	return identUse
+	return identRec{Bare: true}
 }
 
 // blankStrings returns Python source with the content of comments and of single, double and
@@ -237,41 +282,96 @@ func blankStrings(src string) string {
 	return string(out)
 }
 
-func importsModule(src, declPath string) bool {
-	stem := regexp.QuoteMeta(strings.TrimSuffix(path.Base(declPath), path.Ext(declPath)))
-	re := regexp.MustCompile(`(?m)^\s*(?:from\s+(?:[\w.]*\.)?` + stem + `\s+import\b|import\s+(?:[\w.]*\.)?` + stem + `\b)`)
-	return re.MatchString(src)
+// pyModuleOf tells how the Python file reaches the module declPath: it imports it (`import m`,
+// `import pkg.m as a`, `from pkg import m as a`), and under which names.
+func (r *refReader) pyModuleOf(f *readFile, declPath string) *pyModule {
+	stem := strings.TrimSuffix(path.Base(declPath), path.Ext(declPath))
+	if m, ok := f.mods[stem]; ok {
+		return m
+	}
+	q := regexp.QuoteMeta(stem)
+	plain := r.re("imp:"+stem, `^\s*import\s+(?:[\w.]*\.)?`+q+`(?:\s+as\s+(\w+))?\s*$`)
+	from := r.re("from:"+stem, `^\s*from\s+[\w.]+\s+import\s+(?:[\w\s,]*,\s*)?`+q+`(?:\s+as\s+(\w+))?\s*(?:,|$)`)
+	direct := r.re("fromm:"+stem, `^\s*from\s+(?:[\w.]*\.)?`+q+`\s+import\b`)
+	m := &pyModule{}
+	for _, l := range f.pyLines() {
+		for _, re := range []*regexp.Regexp{plain, from} {
+			if sm := re.FindStringSubmatch(l); sm != nil {
+				m.imports = true
+				if sm[1] != "" {
+					m.names = append(m.names, sm[1])
+				}
+			}
+		}
+		if direct.MatchString(l) {
+			m.imports = true
+		}
+	}
+	if len(m.names) == 0 {
+		m.names = []string{stem}
+	}
+	if f.mods == nil {
+		f.mods = map[string]*pyModule{}
+	}
+	f.mods[stem] = m
+	return m
 }
 
-// pyReference tells whether line (1-based) of the Python source calls or imports the removed
-// name, or, for a constant, mentions it in code, outside strings, comments and docstrings.
-func pyReference(src string, rn removedName, line int) bool {
-	lines := strings.Split(blankStrings(src), "\n")
-	if line < 1 || line > len(lines) {
+func (f *readFile) pyLines() []string {
+	if f.py == nil {
+		f.py = strings.Split(blankStrings(f.src), "\n")
+	}
+	return f.py
+}
+
+// pyReference tells whether the hit line of a Python file calls or imports the removed name, or,
+// for a constant, mentions it in code, outside strings, comments and docstrings. A file other than
+// the declaring one must import its module (or name its file, for a script loaded by path); a call
+// through the module (`m.name(`, `a.name(` after `import m as a`) counts.
+func (r *refReader) pyReference(f *readFile, rn removedName, h grepHit) bool {
+	mod := &pyModule{}
+	if h.Path != rn.Path {
+		mod = r.pyModuleOf(f, rn.Path)
+		if !mod.imports && !strings.Contains(f.src, path.Base(rn.Path)) {
+			return false
+		}
+	}
+	lines := f.pyLines()
+	if h.Line < 1 || h.Line > len(lines) {
 		return false
 	}
-	code := lines[line-1]
+	code := lines[h.Line-1]
 	name := regexp.QuoteMeta(rn.Name)
-	if regexp.MustCompile(`^\s*(?:async\s+)?(?:def|class)\s+` + name + `\b`).MatchString(code) {
+	if r.re("def:"+rn.Name, `^\s*(?:async\s+)?(?:def|class)\s+`+name+`\b`).MatchString(code) {
 		return false
 	}
-	if regexp.MustCompile(`^\s*(?:from\s+\S+\s+)?import\s+.*\b` + name + `\b`).MatchString(code) {
+	if r.re("imp:"+rn.Name, `^\s*(?:from\s+\S+\s+)?import\s+.*\b`+name+`\b`).MatchString(code) {
 		return true
 	}
 	if rn.Kind == "const" {
-		return regexp.MustCompile(`(^|[^\w.])` + name + `\b`).MatchString(code)
+		return r.re("const:"+rn.Name, `(^|[^\w.])`+name+`\b`).MatchString(code)
 	}
-	return regexp.MustCompile(`(^|[^\w.])` + name + `\s*\(`).MatchString(code)
+	if r.re("call:"+rn.Name, `(^|[^\w.])`+name+`\s*\(`).MatchString(code) {
+		return true
+	}
+	if h.Path != rn.Path && mod.imports {
+		for _, q := range mod.names {
+			if r.re("qcall:"+q+"."+rn.Name, `(^|[^\w.])`+regexp.QuoteMeta(q)+`\.`+name+`\s*\(`).MatchString(code) {
+				return true
+			}
+		}
+	}
+	return false
 }
 
 // shReference tells whether the line runs the removed shell function: the name in command
 // position, outside a comment.
-func shReference(line, name string) bool {
-	if i := regexp.MustCompile(`(^|\s)#`).FindStringIndex(line); i != nil {
+func (r *refReader) shReference(line, name string) bool {
+	if i := r.re("shc", `(^|\s)#`).FindStringIndex(line); i != nil {
 		line = line[:i[0]]
 	}
 	cmd := `(^|[;&|(]|\$\(|` + "`" + `|\b(?:then|do|else|elif|if|while|until)\b)\s*!?\s*`
-	return regexp.MustCompile(cmd + regexp.QuoteMeta(name) + `($|[\s;&|)])`).MatchString(line)
+	return r.re("sh:"+name, cmd+regexp.QuoteMeta(name)+`($|[\s;&|)])`).MatchString(line)
 }
 
 // exactRef tells whether the text holds the Puppet name itself, not a longer `name::more`, not

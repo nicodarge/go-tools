@@ -1,6 +1,7 @@
 package prprecheck
 
 import (
+	"errors"
 	"fmt"
 	"reflect"
 	"strings"
@@ -396,6 +397,18 @@ func TestRemovedNamesFalsePositiveClasses(t *testing.T) {
 			want:  []string{"s/use.py:1 published_keys", "s/use.py:3 published_keys"},
 		},
 		{
+			name: "Python: a call through the module name or its alias is a use",
+			before: files{
+				"s/tool.py": "def published_keys(x):\n    return x\n",
+				"s/use1.py": "import tool\n\nx = tool.published_keys(1)\ny = other.published_keys(1)\n",
+				"s/use2.py": "import tool as t\n\nx = t.published_keys(2)\ny = tool.published_keys(2)\n",
+				"s/use3.py": "from pkg import tool as tt\n\nx = tt.published_keys(3)\n",
+				"s/use4.py": "import something\n\nx = tool.published_keys(4)\n",
+			},
+			after: files{"s/tool.py": "\n"},
+			want:  []string{"s/use1.py:3 published_keys", "s/use2.py:3 published_keys", "s/use3.py:3 published_keys"},
+		},
+		{
 			name: "Python: a call in a file that does not import the module is another function",
 			before: files{
 				"s/lib.py": "def published_keys(x):\n    return x\n",
@@ -461,5 +474,60 @@ func TestRemovedNamesFalsePositiveClasses(t *testing.T) {
 				t.Fatalf("got  %q\nwant %q", got, c.want)
 			}
 		})
+	}
+}
+
+func TestFilesOverTheReadCapAreNotRead(t *testing.T) {
+	pad := func(comment string, n int) string {
+		return strings.Repeat(comment+strings.Repeat("x", 60)+"\n", n)
+	}
+	small := 100
+	big := maxReadBytes/60 + 100
+	run := func(n int) []string {
+		return removedFindings(t, files{
+			"p/a.go":   "package p\n\nfunc Load() {}\n",
+			"p/b.go":   "package p\n\nfunc use() {\n\tLoad()\n}\n" + pad("// ", n),
+			"s/lib.py": "def published_keys(x):\n    return x\n",
+			"s/use.py": "import lib\n\nx = published_keys(1)\n" + pad("# ", n),
+		}, files{"p/a.go": "package p\n", "s/lib.py": "\n"})
+	}
+	if got := run(small); !reflect.DeepEqual(got, []string{"p/b.go:4 Load", "s/use.py:3 published_keys"}) {
+		t.Fatalf("small files: %q", got)
+	}
+	if got := run(big); len(got) != 0 {
+		t.Fatalf("files over the cap were read: %q", got)
+	}
+}
+
+func TestNameWithTooManyHitsIsSkipped(t *testing.T) {
+	r := newTestRepo(t)
+	r.write("p/a.go", "package p\n\nfunc Load() {}\n")
+	r.write("p/b.go", "package p\n\nfunc use() {\n\tLoad()\n}\n")
+	base := r.commit("base")
+	r.remove("p/a.go")
+	head := r.commit("head")
+	patch, err := r.g.patch(t.Context(), base, head)
+	if err != nil {
+		t.Fatal(err)
+	}
+	changes := parsePatch(patch)
+	got, err := checkRemoved(t.Context(), r.g, base, head, changes)
+	if err != nil || len(got) != 1 {
+		t.Fatalf("with the default cap: %v, %v", got, err)
+	}
+	r.g.maxOutput = 20
+	got, err = checkRemoved(t.Context(), r.g, base, head, changes)
+	if err != nil || len(got) != 0 {
+		t.Fatalf("a search over the output cap must skip the name: %v, %v", got, err)
+	}
+}
+
+func TestGitOutputOverTheCapIsAnError(t *testing.T) {
+	r := newTestRepo(t)
+	r.write("a.txt", "a\n")
+	r.commit("one")
+	r.g.maxOutput = 4
+	if _, err := r.g.output(t.Context(), "log"); !errors.Is(err, errOutputTooLarge) {
+		t.Fatalf("err = %v", err)
 	}
 }

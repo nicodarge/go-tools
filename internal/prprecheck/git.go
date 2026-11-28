@@ -25,6 +25,8 @@ var errOutputTooLarge = errors.New("git output too large")
 type gitRepo struct {
 	bin string
 	dir string
+	// maxOutput caps the standard output of one git command.
+	maxOutput int
 }
 
 func openRepo(dir string) (*gitRepo, error) {
@@ -32,7 +34,7 @@ func openRepo(dir string) (*gitRepo, error) {
 	if err != nil {
 		return nil, fmt.Errorf("git not found: %w", err)
 	}
-	return &gitRepo{bin: bin, dir: dir}, nil
+	return &gitRepo{bin: bin, dir: dir, maxOutput: maxGitOutput}, nil
 }
 
 type capWriter struct {
@@ -55,7 +57,7 @@ func (w *capWriter) Write(p []byte) (int, error) {
 func (g *gitRepo) run(ctx context.Context, args ...string) (string, int, error) {
 	ctx, cancel := context.WithTimeout(ctx, gitTimeout)
 	defer cancel()
-	out := &capWriter{max: maxGitOutput}
+	out := &capWriter{max: g.maxOutput}
 	var stderr capWriter
 	stderr.max = 1 << 16
 	argv := append([]string{"git", "-C", g.dir, "--no-pager", "-c", "core.quotepath=off"}, args...)
@@ -178,6 +180,32 @@ func (g *gitRepo) treeFiles(ctx context.Context, rev string, recursive bool) ([]
 		return nil, err
 	}
 	return splitNul(out), nil
+}
+
+// blobSize is the size in bytes of the file at rev.
+func (g *gitRepo) blobSize(ctx context.Context, rev, path string) (int, error) {
+	out, err := g.output(ctx, "cat-file", "-s", rev+":"+path)
+	if err != nil {
+		return 0, err
+	}
+	n, err := strconv.Atoi(strings.TrimSpace(out))
+	if err != nil {
+		return 0, fmt.Errorf("git cat-file -s: %w", err)
+	}
+	return n, nil
+}
+
+// fileWithin returns the file at rev, and false instead of its content when it is over limit bytes.
+func (g *gitRepo) fileWithin(ctx context.Context, rev, path string, limit int) (string, bool, error) {
+	size, err := g.blobSize(ctx, rev, path)
+	if err != nil {
+		return "", false, err
+	}
+	if size > limit {
+		return "", false, nil
+	}
+	content, err := g.fileAt(ctx, rev, path)
+	return content, err == nil, err
 }
 
 func (g *gitRepo) fileAt(ctx context.Context, rev, path string) (string, error) {

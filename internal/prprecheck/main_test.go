@@ -1,6 +1,7 @@
 package prprecheck
 
 import (
+	"fmt"
 	"path/filepath"
 	"reflect"
 	"strconv"
@@ -199,18 +200,21 @@ func TestOutputIsCapped(t *testing.T) {
 	base := r.commit("base")
 	r.write("b.txt", "b\n")
 	head := r.commit("head")
+	// maxPrinted+extra untouched paths named in the body, plus the unmentioned b.txt.
+	const extra = 20
+	more := fmt.Sprintf("%d more findings not shown", extra+1)
 	var body strings.Builder
 	body.WriteString("## Changes\n")
-	for i := 0; i < maxPrinted+20; i++ {
+	for i := 0; i < maxPrinted+extra; i++ {
 		body.WriteString("- `docs/n" + strconv.Itoa(i) + ".md`\n")
 	}
 	res := r.precheck(base, head, body.String())
 	lines := res.lines()
-	if res.code != exitFindings || len(lines) != maxPrinted+1 || lines[maxPrinted] != "truncated\t\t0\t\t21 more findings not shown" {
+	if res.code != exitFindings || len(lines) != maxPrinted+1 || lines[maxPrinted] != "truncated\t\t0\t\t"+more {
 		t.Fatalf("code %d, %d lines, last %q", res.code, len(lines), lines[len(lines)-1])
 	}
 	md := r.precheck(base, head, body.String(), "--format", "markdown")
-	if !strings.HasSuffix(md.stdout, "\n21 more findings not shown.\n") {
+	if !strings.HasSuffix(md.stdout, "\n"+more+".\n") {
 		t.Fatalf("markdown tail: %q", md.stdout[len(md.stdout)-60:])
 	}
 }
