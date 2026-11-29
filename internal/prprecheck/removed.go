@@ -120,7 +120,7 @@ func noteBinaryFiles(ctx context.Context, r *refReader) error {
 	}
 	var binary []string
 	for _, f := range files {
-		if !skippedPath(f) && langOf(f) != langAny {
+		if !skippedPath(f) {
 			binary = append(binary, f)
 		}
 	}

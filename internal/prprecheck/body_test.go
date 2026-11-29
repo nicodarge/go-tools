@@ -243,6 +243,123 @@ func TestCheckBodyNegationAppliesToItsClause(t *testing.T) {
 	}
 }
 
+func TestCheckBodyReferenceWordIsOneOfTheClauseNotOfAFileName(t *testing.T) {
+	tree := []string{"cmd/a/main.go", "use.go", "internal/use.go", "from/x.go", "docs/guide.md", "docs/see-also.md", "docs/use-case.md", "docs/from.md", "scripts/still.sh"}
+	touched := []string{"cmd/a/main.go"}
+	cases := []struct {
+		body string
+		want []string
+	}{
+		{"## Changes\n- `use.go`: rewritten\n", []string{"use.go"}},
+		{"## Changes\n- `internal/use.go` is rewritten\n", []string{"internal/use.go"}},
+		{"## Changes\n- `from/x.go` is rewritten\n", []string{"from/x.go"}},
+		{"## Changes\n- `docs/see-also.md` is rewritten\n", []string{"docs/see-also.md"}},
+		{"## Changes\n- `scripts/still.sh` is rewritten\n", []string{"scripts/still.sh"}},
+		{"## Changes\n- `docs/guide.md` documents use.go\n", []string{"docs/guide.md"}},
+		{"## Changes\n- `docs/guide.md` documents internal/use.go and from/x.go\n", []string{"docs/guide.md"}},
+		{"## Changes\n- `docs/guide.md` documents use-case.md\n", []string{"docs/guide.md"}},
+		{"## Changes\n- `docs/guide.md` documents a/b/use and x.use\n", []string{"docs/guide.md"}},
+		{"## Changes\n- `docs/guide.md` documents a/b/c-use\n", []string{"docs/guide.md"}},
+		{"## Changes\n- `docs/guide.md` renames `see` to x\n", []string{"docs/guide.md"}},
+		{"## Changes\n- `docs/guide.md` documents the use-case\n", nil},
+		{"## Changes\n- `docs/guide.md` documents a re-use of x\n", nil},
+		{"## Changes\n- `docs/guide.md` documents the read/write split\n", nil},
+		{"## Changes\n- `docs/guide.md` holds the text use.\n", nil},
+		{"## Changes\n- reads `docs/guide.md`\n", nil},
+		{"## Changes\n- `docs/guide.md` is read by `cmd/a`, see.\n", nil},
+		{"## Changes\n- `use.go` still reads `docs/guide.md`\n", nil},
+		{"## Changes\n- the parser uses `docs/guide.md` for use.go\n", nil},
+		{"## Changes\n- See `docs/guide.md`.\n", nil},
+		{"## Changes\n- `docs/guide.md` (see below)\n", nil},
+		{"## Changes\n- `docs/use-case.md` is from the same family\n", nil},
+		{"## Changes\n- `docs/from.md` is used by `cmd/a`\n", nil},
+	}
+	for _, c := range cases {
+		var got []string
+		for _, f := range bodyFindings(c.body, touched, touched, tree) {
+			if fields := strings.Fields(f); fields[0] == checkBodyUntouched {
+				got = append(got, fields[1])
+			}
+		}
+		if !reflect.DeepEqual(got, c.want) {
+			t.Errorf("%q: got %q, want %q", c.body, got, c.want)
+		}
+	}
+}
+
+func TestCheckBodyNegationIsOneOfTheClauseNotOfAFileName(t *testing.T) {
+	tree := []string{"cmd/a/main.go", "later.go", "without.go", "cmd/except/main.go", "docs/never.md", "docs/follow-up.md", "docs/guide.md", "docs/unchanged-notes.md"}
+	touched := []string{"cmd/a/main.go"}
+	cases := []struct {
+		body string
+		want []string
+	}{
+		{"## Changes\n- `later.go`: rewritten\n", []string{"later.go"}},
+		{"## Changes\n- `without.go` is rewritten\n", []string{"without.go"}},
+		{"## Changes\n- `cmd/except/main.go` is rewritten\n", []string{"cmd/except/main.go"}},
+		{"## Changes\n- `docs/never.md` is rewritten\n", []string{"docs/never.md"}},
+		{"## Changes\n- `docs/follow-up.md` is rewritten\n", []string{"docs/follow-up.md"}},
+		{"## Changes\n- `docs/unchanged-notes.md` is rewritten\n", []string{"docs/unchanged-notes.md"}},
+		{"## Changes\n- `docs/guide.md` documents without.go\n", []string{"docs/guide.md"}},
+		{"## Changes\n- `docs/guide.md` documents later.go and cmd/except/main.go\n", []string{"docs/guide.md"}},
+		{"## Changes\n- `docs/guide.md` is rewritten, never-ending.md\n", []string{"docs/guide.md"}},
+		{"## Changes\n- `docs/guide.md` adds `unchanged`\n", []string{"docs/guide.md"}},
+		{"## Changes\n- `docs/guide.md` is rewritten, never-ending\n", nil},
+		{"## Changes\n- `docs/guide.md` is unchanged/untouched\n", nil},
+		{"## Changes\n- `docs/guide.md` does not/never change\n", nil},
+		{"## Changes\n- `docs/guide.md` is left alone, but `later.go` is rewritten\n", []string{"later.go"}},
+		{"## Changes\n- `docs/guide.md` is unchanged\n", nil},
+		{"## Changes\n- `docs/guide.md` is not touched\n", nil},
+		{"## Changes\n- `docs/guide.md` is for later.\n", nil},
+		{"## Changes\n- `docs/guide.md` is a follow-up\n", nil},
+		{"## Changes\n- `docs/guide.md` does not change\n", nil},
+		{"## Changes\n- `docs/guide.md` doesn't change\n", nil},
+		{"## Changes\n- `docs/guide.md` is rewritten without `later.go`\n", nil},
+	}
+	for _, c := range cases {
+		var got []string
+		for _, f := range bodyFindings(c.body, touched, touched, tree) {
+			if fields := strings.Fields(f); fields[0] == checkBodyUntouched {
+				got = append(got, fields[1])
+			}
+		}
+		if !reflect.DeepEqual(got, c.want) {
+			t.Errorf("%q: got %q, want %q", c.body, got, c.want)
+		}
+	}
+}
+
+func TestHasWord(t *testing.T) {
+	cases := []struct {
+		text string
+		want bool
+	}{
+		{"holds the text use.", true},
+		{"holds use. and more", true},
+		{"use", true},
+		{"use.go", false},
+		{"x.use", false},
+		{"holds x.use.", false},
+		{"a/b/use", false},
+		{"a/b/c-use", false},
+		{"use-case.md", false},
+		{"a/use", true},
+		{"re-use", true},
+		{"use-case", true},
+		{"(see below)", true},
+		{"the use, then", true},
+		{"renames `see` to x", false},
+		{"is see/use.", true},
+		{"a/b/c\tuse/y", true},
+		{"a/b/c\nuse/y", true},
+	}
+	for _, c := range cases {
+		if got := hasWord(referenceWordRe, c.text); got != c.want {
+			t.Errorf("%q: got %v, want %v", c.text, got, c.want)
+		}
+	}
+}
+
 func TestCheckBodyRenameCountsBothPaths(t *testing.T) {
 	touched := []string{"old/name.go", "new/name.go"}
 	changed := []string{"new/name.go"}
