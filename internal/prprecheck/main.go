@@ -10,6 +10,7 @@ import (
 	"fmt"
 	"io"
 	"os"
+	"path"
 	"path/filepath"
 	"slices"
 	"strings"
@@ -95,7 +96,11 @@ func Main(args []string, stdout, stderr io.Writer) int {
 	}
 	ctx, cancel := context.WithTimeout(context.Background(), runTimeout)
 	defer cancel()
-	findings, err := runChecks(ctx, g, base, head, body)
+	err = g.prepare(ctx)
+	var findings []finding
+	if err == nil {
+		findings, err = runChecks(ctx, g, base, head, body)
+	}
 	if err != nil {
 		_, _ = fmt.Fprintf(stderr, "pr-precheck: %v\n", err)
 		return exitError
@@ -166,15 +171,25 @@ func runChecks(ctx context.Context, g *gitRepo, base, head, body string) ([]find
 	var out []finding
 	info := parseBody(body, func(seg string) bool { return top[seg] })
 	out = append(out, checkBody(info, cs, tree)...)
-	patch, err := g.patch(ctx, baseSHA, headSHA)
+	patch, fb, err := g.patch(ctx, baseSHA, headSHA)
 	if err != nil {
 		return nil, err
+	}
+	if fb != nil && (fb.Unread > 0 || fb.ExitCode != 0) {
+		cause := "the patch was over the output limit when read as text"
+		if fb.ExitCode != 0 {
+			cause = fmt.Sprintf("git failed (exit %d) to print the patch as text", fb.ExitCode)
+		}
+		out = append(out, finding{Check: checkRemovedUnchecked, Subject: "patch", Message: fmt.Sprintf("%s: %s that git takes for binary %s not read, the names they remove are not checked", cause, sourceFiles(fb.Unread), wasWere(fb.Unread))})
 	}
 	removed, err := checkRemoved(ctx, g, baseSHA, headSHA, parsePatch(patch))
 	if err != nil {
 		return nil, err
 	}
 	out = append(out, removed...)
+	if g.attrGap != "" && slices.ContainsFunc(slices.Concat(tree, cs.Touched), func(f string) bool { return path.Base(f) == ".gitattributes" }) {
+		out = append(out, finding{Check: checkRemovedUnchecked, Subject: "git", Message: g.attrGap})
+	}
 	for i := range out {
 		out[i].Path = clean(out[i].Path)
 		out[i].Subject = clean(out[i].Subject)
