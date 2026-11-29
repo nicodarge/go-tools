@@ -282,9 +282,9 @@ var joinedLiterals = regexp.MustCompile(`["'](?:\s|\\\n|#[^\n]*\n)*\+?(?:\s|\\\n
 // interpreter reads from a here-document): the words it spells, as above, with the literals it joins
 // put together, a push next to a git, gh or hub word, hub's pull-request, a gh or api word next to a `$`
 // or a backtick on one line (a command built from the environment), an api word next to a percent code,
-// and a glob that expands to one of the trigger words. A
-// `[`, a `{`, a `?` or a `*` next to a git or gh word is the syntax of the language, not a way to spell a
-// command, and a command computed by the program itself is not read, as in the program of `python3 -c`.
+// and a glob that expands to one of the trigger words. A `[`, a `{`, a `?` or a `*` next to a git or gh
+// word is the syntax of the language, not a way to spell a command, and a command computed by the
+// program itself is not read, as in the program of `python3 -c`.
 func mentionsProgram(command string) bool {
 	for _, text := range []string{command, joinedLiterals.ReplaceAllString(command, "")} {
 		if programWords(hintText(text)) {

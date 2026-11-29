@@ -175,6 +175,11 @@ func shadows(file *syntax.File, src string) bool {
 			found = found || (!bodies[x] && namesBash(x))
 		case *syntax.CallExpr:
 			found = found || namesBuiltinThatSwaps(reader.staticWords(x.Args))
+		case *syntax.LetClause:
+			if start, end := int(x.Pos().Offset()), int(x.End().Offset()); start >= 0 && start <= end && end <= len(src) {
+				text := src[start:end]
+				found = found || strings.ContainsAny(text, "$`") || namesAVariableThatSwaps([]string{text})
+			}
 		}
 		return !found
 	})
@@ -226,6 +231,35 @@ func namesBuiltinThatSwaps(words []string) bool {
 				return true
 			}
 		}
+	case "read", "getopts", "let", "local", "readonly", "declare", "typeset":
+		return namesAVariableThatSwaps(words[1:])
+	case "wait":
+		for index, word := range words[1:] {
+			if strings.HasPrefix(word, "-") && strings.Contains(word, "p") {
+				return namesAVariableThatSwaps(words[index+2:])
+			}
+		}
+	}
+	return false
+}
+
+// swappedNames are the variables that change what a command name runs, what a shell prints or reads, or
+// which code a program loads: the assignments that make a program unreadable and the preload names.
+var swappedNames = regexp.MustCompile(`[A-Za-z_][A-Za-z0-9_]*`)
+
+// namesAVariableThatSwaps is true for the operands of a builtin that assigns a variable by name (read,
+// getopts, let, wait -p) when one is built at run time or spells one of the variables above, an element
+// of an array included (PATH, BASH_CMDS[python3], IFS, PS4, LD_PRELOAD).
+func namesAVariableThatSwaps(operands []string) bool {
+	for _, operand := range operands {
+		if hasDyn(operand) {
+			return true
+		}
+		for _, name := range swappedNames.FindAllString(operand, -1) {
+			if riskyEnvName.MatchString(name) || preloadEnvName.MatchString(name) {
+				return true
+			}
+		}
 	}
 	return false
 }
@@ -268,8 +302,8 @@ var bashBuiltins = setOf(".", ":", "[", "alias", "bg", "bind", "break", "builtin
 // plainBuiltins are the builtins that neither run a string nor take a redirection for the shell that
 // runs them. Any other builtin (exec, trap, mapfile and readarray with -C, compgen and complete, bind,
 // fc, jobs -x and the like) may.
-var plainBuiltins = setOf(":", "[", "break", "cd", "continue", "dirs", "echo", "exit", "false", "getopts", "help", "kill", "let", "local",
-	"logout", "popd", "printf", "pushd", "pwd", "read", "readonly", "return", "set", "shift", "test", "times", "true", "type",
+var plainBuiltins = setOf(":", "[", "break", "cd", "continue", "dirs", "echo", "exit", "false", "help", "kill", "let",
+	"logout", "popd", "printf", "pushd", "pwd", "read", "return", "set", "shift", "test", "times", "true", "type",
 	"ulimit", "umask", "unset", "wait")
 
 // mayRedirectShell is true for a command that may change where the commands after it print or read, or
@@ -301,9 +335,9 @@ type census struct {
 	unsafe []*syntax.CallExpr
 	loose  []*syntax.Word
 	// rewired is true when a command could send what another prints, or reads, somewhere a shell is: a
-	// descriptor above 2 or in a variable, a read-write redirect, a command that may redirect the shell. swaps is true when a
-	// declaration may make a name stand for another (a nameref). Both are part of hard, which also holds
-	// the assignments to the names that change what a program runs.
+	// descriptor above 2 or in a variable, a read-write redirect, a command that may redirect the shell.
+	// swaps is true when a declaration may make a name stand for another (a nameref). Both are part of
+	// hard, which also holds the assignments to the names that change what a program runs.
 	rewired, swaps bool
 	// preloads is true when a name that makes an interpreter load code of its own is assigned: LD_*,
 	// PYTHON* other than the ones an interpreter may be given, NODE_*, RUBY*.

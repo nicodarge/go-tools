@@ -442,11 +442,12 @@ func (k *walker) textReceiver(s *syntax.Stmt, words []string) ([]string, int, bo
 // readsAsProgram is true when the statement's command is an interpreter that runs its standard input as
 // a program in a language other than shell, and nothing the statement prints can reach a shell: it is
 // not substituted, piped to anything but a reader or redirected, no descriptor above 2 is in use, no
-// builtin that may run a string (exec, trap, mapfile -C) or command word built at run time redirects the
-// program's output, no name is made to stand for
-// another and no assignment makes the interpreter load code of its own. The rest of the program does not matter, since nothing in it gets hold of the text: the interpreter keeps
-// it, and what the interpreter prints goes to the terminal. A file the statement writes is another
-// matter, a command may run it, so such a statement is judged by readsAsText instead.
+// builtin that may run a string (exec, trap, mapfile -C) or command word built at run time redirects
+// the program's output, no name is made to stand for another and no assignment makes the interpreter
+// load code of its own. The rest of the program does not matter, since nothing in it gets hold of the
+// text: the interpreter keeps it, and what the interpreter prints goes to the terminal. A file the
+// statement writes is another matter, a command may run it, so such a statement is judged by
+// readsAsText instead.
 func (k *walker) readsAsProgram(s *syntax.Stmt, st *state) bool {
 	_, words, _, ok := k.receiver(s, st)
 	if !ok {
