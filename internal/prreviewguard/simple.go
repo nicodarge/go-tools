@@ -544,12 +544,21 @@ func (k *walker) dynamicCall(rest []string) {
 // `gh pr create` does, with `-h` for `--head`, and hub's `api` and `pr` are gh's.
 func (k *walker) emitHub(args []string, st *state, env *envFx) {
 	k.emit(args, st, env, "git")
-	ghArgs := args
-	for index, arg := range args {
-		if strings.HasPrefix(arg, "-") {
+	ghArgs, from := args, st
+	for index := 0; index < len(args); index++ {
+		arg := args[index]
+		switch {
+		case arg == "-C" || arg == "-c" || arg == "--git-dir" || arg == "--work-tree" || arg == "--namespace":
+			if arg == "-C" || arg == "--git-dir" || arg == "--work-tree" {
+				moved := *st
+				moved.cwd, moved.cwdKnown = "", false
+				from = &moved
+			}
+			index++
 			continue
-		}
-		if arg == "pull-request" {
+		case strings.HasPrefix(arg, "-"):
+			continue
+		case arg == "pull-request":
 			ghArgs = []string{"pr", "create"}
 			for _, rest := range args[index+1:] {
 				switch {
@@ -563,7 +572,7 @@ func (k *walker) emitHub(args []string, st *state, env *envFx) {
 		}
 		break
 	}
-	k.emit(ghArgs, st, env, "gh")
+	k.emit(ghArgs, from, env, "gh")
 }
 
 func (k *walker) emit(args []string, st *state, env *envFx, tool string) {

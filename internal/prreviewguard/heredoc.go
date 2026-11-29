@@ -258,17 +258,39 @@ func (k *walker) readsAsData(s *syntax.Stmt, st *state) bool {
 	return ok && ((!interpreterEnv && readsStdinAsData(words)) || k.readsAsText(s, call, words, st, interpreterEnv))
 }
 
-// runsExec is true for an exec, also behind builtin and command (and their options), and for a command
-// word built at run time, which may be one: exec hands its redirections, which may lead to a shell, to
-// every command after it.
-func runsExec(words []string) bool {
+// bashBuiltins are the commands bash runs itself, in the shell that reads them.
+var bashBuiltins = setOf(".", ":", "[", "alias", "bg", "bind", "break", "builtin", "caller", "cd", "command", "compgen", "complete",
+	"compopt", "continue", "declare", "dirs", "disown", "echo", "enable", "eval", "exec", "exit", "export", "false", "fc", "fg",
+	"getopts", "hash", "help", "history", "jobs", "kill", "let", "local", "logout", "mapfile", "popd", "printf", "pushd", "pwd", "read",
+	"readarray", "readonly", "return", "set", "shift", "shopt", "source", "suspend", "test", "times", "trap", "true", "type", "typeset",
+	"ulimit", "umask", "unalias", "unset", "wait")
+
+// plainBuiltins are the builtins that neither run a string nor take a redirection for the shell that
+// runs them. Any other builtin (exec, trap, mapfile and readarray with -C, compgen and complete, bind,
+// fc, jobs -x and the like) may.
+var plainBuiltins = setOf(":", "[", "break", "cd", "continue", "dirs", "echo", "exit", "false", "getopts", "help", "kill", "let", "local",
+	"logout", "popd", "printf", "pushd", "pwd", "read", "readonly", "return", "set", "shift", "test", "times", "true", "type",
+	"ulimit", "umask", "unset", "wait")
+
+// mayRedirectShell is true for a command that may change where the commands after it print or read, or
+// run a string in the shell that reads it: a builtin that is not one of plainBuiltins (exec, trap, mapfile
+// -C, ...), also behind builtin and command and their options, and a command word built at run time,
+// which may be any of them. Anything else is a program of its own, or a function, which shadows rules out.
+func mayRedirectShell(words []string) bool {
 	for len(words) > 0 && (words[0] == "builtin" || words[0] == "command") {
 		words = words[1:]
 		for len(words) > 0 && strings.HasPrefix(words[0], "-") && !hasDyn(words[0]) {
 			words = words[1:]
 		}
 	}
-	return len(words) > 0 && (hasDyn(words[0]) || baseName(words[0]) == "exec")
+	if len(words) == 0 {
+		return false
+	}
+	if hasDyn(words[0]) {
+		return true
+	}
+	name := words[0]
+	return bashBuiltins[name] && !plainBuiltins[name]
 }
 
 // census is what the program holds that could run a file, read once for all its here-documents: a
@@ -279,7 +301,7 @@ type census struct {
 	unsafe []*syntax.CallExpr
 	loose  []*syntax.Word
 	// rewired is true when a command could send what another prints, or reads, somewhere a shell is: a
-	// descriptor above 2 or in a variable, a read-write redirect, an exec. swaps is true when a
+	// descriptor above 2 or in a variable, a read-write redirect, a command that may redirect the shell. swaps is true when a
 	// declaration may make a name stand for another (a nameref). Both are part of hard, which also holds
 	// the assignments to the names that change what a program runs.
 	rewired, swaps bool
@@ -321,7 +343,7 @@ func (k *walker) census() *census {
 			if len(x.Args) > 0 && !k.safeCommand(k.staticWords(x.Args), len(x.Assigns) == 0) {
 				c.unsafe = append(c.unsafe, x)
 			}
-			c.rewired = c.rewired || (len(x.Args) > 0 && runsExec(k.staticWords(x.Args)))
+			c.rewired = c.rewired || (len(x.Args) > 0 && mayRedirectShell(k.staticWords(x.Args)))
 		case *syntax.Word:
 			if !judged[x] && (globbed(x) || k.expands(x)) {
 				c.loose = append(c.loose, x)

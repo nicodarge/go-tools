@@ -97,7 +97,7 @@ func mentionsPRCreate(flat string) bool {
 // mentionsOpening is true for a hint text with a call that opens a pull request: mentionsPRCreate, or
 // one line that has an api call with pulls or graphql in it.
 func mentionsOpening(flat string) bool {
-	if mentionsPRCreate(flat) {
+	if mentionsPRCreate(flat) || (wordHub.MatchString(flat) && wordPullReq.MatchString(flat)) {
 		return true
 	}
 	for _, segment := range segmentSplit.Split(flat, -1) {
@@ -276,7 +276,7 @@ func globSpelled(flat string) bool {
 
 // joinedLiterals are the quotes between two string literals that a language puts together ("p" "r",
 // "p" + "r", 'p”r').
-var joinedLiterals = regexp.MustCompile(`["']\s*\+?\s*["']`)
+var joinedLiterals = regexp.MustCompile(`["'](?:\s|\\\n|#[^\n]*\n)*\+?(?:\s|\\\n|#[^\n]*\n)*[rRbBfFuU]{0,2}["']`)
 
 // mentionsProgram is mentions for the text of a program in a language other than shell (what an
 // interpreter reads from a here-document): the words it spells, as above, with the literals it joins
