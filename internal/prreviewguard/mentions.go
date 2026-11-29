@@ -14,6 +14,8 @@ var (
 	wordGraphQL  = regexp.MustCompile(`(?i)\bgraphql\b`)
 	wordGH       = regexp.MustCompile(`\bgh\b`)
 	wordGit      = regexp.MustCompile(`\bgit\b`)
+	wordHub      = regexp.MustCompile(`\bhub\b`)
+	wordPullReq  = regexp.MustCompile(`(?i)\bpull-request\b`)
 	wordSendPack = regexp.MustCompile(`\bsend-pack\b`)
 	wordPush     = regexp.MustCompile(`(?i)\bpush\b`)
 	wordEnvExec  = regexp.MustCompile(`(?i)\b(?:env|exec)\b`)
@@ -120,7 +122,7 @@ func mentionsPullRequest(flat string) bool {
 // a parser fault never blocks an ordinary Bash call; a command that parses is read only when it is true.
 func mentions(command string) bool {
 	flat := hintText(command)
-	if mentionsPullRequest(flat) || wordSendPack.MatchString(flat) {
+	if mentionsPullRequest(flat) || wordSendPack.MatchString(flat) || (wordHub.MatchString(flat) && wordPullReq.MatchString(flat)) {
 		return true
 	}
 	if (wordGit.MatchString(flat) || wordGH.MatchString(flat)) && specialSyn.MatchString(command) {
@@ -272,23 +274,40 @@ func globSpelled(flat string) bool {
 	return false
 }
 
+// joinedLiterals are the quotes between two string literals that a language puts together ("p" "r",
+// "p" + "r", 'p”r').
+var joinedLiterals = regexp.MustCompile(`["']\s*\+?\s*["']`)
+
 // mentionsProgram is mentions for the text of a program in a language other than shell (what an
-// interpreter reads from a here-document), apart from the push words, which the caller looks for in every
-// text: the words it spells, as above, a gh or an api call next to a
-// `$` or a backtick on one line (a command built from the environment), and a glob that spells one of the
-// trigger words. A `[`, a `{`, a `?` or a `*` next to a git or gh word is the syntax of that language,
-// not a way to spell a command, and a command computed by the program itself is not read, as in the
-// program of `python3 -c`.
+// interpreter reads from a here-document): the words it spells, as above, with the literals it joins
+// put together, a push next to a git, gh or hub word, hub's pull-request, a gh or api word next to a `$`
+// or a backtick on one line (a command built from the environment), an api word next to a percent code,
+// and a glob that expands to one of the trigger words. A
+// `[`, a `{`, a `?` or a `*` next to a git or gh word is the syntax of the language, not a way to spell a
+// command, and a command computed by the program itself is not read, as in the program of `python3 -c`.
 func mentionsProgram(command string) bool {
-	flat := hintText(command)
+	for _, text := range []string{command, joinedLiterals.ReplaceAllString(command, "")} {
+		if programWords(hintText(text)) {
+			return true
+		}
+	}
+	return false
+}
+
+func programWords(flat string) bool {
 	switch {
-	case mentionsPullRequest(flat), wordSendPack.MatchString(flat):
+	case mentionsPullRequest(flat), wordSendPack.MatchString(flat), bypassHint.MatchString(flat):
+		return true
+	case wordHub.MatchString(flat) && wordPullReq.MatchString(flat):
+		return true
+	case wordPush.MatchString(flat) && (wordGit.MatchString(flat) || wordGH.MatchString(flat) || wordHub.MatchString(flat)):
 		return true
 	case wordAlias.MatchString(flat) && wordGH.MatchString(flat), wordGit.MatchString(flat) && configHint.MatchString(flat):
 		return true
 	}
 	for _, segment := range segmentSplit.Split(flat, -1) {
-		if dynamicChars.MatchString(segment) && (wordGH.MatchString(segment) || wordAPI.MatchString(segment)) {
+		if (dynamicChars.MatchString(segment) && (wordGH.MatchString(segment) || wordAPI.MatchString(segment))) ||
+			(wordAPI.MatchString(segment) && percentCode.MatchString(segment)) {
 			return true
 		}
 	}

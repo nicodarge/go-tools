@@ -382,7 +382,7 @@ func (k *walker) outputStays(s *syntax.Stmt) bool {
 	var child syntax.Node = s
 	for parent := k.a.parentOf(child); parent != nil; child, parent = parent, k.a.parentOf(parent) {
 		switch p := parent.(type) {
-		case *syntax.CmdSubst, *syntax.ProcSubst:
+		case *syntax.CmdSubst, *syntax.ProcSubst, *syntax.CoprocClause:
 			return false
 		case *syntax.BinaryCmd:
 			if (p.Op == syntax.Pipe || p.Op == syntax.PipeAll) && child == syntax.Node(p.X) && !k.onlyReaders(p.Y) {
@@ -442,8 +442,8 @@ func (k *walker) textReceiver(s *syntax.Stmt, words []string) ([]string, int, bo
 // readsAsProgram is true when the statement's command is an interpreter that runs its standard input as
 // a program in a language other than shell, and nothing the statement prints can reach a shell: it is
 // not substituted, piped to anything but a reader or redirected, no descriptor above 2 is in use, no
-// exec redirects the program's output and no name is made to stand for another. The
-// rest of the program does not matter, since nothing in it gets hold of the text: the interpreter keeps
+// exec (or command word built at run time) redirects the program's output, no name is made to stand for
+// another and no assignment makes the interpreter load code of its own. The rest of the program does not matter, since nothing in it gets hold of the text: the interpreter keeps
 // it, and what the interpreter prints goes to the terminal. A file the statement writes is another
 // matter, a command may run it, so such a statement is judged by readsAsText instead.
 func (k *walker) readsAsProgram(s *syntax.Stmt, st *state) bool {
@@ -457,7 +457,7 @@ func (k *walker) readsAsProgram(s *syntax.Stmt, st *state) bool {
 	}
 	files, ok := k.writtenFiles(s)
 	c := k.census()
-	return ok && len(files) == 0 && k.outputStays(s) && !c.rewired && !c.swaps
+	return ok && len(files) == 0 && k.outputStays(s) && !c.rewired && !c.swaps && !c.preloads
 }
 
 // readsAsText is true when the statement's command takes the text of its here-documents as something
@@ -509,7 +509,7 @@ func (k *walker) keepsToStdDescriptors(r *syntax.Redirect) bool {
 		return false
 	case syntax.DplIn, syntax.DplOut:
 		target := k.staticWords([]*syntax.Word{r.Word})[0]
-		return target == "-" || allowedStdFds[target] || strings.Trim(target, "0123456789") != ""
+		return target == "-" || allowedStdFds[target] || (!hasDyn(target) && strings.Trim(target, "0123456789") != "")
 	}
 	return true
 }

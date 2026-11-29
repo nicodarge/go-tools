@@ -37,12 +37,13 @@ var (
 		"pwd", "cat", "head", "tail", "wc", "grep", "jq", "sleep", "date")
 
 	// the subcommands of git and gh that only read, store or send what they are given.
-	gitPlain      = setOf("status", "diff", "log", "show", "add", "commit", "tag", "notes", "ls-files", "rev-parse", "branch", "checkout", "switch", "push", "fetch", "pull", "remote", "rev-list", "describe", "shortlog")
-	ghPlain       = setOf("pr", "issue", "api")
-	gitRunsPrefix = []string{"--exec", "--receive-pack", "--upload-pack", "--ext-diff", "--extcmd"}
-	editorFlag    = regexp.MustCompile(`^-[A-Za-z]*e[A-Za-z]*$`)
-	dataEnvName   = regexp.MustCompile(`^(?:GIT_AUTHOR_[A-Z]+|GIT_COMMITTER_[A-Z]+|LC_[A-Z]+|LANG|TZ)$`)
-	riskyEnvName  = regexp.MustCompile(`^(?:GIT_.*|GH_.*|LD_.*|XDG_.*|SSH_.*|BASH_.*|PAGER|EDITOR|VISUAL|BROWSER|PATH|ENV|SHELL|HOME|IFS|CDPATH|PROMPT_COMMAND|PS4|SHELLOPTS)$`)
+	gitPlain       = setOf("status", "diff", "log", "show", "add", "commit", "tag", "notes", "ls-files", "rev-parse", "branch", "checkout", "switch", "push", "fetch", "pull", "remote", "rev-list", "describe", "shortlog")
+	ghPlain        = setOf("pr", "issue", "api")
+	gitRunsPrefix  = []string{"--exec", "--receive-pack", "--upload-pack", "--ext-diff", "--extcmd"}
+	editorFlag     = regexp.MustCompile(`^-[A-Za-z]*e[A-Za-z]*$`)
+	dataEnvName    = regexp.MustCompile(`^(?:GIT_AUTHOR_[A-Z]+|GIT_COMMITTER_[A-Z]+|LC_[A-Z]+|LANG|TZ)$`)
+	preloadEnvName = regexp.MustCompile(`^(?:LD_.*|PYTHON.*|NODE_.*|RUBY.*)$`)
+	riskyEnvName   = regexp.MustCompile(`^(?:GIT_.*|GH_.*|LD_.*|XDG_.*|SSH_.*|BASH_.*|PAGER|EDITOR|VISUAL|BROWSER|PATH|ENV|SHELL|HOME|IFS|CDPATH|PROMPT_COMMAND|PS4|SHELLOPTS)$`)
 )
 
 // stdinTaken is true when value follows one of flags (or is glued to it, `-F-`, `--file=-`).
@@ -257,13 +258,17 @@ func (k *walker) readsAsData(s *syntax.Stmt, st *state) bool {
 	return ok && ((!interpreterEnv && readsStdinAsData(words)) || k.readsAsText(s, call, words, st, interpreterEnv))
 }
 
-// runsExec is true for an exec, also behind builtin and command: it hands its redirections, which may
-// lead to a shell, to every command after it.
+// runsExec is true for an exec, also behind builtin and command (and their options), and for a command
+// word built at run time, which may be one: exec hands its redirections, which may lead to a shell, to
+// every command after it.
 func runsExec(words []string) bool {
 	for len(words) > 0 && (words[0] == "builtin" || words[0] == "command") {
 		words = words[1:]
+		for len(words) > 0 && strings.HasPrefix(words[0], "-") && !hasDyn(words[0]) {
+			words = words[1:]
+		}
 	}
-	return len(words) > 0 && !hasDyn(words[0]) && baseName(words[0]) == "exec"
+	return len(words) > 0 && (hasDyn(words[0]) || baseName(words[0]) == "exec")
 }
 
 // census is what the program holds that could run a file, read once for all its here-documents: a
@@ -278,6 +283,9 @@ type census struct {
 	// declaration may make a name stand for another (a nameref). Both are part of hard, which also holds
 	// the assignments to the names that change what a program runs.
 	rewired, swaps bool
+	// preloads is true when a name that makes an interpreter load code of its own is assigned: LD_*,
+	// PYTHON* other than the ones an interpreter may be given, NODE_*, RUBY*.
+	preloads bool
 }
 
 func (k *walker) census() *census {
@@ -302,6 +310,7 @@ func (k *walker) census() *census {
 			}
 		case *syntax.Assign:
 			c.hard = c.hard || (x.Name != nil && riskyEnvName.MatchString(x.Name.Value))
+			c.preloads = c.preloads || (x.Name != nil && preloadEnvName.MatchString(x.Name.Value) && !interpreterEnvName.MatchString(x.Name.Value))
 			if x.Value != nil {
 				judged[x.Value] = true
 			}
@@ -456,9 +465,18 @@ func (b bodyReading) cannotRead(err error) {
 	case b.messages:
 		giveUp("a here-document or here-string that may be run as a script does not parse (%v); %s", err, heredocAdvice)
 	case b.program:
-		panic(unreadable{reason: fmt.Sprintf("a here-document of this command does not parse as shell (%v), and mentions a pull request or a push around the hooks; %s.", err, heredocElsewhere), heredoc: true})
+		panic(unreadable{reason: fmt.Sprintf("a here-document of this command does not parse as shell (%v), and mentions a pull request, a push, a hook bypass, an alias or a dynamic gh call; %s.", err, heredocElsewhere), heredoc: true})
 	}
 	panic(unreadable{reason: fmt.Sprintf("a here-document of this command that may be run as a script does not parse (%v); %s.", err, heredocElsewhere), heredoc: true})
+}
+
+// refusesUnparsed is true for a text that does not parse and must be refused: a here-document, unless
+// its command runs it as a program, and any text that mentions what the guard looks for.
+func (b bodyReading) refusesUnparsed(heredoc bool, raw string) bool {
+	if b.program {
+		return mentionsProgram(raw)
+	}
+	return heredoc || mentions(raw) || pushHint(hintText(raw))
 }
 
 // readAsShell reads the text of one here-document or here-string as the shell script it may be: any
@@ -476,11 +494,7 @@ func (k *walker) readAsShell(r *syntax.Redirect, st *state, reading bodyReading)
 	raw := k.a.raw(text)
 	file, err := parseShell(raw, k.a.deadline)
 	if err != nil {
-		mentioned := mentions(raw)
-		if reading.program {
-			mentioned = mentionsProgram(raw)
-		}
-		if !reading.data && ((heredoc && !reading.program) || mentioned || pushHint(hintText(raw))) {
+		if !reading.data && reading.refusesUnparsed(heredoc, raw) {
 			reading.cannotRead(err)
 		}
 		return

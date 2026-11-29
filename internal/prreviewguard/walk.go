@@ -129,9 +129,9 @@ type walker struct {
 // maxNesting bounds the brackets (parentheses, braces and square brackets) open at once in a text the
 // parser is given. The parser recurses on each one, and a text that nests them deep enough overflows the
 // stack of the program, which no recover catches; some shapes (`$((`) also take a time that grows with the
-// square of the depth. The count is made on the raw text, quotes included, so it only errs towards
-// refusing; the deepest of tens of thousands of real commands nests under a hundred, and a text at the
-// bound parses in well under a second whatever the shape.
+// square of the depth. The count is made on the raw text, quotes and here-documents included, so it only
+// errs towards refusing; no real command comes near the bound, and a text at it parses in well under a
+// second whatever the shape.
 const maxNesting = 2000
 
 // nesting is the most brackets that are open at once in text.

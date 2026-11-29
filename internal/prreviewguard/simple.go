@@ -79,7 +79,7 @@ func (k *walker) simple(words []string, env *envFx, st *state, s *syntax.Stmt) b
 	case first == "gh" || first == "git":
 		k.emit(words[1:], st, env, first)
 	case first == "hub":
-		k.emit(words[1:], st, env, "git")
+		k.emitHub(words[1:], st, env)
 	case hasDyn(words[0]):
 		k.dynamicWord(words)
 	case !printers[first]:
@@ -420,7 +420,11 @@ func (k *walker) wrapper(words []string, env *envFx, st *state) {
 				args = append(append([]string{}, args...), k.a.addDyn("$XARGS"))
 			}
 			reset()
-			k.emit(args, from, env, strings.Replace(tool, "hub", "git", 1))
+			if tool == "hub" {
+				k.emitHub(args, from, env)
+			} else {
+				k.emit(args, from, env, tool)
+			}
 			return
 		}
 		if shells[tool] && shellAt < 0 {
@@ -534,6 +538,32 @@ func (k *walker) dynamicCall(rest []string) {
 			giveUp("a command word built at run time followed by an API call that may open a pull request")
 		}
 	}
+}
+
+// emitHub reads a hub call as git does and as gh does: `hub pull-request` opens a pull request as
+// `gh pr create` does, with `-h` for `--head`, and hub's `api` and `pr` are gh's.
+func (k *walker) emitHub(args []string, st *state, env *envFx) {
+	k.emit(args, st, env, "git")
+	ghArgs := args
+	for index, arg := range args {
+		if strings.HasPrefix(arg, "-") {
+			continue
+		}
+		if arg == "pull-request" {
+			ghArgs = []string{"pr", "create"}
+			for _, rest := range args[index+1:] {
+				switch {
+				case rest == "-h":
+					rest = "--head"
+				case strings.HasPrefix(rest, "-h") && !strings.HasPrefix(rest, "--") && len(rest) > 2:
+					rest = "--head=" + rest[2:]
+				}
+				ghArgs = append(ghArgs, rest)
+			}
+		}
+		break
+	}
+	k.emit(ghArgs, st, env, "gh")
 }
 
 func (k *walker) emit(args []string, st *state, env *envFx, tool string) {
