@@ -287,6 +287,9 @@ var joinedLiterals = regexp.MustCompile(`["'](?:\s|\\\n|#[^\n]*\n)*\+?(?:\s|\\\n
 // word is the syntax of the language, not a way to spell a command, and a command computed by the
 // program itself is not read, as in the program of `python3 -c`.
 func mentionsProgram(command string) bool {
+	if namedEscape.MatchString(command) && wordsNamedEscapeHides.MatchString(hintText(command)) {
+		return true
+	}
 	decoded := stringEscape.ReplaceAllStringFunc(command, decodeEscape)
 	for _, text := range []string{command, joinedLiterals.ReplaceAllString(command, ""), decoded, joinedLiterals.ReplaceAllString(decoded, "")} {
 		if programWords(hintText(text)) {
@@ -316,13 +319,20 @@ func programWords(flat string) bool {
 	return globSpelled(flat)
 }
 
-var stringEscape = regexp.MustCompile(`\\(?:x[0-9a-fA-F]{2}|u[0-9a-fA-F]{4}|u\{[0-9a-fA-F]{1,6}\}|[0-7]{1,3})`)
+// namedEscape is a \N{name} escape of a string literal: the character it stands for is looked up by its
+// Unicode name, which no table here knows, so a text that has one next to a word it could be spelling is
+// refused as unreadable.
+var namedEscape = regexp.MustCompile(`\\N\{`)
 
-// decodeEscape is the character a \xNN, \uNNNN, \u{N} or octal escape of a string literal stands for.
+var wordsNamedEscapeHides = regexp.MustCompile(`(?i)\b(?:gh|git|hub|pr|api|push|create|ready|pulls|graphql)\b`)
+
+var stringEscape = regexp.MustCompile(`\\(?:x[0-9a-fA-F]{2}|u[0-9a-fA-F]{4}|U[0-9a-fA-F]{8}|u\{[0-9a-fA-F]{1,6}\}|[0-7]{1,3})`)
+
+// decodeEscape is the character a \xNN, \uNNNN, \UNNNNNNNN, \u{N} or octal escape of a string literal stands for.
 func decodeEscape(escape string) string {
 	digits, base := escape[1:], 16
 	switch digits[0] {
-	case 'x', 'u':
+	case 'x', 'u', 'U':
 		digits = strings.Trim(digits[1:], "{}")
 	default:
 		base = 8
