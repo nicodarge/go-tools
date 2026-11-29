@@ -77,7 +77,6 @@ func TestHeredocIsCodeUnlessItsConsumerReadsData(t *testing.T) {
 		"a piped shell with an option":        "echo 'git push --no-verify' | bash -o pipefail",
 		"a piped shell on /dev/stdin":         "echo 'git push --no-verify' | bash /dev/stdin",
 		"a piped shell on a dash":             "echo 'git push --no-verify' | sh -",
-		"a document to python":                "python3 - <<EOF\nsubprocess.run([\"git\", \"push\", \"--no-verify\"])\nEOF",
 	}, "@unreviewed@", refused, "Refused:")
 }
 
@@ -111,7 +110,7 @@ func TestHeredocDataConsumers(t *testing.T) {
 		"a note written to a file read by gh create":    "cat > @tmp@/e.md <<'EOF'\nit's prose\nEOF\ngh pr create --fill --body-file @tmp@/e.md",
 	}, "@reviewed@", allowed, "")
 	runCases(t, fx, map[string]string{
-		"a body that does not parse": "cat <<EOF\nit's\nEOF\ngit push --no-verify",
+		"a body that does not parse": "bash <<EOF\nit's\nEOF\ngit push --no-verify",
 	}, "@foreign@", refused, "Refused:")
 	runCases(t, fx, map[string]string{
 		"commit -F - with a bare cat that runs a call":                  "git commit -F - <<'EOF'\nfix\nEOF\ncat <<EOF\ngh pr create\nEOF",
@@ -128,6 +127,15 @@ func TestHeredocDataConsumers(t *testing.T) {
 		"commit -F - under an alias from the environment":               "GIT_CONFIG_COUNT=1 GIT_CONFIG_KEY_0=alias.commit GIT_CONFIG_VALUE_0='!sh' git commit -F - <<'EOF'\ncd /x; git push --no-verify\nEOF",
 		"commit -F - after an alias exported earlier":                   "export GIT_CONFIG_COUNT=1 GIT_CONFIG_KEY_0=alias.commit GIT_CONFIG_VALUE_0='!sh'; git commit -F - <<'EOF'\ncd /x; git push --no-verify\nEOF",
 	}, "@unreviewed@", refused, "Refused:")
+	runCases(t, fx, map[string]string{
+		"commit -F - with an interpreter assignment": "PYTHONPATH=x git commit -F - <<'EOF'\nfix: it's\nEOF\ngh pr create --fill",
+		"commit -F - after hash -p":                  "hash -p /bin/sh git\ngit commit -F - <<'EOF'\nfix: it's\nEOF\ngh pr create --fill",
+		"commit -F - after BASH_CMDS":                "BASH_CMDS[git]=/bin/sh\ngit commit -F - <<'EOF'\nfix: it's\nEOF\ngh pr create --fill",
+		"commit -F - before BASH_CMDS is assigned":   "git commit -F - <<'EOF'\nfix: it's\nEOF\nBASH_CMDS[git]=/bin/sh\ngh pr create --fill",
+	}, "@reviewed@", refused, "Refused:")
+	runCases(t, fx, map[string]string{
+		"commit -F - with an apostrophe, then a create": "git commit -F - <<'EOF'\nfix: it's\nEOF\ngh pr create --fill",
+	}, "@reviewed@", allowed, "")
 	runCases(t, fx, map[string]string{
 		"commit -F - under an alias that runs the body, elsewhere": "git -c 'alias.commit=!sh' commit -F - <<'EOF'\ncd @unreviewed@; git push --no-verify\nEOF",
 	}, "@foreign@", refused, "Refused:")

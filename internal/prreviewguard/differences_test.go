@@ -9,6 +9,8 @@ func init() {
 			"the lines after them are separate commands and the call is judged where it runs"
 		singleQuoted = "inside single quotes `$`, a backtick and `$(( ))` are plain characters, so the endpoint " +
 			"is a literal path that is not the pulls endpoint"
+		catIsData = "a bare cat prints its body, so a body that is not shell and holds the call on a line of its own is text; " +
+			"the same body fed to a shell is refused"
 		message = "refused as before, with the message of what the command does instead of the heredoc ambiguity: " +
 			"the parser knows where the commands are"
 	)
@@ -22,6 +24,7 @@ func init() {
 		"REFUSE gh api endpoint with a substitution: a repository variable removed by dot segments":    singleQuoted,
 		"REFUSE gh api endpoint as the server reads it: an encoded variable": "`%24X` decodes to a literal `$X`, " +
 			"which is a path segment, never an expansion",
+		"REFUSE heredoc body with an apostrophe, then a call": catIsData,
 	} {
 		intentional[name] = difference{want: 0, why: why}
 	}
