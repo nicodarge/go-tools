@@ -32,7 +32,7 @@ func found(r *runner, command string) (read, judged bool) {
 	if !mentions(command) {
 		return false, false
 	}
-	entries, reason := r.analyze(command, os.TempDir())
+	entries, reason, _ := r.analyze(command, os.TempDir())
 	return len(entries) > 0 || reason != "", len(entries) > 0
 }
 

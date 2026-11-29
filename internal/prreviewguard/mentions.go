@@ -2,6 +2,7 @@ package prreviewguard
 
 import (
 	"regexp"
+	"strconv"
 	"strings"
 )
 
@@ -14,6 +15,8 @@ var (
 	wordGraphQL  = regexp.MustCompile(`(?i)\bgraphql\b`)
 	wordGH       = regexp.MustCompile(`\bgh\b`)
 	wordGit      = regexp.MustCompile(`\bgit\b`)
+	wordHub      = regexp.MustCompile(`\bhub\b`)
+	wordPullReq  = regexp.MustCompile(`(?i)\bpull-request\b`)
 	wordSendPack = regexp.MustCompile(`\bsend-pack\b`)
 	wordPush     = regexp.MustCompile(`(?i)\bpush\b`)
 	wordEnvExec  = regexp.MustCompile(`(?i)\b(?:env|exec)\b`)
@@ -95,7 +98,7 @@ func mentionsPRCreate(flat string) bool {
 // mentionsOpening is true for a hint text with a call that opens a pull request: mentionsPRCreate, or
 // one line that has an api call with pulls or graphql in it.
 func mentionsOpening(flat string) bool {
-	if mentionsPRCreate(flat) {
+	if mentionsPRCreate(flat) || (wordHub.MatchString(flat) && wordPullReq.MatchString(flat)) {
 		return true
 	}
 	for _, segment := range segmentSplit.Split(flat, -1) {
@@ -120,7 +123,7 @@ func mentionsPullRequest(flat string) bool {
 // a parser fault never blocks an ordinary Bash call; a command that parses is read only when it is true.
 func mentions(command string) bool {
 	flat := hintText(command)
-	if mentionsPullRequest(flat) || wordSendPack.MatchString(flat) {
+	if mentionsPullRequest(flat) || wordSendPack.MatchString(flat) || (wordHub.MatchString(flat) && wordPullReq.MatchString(flat)) {
 		return true
 	}
 	if (wordGit.MatchString(flat) || wordGH.MatchString(flat)) && specialSyn.MatchString(command) {
@@ -165,4 +168,178 @@ func mentions(command string) bool {
 		}
 	}
 	return false
+}
+
+// triggerWords are the words a glob in the text of a program may stand for: the ones that open a pull
+// request, push, or go around the hooks.
+var triggerWords = []string{"gh", "git", "hub", "pr", "create", "new", "ready", "push", "send-pack", "api", "pulls", "graphql",
+	"--no-verify", "--no-verif", "--no-veri", "--no-ver", "--no-ve", "--no-v"}
+
+var globToken = regexp.MustCompile(`[A-Za-z0-9_*?\[\]!^-]+`)
+
+const maxGlobToken = 48
+
+// globMatches is true when pattern, a word with `*`, `?` and `[...]` in it, can expand to word.
+func globMatches(pattern, word string) bool {
+	px, wx, star, mark := 0, 0, -1, 0
+	for wx < len(word) {
+		if px < len(pattern) {
+			switch c := pattern[px]; c {
+			case '*':
+				star, mark = px, wx
+				px++
+				continue
+			case '?':
+				px++
+				wx++
+				continue
+			case '[':
+				if end, ok := classEnd(pattern, px); ok {
+					if inClass(pattern[px+1:end], word[wx]) {
+						px, wx = end+1, wx+1
+						continue
+					}
+				} else if c == word[wx] {
+					px++
+					wx++
+					continue
+				}
+			default:
+				if c == word[wx] {
+					px++
+					wx++
+					continue
+				}
+			}
+		}
+		if star < 0 {
+			return false
+		}
+		mark++
+		px, wx = star+1, mark
+	}
+	for px < len(pattern) && pattern[px] == '*' {
+		px++
+	}
+	return px == len(pattern)
+}
+
+// classEnd is the index of the `]` that closes the bracket expression that opens at pattern[open].
+func classEnd(pattern string, open int) (int, bool) {
+	index := open + 1
+	if index < len(pattern) && (pattern[index] == '!' || pattern[index] == '^') {
+		index++
+	}
+	if index < len(pattern) && pattern[index] == ']' {
+		index++
+	}
+	for ; index < len(pattern); index++ {
+		if pattern[index] == ']' {
+			return index, true
+		}
+	}
+	return 0, false
+}
+
+func inClass(class string, c byte) bool {
+	negated := class != "" && (class[0] == '!' || class[0] == '^')
+	if negated {
+		class = class[1:]
+	}
+	found := false
+	for index := 0; index < len(class); index++ {
+		if index+2 < len(class) && class[index+1] == '-' {
+			found = found || (class[index] <= c && c <= class[index+2])
+			index += 2
+			continue
+		}
+		found = found || class[index] == c
+	}
+	return found != negated
+}
+
+// globSpelled is true for a word of the text that is a glob and can expand to one of the triggerWords:
+// `p?sh`, `g[i]t`, `cr*e`. A word that only has a glob character in it, as the code of a program has
+// them, expands to none.
+func globSpelled(flat string) bool {
+	for _, token := range globToken.FindAllString(flat, -1) {
+		if len(token) > maxGlobToken || !strings.ContainsAny(token, "*?[") || strings.Trim(token, "*?[]!^") == "" {
+			continue
+		}
+		for _, word := range triggerWords {
+			if globMatches(strings.ToLower(token), word) {
+				return true
+			}
+		}
+	}
+	return false
+}
+
+// joinedLiterals are the quotes between two string literals that a language puts together ("p" "r",
+// "p" + "r", 'p”r').
+var joinedLiterals = regexp.MustCompile(`["'](?:\s|\\\n|#[^\n]*\n)*\+?(?:\s|\\\n|#[^\n]*\n)*[rRbBfFuU]{0,2}["']`)
+
+// mentionsProgram is mentions for the text of a program in a language other than shell (what an
+// interpreter reads from a here-document): the words it spells, as above, with the literals it joins
+// put together, a push next to a git, gh or hub word, hub's pull-request, a gh or api word next to a `$`
+// or a backtick on one line (a command built from the environment), an api word next to a percent code,
+// and a glob that expands to one of the trigger words. A `[`, a `{`, a `?` or a `*` next to a git or gh
+// word is the syntax of the language, not a way to spell a command, and a command computed by the
+// program itself is not read, as in the program of `python3 -c`.
+func mentionsProgram(command string) bool {
+	if namedEscape.MatchString(command) && wordsNamedEscapeHides.MatchString(hintText(command)) {
+		return true
+	}
+	decoded := stringEscape.ReplaceAllStringFunc(command, decodeEscape)
+	for _, text := range []string{command, joinedLiterals.ReplaceAllString(command, ""), decoded, joinedLiterals.ReplaceAllString(decoded, "")} {
+		if programWords(hintText(text)) {
+			return true
+		}
+	}
+	return false
+}
+
+func programWords(flat string) bool {
+	switch {
+	case mentionsPullRequest(flat), wordSendPack.MatchString(flat), bypassHint.MatchString(flat):
+		return true
+	case wordHub.MatchString(flat) && wordPullReq.MatchString(flat):
+		return true
+	case wordPush.MatchString(flat) && (wordGit.MatchString(flat) || wordGH.MatchString(flat) || wordHub.MatchString(flat)):
+		return true
+	case wordAlias.MatchString(flat) && wordGH.MatchString(flat), wordGit.MatchString(flat) && configHint.MatchString(flat):
+		return true
+	}
+	for _, segment := range segmentSplit.Split(flat, -1) {
+		if (dynamicChars.MatchString(segment) && (wordGH.MatchString(segment) || wordAPI.MatchString(segment))) ||
+			(wordAPI.MatchString(segment) && percentCode.MatchString(segment)) {
+			return true
+		}
+	}
+	return globSpelled(flat)
+}
+
+// namedEscape is a \N{name} escape of a string literal: the character it stands for is looked up by its
+// Unicode name, which no table here knows, so a text that has one next to a word it could be spelling is
+// refused as unreadable.
+var namedEscape = regexp.MustCompile(`\\N\{`)
+
+var wordsNamedEscapeHides = regexp.MustCompile(`(?i)\b(?:gh|git|hub|pr|api|push|create|ready|pulls|graphql)\b`)
+
+var stringEscape = regexp.MustCompile(`\\(?:x[0-9a-fA-F]{2}|u[0-9a-fA-F]{4}|U[0-9a-fA-F]{8}|u\{[0-9a-fA-F]{1,6}\}|[0-7]{1,3})`)
+
+// decodeEscape is the character a \xNN, \uNNNN, \UNNNNNNNN, \u{N} or octal escape of a string literal stands for.
+func decodeEscape(escape string) string {
+	digits, base := escape[1:], 16
+	switch digits[0] {
+	case 'x', 'u', 'U':
+		digits = strings.Trim(digits[1:], "{}")
+	default:
+		base = 8
+	}
+	value, err := strconv.ParseInt(digits, base, 32)
+	if err != nil {
+		return escape
+	}
+	return string(rune(value))
 }

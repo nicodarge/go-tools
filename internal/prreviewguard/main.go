@@ -159,7 +159,7 @@ func (k *walker) heredocMasked(command string, file *syntax.File) string {
 
 // analyze reads the command and returns every pull-request call and push bypass it makes with the
 // directory each runs in; the reason is set instead when the command cannot be resolved.
-func (r *runner) analyze(command, sessionCwd string) (entries []entry, reason string) {
+func (r *runner) analyze(command, sessionCwd string) (entries []entry, reason string, heredoc bool) {
 	a := &analysis{keys: map[string]bool{}, funcs: map[string]funcDef{}, aliases: map[string]string{},
 		expanding: map[string]bool{}, known: map[string]string{}, home: r.home(), deadline: r.deadline,
 		ghRepoMentioned: strings.Contains(command, "GH_REPO"),
@@ -171,7 +171,7 @@ func (r *runner) analyze(command, sessionCwd string) (entries []entry, reason st
 			if !ok {
 				panic(recovered)
 			}
-			entries, reason = nil, give.reason
+			entries, reason, heredoc = nil, give.reason, give.heredoc
 		}
 	}()
 	file := a.parse(command)
@@ -184,13 +184,16 @@ func (r *runner) analyze(command, sessionCwd string) (entries []entry, reason st
 	a.prCreateMentioned = mentionsOpening(masked)
 	st := state{cwd: sessionCwd, cwdKnown: true}
 	root.stmtList(file.Stmts, &st)
-	return a.entries, ""
+	return a.entries, "", false
 }
 
 // judge checks every pull-request call and push bypass the command makes; it returns the refusal,
 // or "" to let the call through.
 func (r *runner) judge(command, sessionCwd string) string {
-	entries, reason := r.analyze(command, sessionCwd)
+	entries, reason, heredoc := r.analyze(command, sessionCwd)
+	if heredoc {
+		return reason
+	}
 	if reason != "" {
 		return fmt.Sprintf("this command mentions gh pr create/ready, a git push around the hooks or core.hooksPath but "+
 			"cannot be read reliably (%s); split it into plain commands.", reason)

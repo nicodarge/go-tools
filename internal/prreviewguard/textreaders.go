@@ -17,6 +17,10 @@ import (
 // it swaps a command name or opens a descriptor above 2, and what the receiver prints stays out of any
 // shell (not substituted, piped only to readers, never written to a file a command could run).
 //
+// An interpreter that reads a program from standard input has a looser rule when the program is not
+// closed (readsAsProgram): nothing but the interpreter gets hold of the text, so the other commands do not
+// matter, and a body that does not parse is refused only when it spells something the guard looks for.
+//
 // A body that parses is read as shell either way, so a line `gh pr create` in it is a call. A program an
 // interpreter is given that itself starts `gh pr create` or `git push --no-verify` is not read: the
 // Python hook does not read it either.
@@ -32,7 +36,7 @@ var (
 	awkNames           = setOf("awk", "gawk", "mawk", "nawk")
 	awkRuns            = []string{"system", "|", "getline", ">", "@", "close", "popen", "/dev/"}
 	durationWord       = regexp.MustCompile(`^[0-9]+[smhd]?$`)
-	scopeProperty      = regexp.MustCompile(`^(?:Memory(?:Max|High|Swap(?:Max)?)|TasksMax|CPUQuota|CPUWeight|OOMPolicy)=[0-9A-Za-z.%]+$`)
+	scopeProperty      = regexp.MustCompile(`^(?:Memory(?:Max|High|Swap(?:Max)?)|TasksMax|CPUQuota|CPUWeight|OOMPolicy|RuntimeMaxSec)=[0-9A-Za-z.%]+$`)
 	scopeFlags         = setOf("--user", "--scope", "-q", "--quiet", "--collect", "--no-ask-password", "--pipe", "--wait")
 	scopeSlice         = regexp.MustCompile(`^--slice=[A-Za-z0-9_.@-]+$`)
 	trustedDirs        = setOf("/usr/bin", "/usr/local/bin", "/bin")
@@ -378,7 +382,7 @@ func (k *walker) outputStays(s *syntax.Stmt) bool {
 	var child syntax.Node = s
 	for parent := k.a.parentOf(child); parent != nil; child, parent = parent, k.a.parentOf(parent) {
 		switch p := parent.(type) {
-		case *syntax.CmdSubst, *syntax.ProcSubst:
+		case *syntax.CmdSubst, *syntax.ProcSubst, *syntax.CoprocClause:
 			return false
 		case *syntax.BinaryCmd:
 			if (p.Op == syntax.Pipe || p.Op == syntax.PipeAll) && child == syntax.Node(p.X) && !k.onlyReaders(p.Y) {
@@ -415,22 +419,56 @@ func plainBody(r *syntax.Redirect) bool {
 	return plain
 }
 
-// readsAsText is true when the statement's command takes the text of its here-documents as something
-// other than shell and the program around it is closed (see the top of this file). interpreterEnv is true
-// when an assignment in front is one only an interpreter may have.
-func (k *walker) readsAsText(s *syntax.Stmt, call *syntax.CallExpr, words []string, st *state, interpreterEnv bool) bool {
+// textReceiver is the command a statement hands its here-documents to, behind the wrappers that run it as
+// it is, and how many words of the statement are those wrappers. It reports false for a nested shell
+// string, for a program or wrapper that is not a plain one and for a body that a shell expands.
+func (k *walker) textReceiver(s *syntax.Stmt, words []string) ([]string, int, bool) {
 	if !k.root || k.a.file == nil || len(words) == 0 || hasDyn(words[0]) || !plainProgram(words[0]) {
-		return false
+		return nil, 0, false
 	}
 	skip := wrapperLength(words)
 	command := words[skip:]
 	if len(command) == 0 || hasDyn(command[0]) || !plainProgram(command[0]) {
-		return false
+		return nil, 0, false
 	}
 	for _, r := range s.Redirs {
 		if (r.Op == syntax.Hdoc || r.Op == syntax.DashHdoc) && !plainBody(r) {
-			return false
+			return nil, 0, false
 		}
+	}
+	return command, skip, true
+}
+
+// readsAsProgram is true when the statement's command is an interpreter that runs its standard input as
+// a program in a language other than shell, and nothing the statement prints can reach a shell: it is
+// not substituted, piped to anything but a reader or redirected, no descriptor above 2 is in use, no
+// builtin that may run a string (exec, trap, mapfile -C) or command word built at run time redirects
+// the program's output, no name is made to stand for another and no assignment makes the interpreter
+// load code of its own. The rest of the program does not matter, since nothing in it gets hold of the
+// text: the interpreter keeps it, and what the interpreter prints goes to the terminal. A file the
+// statement writes is another matter, a command may run it, so such a statement is judged by
+// readsAsText instead.
+func (k *walker) readsAsProgram(s *syntax.Stmt, st *state) bool {
+	_, words, _, ok := k.receiver(s, st)
+	if !ok {
+		return false
+	}
+	command, _, ok := k.textReceiver(s, words)
+	if !ok || !readsProgramFromStdin(command) {
+		return false
+	}
+	files, ok := k.writtenFiles(s)
+	c := k.census()
+	return ok && len(files) == 0 && k.outputStays(s) && !c.rewired && !c.swaps && !c.preloads
+}
+
+// readsAsText is true when the statement's command takes the text of its here-documents as something
+// other than shell and the program around it is closed (see the top of this file). interpreterEnv is true
+// when an assignment in front is one only an interpreter may have.
+func (k *walker) readsAsText(s *syntax.Stmt, call *syntax.CallExpr, words []string, st *state, interpreterEnv bool) bool {
+	command, skip, ok := k.textReceiver(s, words)
+	if !ok {
+		return false
 	}
 	targets, ok := k.writtenFiles(s)
 	if !ok {
@@ -473,7 +511,7 @@ func (k *walker) keepsToStdDescriptors(r *syntax.Redirect) bool {
 		return false
 	case syntax.DplIn, syntax.DplOut:
 		target := k.staticWords([]*syntax.Word{r.Word})[0]
-		return target == "-" || allowedStdFds[target] || strings.Trim(target, "0123456789") != ""
+		return target == "-" || allowedStdFds[target] || (!hasDyn(target) && strings.Trim(target, "0123456789") != "")
 	}
 	return true
 }
