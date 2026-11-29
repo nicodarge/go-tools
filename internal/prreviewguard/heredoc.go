@@ -474,7 +474,7 @@ func (k *walker) readAsShell(r *syntax.Redirect, st *state, reading bodyReading)
 		text = k.word(r.Word)
 	}
 	raw := k.a.raw(text)
-	file, err := parseShell(raw)
+	file, err := parseShell(raw, k.a.deadline)
 	if err != nil {
 		mentioned := mentions(raw)
 		if reading.program {

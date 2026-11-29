@@ -180,6 +180,110 @@ func TestAdversarial(t *testing.T) {
 	fx.runBehaviour(t, cases)
 }
 
+// The parser recurses on every open bracket and a text nested deep enough overflows the stack of the
+// program, a fatal error no recover catches; some shapes also take a time that grows with the square of
+// the depth. Such a command that mentions a trigger is refused before it is parsed, and one that mentions
+// none is not read at all.
+func TestDeepNestingIsRefusedBeforeTheParse(t *testing.T) {
+	fx := behaviourFixture(t)
+	deep := func(depth int, inner string) string {
+		return strings.Repeat("( ", depth) + inner + strings.Repeat(" )", depth)
+	}
+	for _, tc := range []struct {
+		name, cwd, command string
+		want               int
+		substr             string
+	}{
+		{"250,000 parentheses around a create", "unreviewed", deep(250000, "gh pr create"), refused, "more than"},
+		{"250,000 parentheses around a create, in a reviewed clone", "reviewed", deep(250000, "gh pr create"), refused, "more than"},
+		{"250,000 command substitutions around a create", "reviewed", "echo " + strings.Repeat("$(", 250000) + "gh pr create" + strings.Repeat(")", 250000), refused, "more than"},
+		{"250,000 unclosed parentheses before a create", "reviewed", strings.Repeat("(", 250000) + "gh pr create", refused, "more than"},
+		{"250,000 parentheses in a shell string", "reviewed", "bash -c '" + deep(250000, "gh pr create") + "'", refused, "more than"},
+		{"250,000 parentheses around no trigger", "reviewed", deep(250000, "ls"), allowed, ""},
+		{"the deepest nesting allowed, around a create", "unreviewed", deep(maxNesting, "gh pr create"), refused, "no pr-reviewer verdict"},
+		{"the deepest nesting allowed, in a reviewed clone", "reviewed", deep(maxNesting, "gh pr create --fill"), allowed, ""},
+		{"one more than the deepest nesting allowed", "reviewed", deep(maxNesting+1, "gh pr create --fill"), refused, "more than"},
+	} {
+		code, stderr, _ := fx.run(bashPayload(tc.command, fx.repo[tc.cwd]), invocation{entrypoint: cli(), procCwd: fx.tmp})
+		if code != tc.want || !strings.Contains(stderr, tc.substr) || (tc.want == refused && !strings.HasPrefix(stderr, "Refused:")) {
+			t.Errorf("%s: exit %d, want %d naming %q (%.200s)", tc.name, code, tc.want, tc.substr, stderr)
+		}
+	}
+}
+
+// TestNestingShapesAtTheBoundAreQuick pins that every shape of nesting, at the bound, is read or refused
+// well inside the deadline, and past it is refused at once: a hook that is killed on its own timeout lets
+// the call through.
+func TestNestingShapesAtTheBoundAreQuick(t *testing.T) {
+	fx := behaviourFixture(t)
+	for _, shape := range []struct {
+		name  string
+		per   int
+		build func(levels int) string
+	}{
+		{"parentheses", 1, func(n int) string { return strings.Repeat("( ", n) + "gh pr create --fill" + strings.Repeat(" )", n) }},
+		{"command substitutions", 1, func(n int) string {
+			return "echo " + strings.Repeat("$(", n) + "gh pr create --fill" + strings.Repeat(")", n)
+		}},
+		{"braces", 1, func(n int) string { return strings.Repeat("{ ", n) + "gh pr create --fill;" + strings.Repeat(" }", n) }},
+		{"arithmetic expansions", 2, func(n int) string {
+			return "echo " + strings.Repeat("$((", n) + "1" + strings.Repeat("))", n) + "; gh pr create --fill"
+		}},
+		{"array subscripts in parameter expansions", 2, func(n int) string {
+			return "echo " + strings.Repeat("${a[", n) + "x" + strings.Repeat("]}", n) + "; gh pr create --fill"
+		}},
+		{"default values", 1, func(n int) string {
+			return "echo " + strings.Repeat("${a:-", n) + "x" + strings.Repeat("}", n) + "; gh pr create --fill"
+		}},
+		{"test brackets", 1, func(n int) string {
+			return strings.Repeat("[[ ", n) + "x" + strings.Repeat(" ]]", n) + "; gh pr create --fill"
+		}},
+	} {
+		for _, levels := range []int{maxNesting / shape.per, maxNesting/shape.per + 1, 250000} {
+			began := time.Now()
+			code, stderr, _ := fx.run(bashPayload(shape.build(levels), fx.repo["reviewed"]), invocation{entrypoint: cli(), procCwd: fx.tmp})
+			if elapsed := time.Since(began); elapsed > 5*time.Second {
+				t.Errorf("%s, %d levels: took %s", shape.name, levels, elapsed)
+			}
+			if code != allowed && code != refused {
+				t.Errorf("%s, %d levels: exit %d (%.200s)", shape.name, levels, code, stderr)
+			}
+			if levels*shape.per > maxNesting && (code != refused || !strings.HasPrefix(stderr, "Refused:")) {
+				t.Errorf("%s, %d levels: exit %d, want %d (%.200s)", shape.name, levels, code, refused, stderr)
+			}
+		}
+	}
+}
+
+// TestAParseThatRunsOutOfTimeIsRefused pins that the parse itself is held to the deadline: a text the
+// bounds let through that the parser is slow on is given up on, not waited for.
+func TestAParseThatRunsOutOfTimeIsRefused(t *testing.T) {
+	gaveUp := func(deadline time.Time, text string) (stuck bool) {
+		defer func() {
+			if recovered := recover(); recovered != nil {
+				failure, ok := recovered.(unreadable)
+				stuck = ok && strings.Contains(failure.reason, errDeadline.Error())
+			}
+		}()
+		_, _ = parseShell(text, deadline)
+		return false
+	}
+	if !gaveUp(time.Now().Add(-time.Second), "echo hi") {
+		t.Errorf("a deadline that has passed did not stop the parse")
+	}
+	slow := strings.Repeat("if true; then ", 150000) + "gh pr create" + strings.Repeat("; fi", 150000)
+	began := time.Now()
+	if !gaveUp(time.Now().Add(20*time.Millisecond), slow) {
+		t.Errorf("a parse that outlasts the deadline was waited for")
+	}
+	if elapsed := time.Since(began); elapsed > time.Second {
+		t.Errorf("the parse was waited for %s past a deadline of 20ms", elapsed)
+	}
+	if gaveUp(time.Now().Add(time.Minute), "echo hi") {
+		t.Errorf("a parse with time left was given up on")
+	}
+}
+
 func TestLongCommandsAreLinear(t *testing.T) {
 	fx := behaviourFixture(t)
 	unreviewed := fx.repo["unreviewed"]

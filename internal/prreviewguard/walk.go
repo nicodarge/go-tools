@@ -126,12 +126,66 @@ type walker struct {
 	root bool
 }
 
-func parseShell(text string) (*syntax.File, error) {
-	return syntax.NewParser(syntax.Variant(syntax.LangBash)).Parse(strings.NewReader(text), "")
+// maxNesting bounds the brackets (parentheses, braces and square brackets) open at once in a text the
+// parser is given. The parser recurses on each one, and a text that nests them deep enough overflows the
+// stack of the program, which no recover catches; some shapes (`$((`) also take a time that grows with the
+// square of the depth. The count is made on the raw text, quotes included, so it only errs towards
+// refusing; the deepest of tens of thousands of real commands nests under a hundred, and a text at the
+// bound parses in well under a second whatever the shape.
+const maxNesting = 2000
+
+// nesting is the most brackets that are open at once in text.
+func nesting(text string) int {
+	depth, deepest := 0, 0
+	for index := range len(text) {
+		switch text[index] {
+		case '(', '{', '[':
+			depth++
+			deepest = max(deepest, depth)
+		case ')', '}', ']':
+			depth = max(0, depth-1)
+		}
+	}
+	return deepest
+}
+
+// parseShell parses text as the shell the commands are run by. A text nested past maxNesting is not
+// parsed, and a parse that is still running at the deadline is given up on: the hook is killed on its own
+// timeout with an exit code that lets the call through, so the guard has to refuse first.
+func parseShell(text string, deadline time.Time) (*syntax.File, error) {
+	if nesting(text) > maxNesting {
+		return nil, fmt.Errorf("more than %d brackets are open at once", maxNesting)
+	}
+	if !time.Now().Before(deadline) {
+		giveUp("%s", errDeadline)
+	}
+	type parsed struct {
+		file *syntax.File
+		err  error
+	}
+	done := make(chan parsed, 1)
+	go func() {
+		defer func() {
+			if recovered := recover(); recovered != nil {
+				done <- parsed{err: fmt.Errorf("the parser failed (%v)", recovered)}
+			}
+		}()
+		file, err := syntax.NewParser(syntax.Variant(syntax.LangBash)).Parse(strings.NewReader(text), "")
+		done <- parsed{file, err}
+	}()
+	timer := time.NewTimer(time.Until(deadline))
+	defer timer.Stop()
+	select {
+	case result := <-done:
+		return result.file, result.err
+	case <-timer.C:
+		giveUp("%s", errDeadline)
+	}
+	return nil, nil
 }
 
 func (a *analysis) parse(text string) *syntax.File {
-	file, err := parseShell(text)
+	file, err := parseShell(text, a.deadline)
 	if err != nil {
 		giveUp("the command does not parse (%v)", err)
 	}
