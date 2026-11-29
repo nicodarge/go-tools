@@ -26,9 +26,10 @@ var (
 	negationRe   = regexp.MustCompile(`(?i)\b(?:unchanged|untouched|not (?:changed|touched|modified|included|part)|` +
 		`no changes?|unlike|instead of|rather than|left (?:alone|as is)|out of scope|follow-?up|later|` +
 		`separate (?:pr|pull)|does not|doesn't|don't|do not|never|without|except|excluding|not in this)\b`)
-	clauseRe    = regexp.MustCompile(`;|\.\s|\s[—–]\s|\s--?\s|,\s+(?:but|while|whereas)\s`)
-	referenceRe = regexp.MustCompile(`(?i)\b(?:see|reads?|uses?|used by|consumers?|still|calls?|imports?|mirrors?|matches|` +
+	clauseRe        = regexp.MustCompile(`;|\.\s|\s[—–]\s|\s--?\s|,\s+(?:but|while|whereas)\s`)
+	referenceWordRe = regexp.MustCompile(`(?i)\b(?:see|reads?|uses?|used by|consumers?|still|calls?|imports?|mirrors?|matches|` +
 		`same as|like|per|based on|consistent with|as in|compare|refers? to|documented in|described in|from)\b`)
+	codeSpanRe = regexp.MustCompile("`[^`\\n]*`")
 )
 
 var pathExts = []string{
@@ -177,6 +178,14 @@ func mentions(text, file string) bool {
 	return false
 }
 
+func isSpace(b byte) bool {
+	return b == ' ' || b == '\t' || b == '\r' || b == '\n'
+}
+
+func wordChar(b byte) bool {
+	return b == '_' || b >= '0' && b <= '9' || b >= 'a' && b <= 'z' || b >= 'A' && b <= 'Z'
+}
+
 func nameChar(b byte) bool {
 	return b == '_' || b == '-' || b == '.' || b == '/' || b >= '0' && b <= '9' || b >= 'a' && b <= 'z' || b >= 'A' && b <= 'Z'
 }
@@ -202,6 +211,51 @@ func exemptFromMention(file string) bool {
 	return false
 }
 
+// isReference tells whether the clause holds a reference word as a word of its own.
+func isReference(text string) bool {
+	return hasWord(referenceWordRe, text)
+}
+
+// isNegation tells whether the clause holds a negation as a word of its own.
+func isNegation(text string) bool {
+	return hasWord(negationRe, text)
+}
+
+// hasWord tells whether re matches the text as a word of its own: a code span is left out, and so
+// is a match that is part of a file name or a path (`use.go`, `later.go`, `a/b/from`, `x-use.md`),
+// as the backticks around a path are optional in prose. A `/` or `-` next to the match makes it
+// part of one only when its whitespace-delimited token also holds a `.` or two `/`, so `and/or`,
+// `unchanged/untouched` and `re-use` stay words; a bare `cmd/from` is read as one too.
+func hasWord(re *regexp.Regexp, text string) bool {
+	text = codeSpanRe.ReplaceAllString(text, " ")
+	for _, m := range re.FindAllStringIndex(text, -1) {
+		start, end := m[0], m[1]
+		dot := start > 0 && text[start-1] == '.' ||
+			end < len(text) && text[end] == '.' && end+1 < len(text) && wordChar(text[end+1])
+		joined := start > 0 && (text[start-1] == '/' || text[start-1] == '-') ||
+			end < len(text) && (text[end] == '/' || text[end] == '-')
+		if dot || joined && fileNameShaped(text, start, end) {
+			continue
+		}
+		return true
+	}
+	return false
+}
+
+// fileNameShaped tells whether the whitespace-delimited token around text[start:end], less the
+// punctuation of a sentence, holds a `.` or two `/`.
+func fileNameShaped(text string, start, end int) bool {
+	from, to := start, end
+	for from > 0 && !isSpace(text[from-1]) {
+		from--
+	}
+	for to < len(text) && !isSpace(text[to]) {
+		to++
+	}
+	tok := strings.Trim(text[from:to], ".,;:!?()\"'")
+	return strings.Contains(tok, ".") || strings.Count(tok, "/") >= 2
+}
+
 // checkBody compares the Changes-style list of the body with the diff. A negation or a reference
 // word skips the paths of its own clause (see clauseRe), not the whole bullet. A changed file counts as
 // mentioned when any path token of the body (not only the list) names it or a directory holding
@@ -214,7 +268,7 @@ func checkBody(info bodyInfo, cs changeSet, tree []string) []finding {
 			pathTokenSeen = true
 		}
 		for _, c := range it.Clauses {
-			if negationRe.MatchString(c.Text) {
+			if isNegation(c.Text) {
 				continue
 			}
 			for _, tok := range c.Tokens {
@@ -222,7 +276,7 @@ func checkBody(info bodyInfo, cs changeSet, tree []string) []finding {
 					continue
 				}
 				exists := touches(tok, tree)
-				if exists && referenceRe.MatchString(c.Text) {
+				if exists && isReference(c.Text) {
 					continue
 				}
 				msg := "named in the Changes list but not touched by the diff"

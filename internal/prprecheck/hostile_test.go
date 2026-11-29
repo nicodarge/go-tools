@@ -2,6 +2,9 @@ package prprecheck
 
 import (
 	"cmp"
+	"errors"
+	"os"
+	"os/exec"
 	"path/filepath"
 	"reflect"
 	"slices"
@@ -391,6 +394,104 @@ func TestPatchTooLargeAsTextIsReadAsGitPrintsIt(t *testing.T) {
 		return strings.Contains(f.Message, "2 source files that git takes for binary were not read")
 	}) {
 		t.Errorf("two source files: %+v", got)
+	}
+}
+
+const realGitEnv = "PRPRECHECK_TEST_REAL_GIT"
+
+// TestMain turns the test binary, linked as `git`, into a git that exits 3 on a `diff --text` and
+// is the real one otherwise.
+func TestMain(m *testing.M) {
+	if filepath.Base(os.Args[0]) == "git" {
+		args := os.Args[1:]
+		if slices.Contains(args, "--text") {
+			os.Exit(3)
+		}
+		cmd := &exec.Cmd{Path: os.Getenv(realGitEnv), Args: append([]string{"git"}, args...), Stdin: os.Stdin, Stdout: os.Stdout, Stderr: os.Stderr}
+		if err := cmd.Run(); err != nil {
+			var exit *exec.ExitError
+			if errors.As(err, &exit) {
+				os.Exit(exit.ExitCode())
+			}
+			os.Exit(1)
+		}
+		os.Exit(0)
+	}
+	os.Exit(m.Run())
+}
+
+// textPatchFails runs the checks with a git that exits 3 on a `diff --text`, on a change that
+// removes a Go name and, when binary is not empty, changes a file of that name git takes for binary.
+func textPatchFails(t *testing.T, binary string) []finding {
+	t.Helper()
+	r := newTestRepo(t)
+	r.write("a.go", "package a\n\nfunc Gone() {}\n")
+	r.write("use.go", "package a\n\nfunc use() { Gone() }\n")
+	if binary != "" {
+		r.write(binary, "\x00one\n")
+	}
+	base := r.commit("base")
+	r.write("a.go", "package a\n")
+	if binary != "" {
+		r.write(binary, "\x00two\n")
+	}
+	head := r.commit("head")
+	g, err := openRepo(r.dir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	self, err := os.Executable()
+	if err != nil {
+		t.Fatal(err)
+	}
+	script := filepath.Join(t.TempDir(), "git")
+	if err = os.Symlink(self, script); err != nil {
+		t.Fatal(err)
+	}
+	t.Setenv(realGitEnv, g.bin)
+	g.bin = script
+	if err = g.prepare(t.Context()); err != nil {
+		t.Fatal(err)
+	}
+	got, err := runChecks(t.Context(), g, base, head, "")
+	if err != nil {
+		t.Fatal(err)
+	}
+	return got
+}
+
+func TestGitFailingOnTheTextPatchIsReported(t *testing.T) {
+	referenced := finding{Check: checkRemovedReferenced, Path: "use.go", Line: 3, Subject: "Gone", Message: "func Gone removed at a.go:3 is still referenced"}
+	got := textPatchFails(t, "")
+	want := []finding{
+		referenced,
+		{Check: checkRemovedUnchecked, Subject: "patch", Message: "git failed (exit 3) to print the patch as text: it was read as git prints it, and none of its source files is one that git takes for binary"},
+	}
+	if !reflect.DeepEqual(got, want) {
+		t.Errorf("no binary source file:\n got %+v\nwant %+v", got, want)
+	}
+	got = textPatchFails(t, "blob.py")
+	want = []finding{
+		referenced,
+		{Check: checkRemovedUnchecked, Subject: "patch", Message: "git failed (exit 3) to print the patch as text: 1 source file that git takes for binary was not read, the names they remove are not checked"},
+		{Check: checkRemovedUnchecked, Subject: "binary-files", Message: "1 source file git takes for binary was not searched (first: blob.py): references to removed names are not checked"},
+	}
+	slices.SortFunc(got, func(a, b finding) int {
+		return cmp.Or(strings.Compare(a.Check, b.Check), strings.Compare(a.Subject, b.Subject))
+	})
+	slices.SortFunc(want, func(a, b finding) int {
+		return cmp.Or(strings.Compare(a.Check, b.Check), strings.Compare(a.Subject, b.Subject))
+	})
+	if !reflect.DeepEqual(got, want) {
+		t.Errorf("one binary source file:\n got %+v\nwant %+v", got, want)
+	}
+}
+
+func TestEverySourceSuffixIsALanguage(t *testing.T) {
+	for _, suffix := range sourceSuffixes {
+		if langOf("dir/x"+suffix) == langAny {
+			t.Errorf("%s", suffix)
+		}
 	}
 }
 
