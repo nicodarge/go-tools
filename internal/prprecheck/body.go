@@ -178,6 +178,10 @@ func mentions(text, file string) bool {
 	return false
 }
 
+func isSpace(b byte) bool {
+	return b == ' ' || b == '\t' || b == '\r' || b == '\n'
+}
+
 func wordChar(b byte) bool {
 	return b == '_' || b >= '0' && b <= '9' || b >= 'a' && b <= 'z' || b >= 'A' && b <= 'Z'
 }
@@ -218,21 +222,38 @@ func isNegation(text string) bool {
 }
 
 // hasWord tells whether re matches the text as a word of its own: a code span is left out, and so
-// is a match that is part of a file name or a path (`use.go`, `later.go`, `cmd/from`, `use-case`),
-// as the backticks around a path are optional in prose.
+// is a match that is part of a file name or a path (`use.go`, `later.go`, `a/b/from`, `x-use.md`),
+// as the backticks around a path are optional in prose. A `/` or `-` next to the match makes it
+// part of one only when its whitespace-delimited token also holds a `.` or two `/`, so `and/or`,
+// `unchanged/untouched` and `re-use` stay words; a bare `cmd/from` is read as one too.
 func hasWord(re *regexp.Regexp, text string) bool {
 	text = codeSpanRe.ReplaceAllString(text, " ")
 	for _, m := range re.FindAllStringIndex(text, -1) {
 		start, end := m[0], m[1]
-		if start > 0 && strings.IndexByte("._/-", text[start-1]) >= 0 {
-			continue
-		}
-		if end < len(text) && (text[end] == '/' || text[end] == '-' || text[end] == '.' && end+1 < len(text) && wordChar(text[end+1])) {
+		dot := start > 0 && text[start-1] == '.' ||
+			end < len(text) && text[end] == '.' && end+1 < len(text) && wordChar(text[end+1])
+		joined := start > 0 && (text[start-1] == '/' || text[start-1] == '-') ||
+			end < len(text) && (text[end] == '/' || text[end] == '-')
+		if dot || joined && fileNameShaped(text, start, end) {
 			continue
 		}
 		return true
 	}
 	return false
+}
+
+// fileNameShaped tells whether the whitespace-delimited token around text[start:end], less the
+// punctuation of a sentence, holds a `.` or two `/`.
+func fileNameShaped(text string, start, end int) bool {
+	from, to := start, end
+	for from > 0 && !isSpace(text[from-1]) {
+		from--
+	}
+	for to < len(text) && !isSpace(text[to]) {
+		to++
+	}
+	tok := strings.Trim(text[from:to], ".,;:!?()\"'")
+	return strings.Contains(tok, ".") || strings.Count(tok, "/") >= 2
 }
 
 // checkBody compares the Changes-style list of the body with the diff. A negation or a reference
