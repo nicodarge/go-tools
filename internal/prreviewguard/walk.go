@@ -95,6 +95,8 @@ type analysis struct {
 	shadowed          bool
 	constVars         map[string]string
 	known             map[string]string
+	parents           map[syntax.Node]syntax.Node
+	census            *census
 }
 
 func entryKey(h *hit, cwd string, known bool) string {

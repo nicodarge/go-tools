@@ -196,6 +196,8 @@ func TestLongCommandsAreLinear(t *testing.T) {
 		{"200 KB of segments ending in a create", strings.Repeat("gh pr list; ", 17000) + "gh pr create", refused},
 		{"200 KB of chained && ending in a create", strings.Repeat("true && ", 20000) + "gh pr create", refused},
 		{"200 KB of nested subshells", strings.Repeat("(", 5000) + "gh pr create" + strings.Repeat(")", 5000), refused},
+		{"5000 file-writing here-documents ending in a create", strings.Repeat("cat > /tmp/f.md <<'EOF'\nx (y\nEOF\n", 5000) + "gh pr create", refused},
+		{"5000 python here-documents ending in a create", strings.Repeat("python3 - <<'EOF'\nprint(1)\nEOF\n", 5000) + "gh pr create", refused},
 		{"nested loops", strings.Repeat("for i in 1 2; do ", 20) + "gh pr create" + strings.Repeat("; done", 20), refused},
 	} {
 		began := time.Now()

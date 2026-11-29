@@ -13,8 +13,8 @@ import (
 // request or a push around the hooks, as the text-based hook does.
 //
 // What a command known to take its input as data (git commit, tag and notes with -F -, gh pr with
-// --body-file - and gh api with --input -, curl with -d @-, a bare cat that writes a file nothing else
-// in the command runs) gains is only that a body that does not parse as shell, an apostrophe in a
+// --body-file - and gh api with --input -, curl with -d @-, and the readers of text in textreaders.go:
+// python3 -, jq, cat, tee) gains is only that a body that does not parse as shell, an apostrophe in a
 // commit message for one, is not refused: nothing there could be read, and nothing in the command makes
 // it likely to run.
 
@@ -144,27 +144,84 @@ func (k *walker) staticWords(args []*syntax.Word) []string {
 	return (&walker{a: &analysis{}, src: k.src}).words(args)
 }
 
-// shadows is true for a program that may change what a command name runs: a function, an alias, a
-// PATH, or text it evaluates.
-func shadows(file *syntax.File) bool {
+// shadows is true for a program that may change what a command name runs, or what a name stands for: a
+// function, an alias, a PATH, text it evaluates, a command table or alias table of the shell (BASH_CMDS,
+// BASH_ALIASES and the other BASH_ names, spelled however the program spells them), a nameref, and the
+// builtins that write such a table (hash, enable, printf -v), also behind builtin and command.
+func shadows(file *syntax.File, src string) bool {
 	found := false
+	reader := &walker{a: &analysis{}, src: src}
+	bodies := map[*syntax.Word]bool{}
 	syntax.Walk(file, func(n syntax.Node) bool {
 		switch x := n.(type) {
 		case *syntax.FuncDecl:
 			found = true
 		case *syntax.Assign:
-			found = found || (x.Name != nil && x.Name.Value == "PATH")
-		case *syntax.CallExpr:
-			if len(x.Args) > 0 {
-				switch baseName((&walker{a: &analysis{}}).staticWords(x.Args[:1])[0]) {
-				case "alias", "unalias", "shopt", "enable", "hash", "eval", "source", ".":
-					found = true
-				}
+			found = found || (x.Name != nil && (x.Name.Value == "PATH" || strings.HasPrefix(x.Name.Value, "BASH_"))) ||
+				(x.Naked && x.Value != nil && strings.HasPrefix(reader.word(x.Value), "-") && strings.Contains(reader.word(x.Value), "n"))
+		case *syntax.Redirect:
+			if x.Hdoc != nil {
+				bodies[x.Hdoc] = true
 			}
+		case *syntax.ParamExp:
+			found = found || (x.Param != nil && strings.HasPrefix(x.Param.Value, "BASH_"))
+		case *syntax.Word:
+			found = found || (!bodies[x] && namesBash(x))
+		case *syntax.CallExpr:
+			found = found || namesBuiltinThatSwaps(reader.staticWords(x.Args))
 		}
 		return !found
 	})
 	return found
+}
+
+// namesBash is true for a word that spells BASH_ once its quotes are gone, or that builds text from
+// escapes (an ANSI-C string with a backslash): its own parts only, a substitution in it is walked as the
+// program it is.
+func namesBash(word *syntax.Word) bool {
+	var sb strings.Builder
+	var escapes func(parts []syntax.WordPart) bool
+	escapes = func(parts []syntax.WordPart) bool {
+		for _, part := range parts {
+			switch p := part.(type) {
+			case *syntax.Lit:
+				sb.WriteString(p.Value)
+			case *syntax.SglQuoted:
+				if p.Dollar && strings.Contains(p.Value, `\`) {
+					return true
+				}
+				sb.WriteString(p.Value)
+			case *syntax.DblQuoted:
+				if escapes(p.Parts) {
+					return true
+				}
+			}
+		}
+		return false
+	}
+	return escapes(word.Parts) || strings.Contains(hintText(sb.String()), "BASH_")
+}
+
+// namesBuiltinThatSwaps is true for a command that is, or runs behind builtin and command, a builtin
+// that changes what a name runs or stands for.
+func namesBuiltinThatSwaps(words []string) bool {
+	for len(words) > 0 && (words[0] == "builtin" || words[0] == "command") {
+		words = words[1:]
+	}
+	if len(words) == 0 {
+		return false
+	}
+	switch baseName(words[0]) {
+	case "alias", "unalias", "shopt", "enable", "hash", "eval", "source", ".":
+		return true
+	case "printf":
+		for _, word := range words[1:] {
+			if strings.HasPrefix(word, "-v") {
+				return true
+			}
+		}
+	}
+	return false
 }
 
 // readsAsData is true when the here-documents and here-strings of s are, as far as the command shows,
@@ -174,66 +231,51 @@ func (k *walker) readsAsData(s *syntax.Stmt, st *state) bool {
 	if !ok || len(call.Args) == 0 || k.a.shadowed || (st != nil && (st.gitAlias || st.gitCfg)) {
 		return false
 	}
+	interpreterEnv := false
 	for _, assign := range call.Assigns {
-		if assign.Name == nil || !dataEnvName.MatchString(assign.Name.Value) {
+		switch {
+		case assign.Name != nil && dataEnvName.MatchString(assign.Name.Value):
+		case assign.Name != nil && interpreterEnvName.MatchString(assign.Name.Value):
+			interpreterEnv = true
+		default:
 			return false
 		}
 	}
 	words := k.staticWords(call.Args)
-	return readsStdinAsData(words) || k.writesAFileNeverRun(s, words)
+	return (!interpreterEnv && readsStdinAsData(words)) || k.readsAsText(s, call, words, st, interpreterEnv)
 }
 
-// writesAFileNeverRun is true for a bare `cat` of the here-document into a literal file that nothing
-// else in the command runs, sources, copies or hands to git as configuration.
-func (k *walker) writesAFileNeverRun(s *syntax.Stmt, words []string) bool {
-	if !k.root || k.a.file == nil || len(words) != 1 || hasDyn(words[0]) || baseName(words[0]) != "cat" {
-		return false
-	}
-	var target *syntax.Word
-	for _, r := range s.Redirs {
-		if (r.Op == syntax.RdrOut || r.Op == syntax.AppOut || r.Op == syntax.RdrClob) && (r.N == nil || r.N.Value == "1") {
-			target = r.Word
-		}
-	}
-	if target == nil {
-		return false
-	}
-	path := k.staticWords([]*syntax.Word{target})[0]
-	base := baseName(path)
-	if path == "" || hasDyn(path) || strings.ContainsAny(path, "*?[{") || base == "" || base == "." || base == ".." ||
-		strings.HasPrefix(base, ".") || pathHasComponent(path, ".git") || pathHasComponent(path, "hooks") {
-		return false
-	}
-	return k.nothingRuns(s, target)
+// census is what the program holds that could run a file, read once for all its here-documents: a
+// violation nothing excuses, the commands that are not safe (a here-document's own command is excused),
+// and the words that glob or expand (the file a here-document writes is excused).
+type census struct {
+	hard   bool
+	unsafe []*syntax.CallExpr
+	loose  []*syntax.Word
 }
 
-func pathHasComponent(path, name string) bool {
-	for _, part := range strings.Split(path, "/") {
-		if part == name {
-			return true
-		}
+func (k *walker) census() *census {
+	if k.a.census != nil {
+		return k.a.census
 	}
-	return false
-}
-
-// nothingRuns is true when every other command of the program is a reader or git or gh doing one of
-// the plain things (status, log, add, commit, push, pr and issue and the like) with no option that
-// runs a command and nothing but its own words, and no assignment changes what a program runs. The
-// file is not named by anything that could run it, however the name is spelled.
-func (k *walker) nothingRuns(declaring *syntax.Stmt, target *syntax.Word) bool {
-	clean := true
-	judged := map[*syntax.Word]bool{target: true}
+	c := &census{}
+	judged := map[*syntax.Word]bool{}
 	syntax.Walk(k.a.file, func(n syntax.Node) bool {
-		if !clean {
-			return false
-		}
 		switch x := n.(type) {
 		case *syntax.Redirect:
 			if x.Hdoc != nil {
 				judged[x.Hdoc] = true
 			}
+			c.hard = c.hard || !k.keepsToStdDescriptors(x)
+		case *syntax.DeclClause:
+			for _, arg := range x.Args {
+				if arg.Naked && arg.Value != nil {
+					option := k.staticWords([]*syntax.Word{arg.Value})[0]
+					c.hard = c.hard || hasDyn(option) || !strings.HasPrefix(option, "-") || strings.ContainsAny(option, "nI")
+				}
+			}
 		case *syntax.Assign:
-			clean = x.Name == nil || !riskyEnvName.MatchString(x.Name.Value)
+			c.hard = c.hard || (x.Name != nil && riskyEnvName.MatchString(x.Name.Value))
 			if x.Value != nil {
 				judged[x.Value] = true
 			}
@@ -241,20 +283,45 @@ func (k *walker) nothingRuns(declaring *syntax.Stmt, target *syntax.Word) bool {
 			for _, w := range x.Args {
 				judged[w] = true
 			}
-			if declaring != nil && declaring.Cmd == x {
-				return true
-			}
-			if len(x.Args) > 0 {
-				clean = k.safeCommand(k.staticWords(x.Args), len(x.Assigns) == 0)
+			if len(x.Args) > 0 && !k.safeCommand(k.staticWords(x.Args), len(x.Assigns) == 0) {
+				c.unsafe = append(c.unsafe, x)
 			}
 		case *syntax.Word:
-			if !judged[x] {
-				clean = !globbed(x) && !k.expands(x)
+			if !judged[x] && (globbed(x) || k.expands(x)) {
+				c.loose = append(c.loose, x)
 			}
 		}
-		return true
+		return !c.hard
 	})
-	return clean
+	k.a.census = c
+	return c
+}
+
+// nothingRuns is true when every other command of the program is a reader or git or gh doing one of
+// the plain things (status, log, add, commit, push, pr and issue and the like) or an interpreter or
+// filter that cannot take a file for shell, with no option that runs a command and nothing but its own
+// words, no assignment changes what a program runs and no descriptor above 2 is in use. The files the
+// statement writes are not named by anything that could run them, however the name is spelled.
+func (k *walker) nothingRuns(declaring *syntax.Stmt, targets ...*syntax.Word) bool {
+	c := k.census()
+	if c.hard {
+		return false
+	}
+	for _, call := range c.unsafe {
+		if declaring == nil || declaring.Cmd != call {
+			return false
+		}
+	}
+	for _, word := range c.loose {
+		excused := false
+		for _, target := range targets {
+			excused = excused || target == word
+		}
+		if !excused {
+			return false
+		}
+	}
+	return true
 }
 
 // expands is true for a word with a parameter, command or arithmetic expansion or a brace expansion.
@@ -267,7 +334,13 @@ func (k *walker) safeCommand(words []string, noAssignments bool) bool {
 		return false
 	}
 	name := baseName(words[0])
-	if readers[name] {
+	if readers[name] && plainProgram(words[0]) {
+		return true
+	}
+	if name == "command" && len(words) > 1 && !strings.HasPrefix(words[1], "-") {
+		return k.safeCommand(words[1:], noAssignments)
+	}
+	if noAssignments && runsNoShell(words) {
 		return true
 	}
 	for _, w := range words {

@@ -169,7 +169,7 @@ func TestMarkdownBulletsAreProse(t *testing.T) {
 		"a bullet fed to a shell":                    hd("bash ", "* gh pr create --fill"),
 		"a bullet fed to a shell, a push":            hd("bash ", "* git push --no-verify origin HEAD"),
 		"a bullet fed to sh -s":                      hd("sh -s ", "* gh pr create --fill"),
-		"a bullet fed to cat":                        hd("cat ", "* gh pr create --fill"),
+		"a bullet fed to cat, then to a shell":       "cat <<'EOF' | bash\n* gh pr create --fill\nEOF",
 		"a bullet in the standard cat form":          standard(bullets),
 		"a bullet in a gh pr body that is edited":    hd("gh pr edit 3 --body-file - --editor ", "* gh pr create --fill"),
 		"a double star in a commit body":             hd("git commit -F - ", "fix: x\n\n** gh pr create --fill"),
