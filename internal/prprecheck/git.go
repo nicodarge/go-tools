@@ -8,6 +8,7 @@ import (
 	"os"
 	"os/exec"
 	"regexp"
+	"slices"
 	"strconv"
 	"strings"
 	"time"
@@ -25,8 +26,6 @@ var errOutputTooLarge = errors.New("git output too large")
 var hardenedConfig = []string{
 	"core.quotepath=off",
 	"core.attributesFile=" + os.DevNull,
-	"diff.ignoreSubmodules=none",
-	"diff.submodule=short",
 	"diff.relative=false",
 	"grep.column=false",
 }
@@ -48,9 +47,15 @@ type gitRepo struct {
 	// It is empty, and the gitattributes of the checkout apply, before prepare or when git is older
 	// than 2.40.
 	attrSource string
-	// versionOutput is the output of `git version`, read by prepare when empty.
-	versionOutput string
+	// attrGap says why attrSource is empty after prepare: what a finding tells the reader when the
+	// tree holds a .gitattributes.
+	attrGap string
 }
+
+const (
+	attrGapOld     = "this git cannot ignore the .gitattributes of the checkout (it needs 2.40 or newer): a file marked -diff or binary there is not searched for references"
+	attrGapUnknown = "the version of this git could not be read, so the .gitattributes of the checkout were not ignored: a file marked -diff or binary there is not searched for references"
+)
 
 func openRepo(dir string) (*gitRepo, error) {
 	bin, err := exec.LookPath("git")
@@ -60,23 +65,27 @@ func openRepo(dir string) (*gitRepo, error) {
 	return &gitRepo{bin: bin, dir: dir, maxOutput: maxGitOutput}, nil
 }
 
-// prepare finds out what the installed git can do, once the repository exists. A git that cannot
-// read gitattributes from a tree leaves attrSource empty: the caller reports it.
+// prepare finds out what the installed git can do, once the repository exists.
 func (g *gitRepo) prepare(ctx context.Context) error {
-	out := g.versionOutput
-	if out == "" {
-		var err error
-		if out, err = g.output(ctx, "version"); err != nil {
-			return err
-		}
+	out, err := g.output(ctx, "version")
+	if err != nil {
+		return err
 	}
-	m := gitVersionRe.FindStringSubmatch(strings.TrimSpace(out))
+	return g.configure(ctx, out)
+}
+
+// configure sets attrSource from the output of `git version`; a git that cannot read gitattributes
+// from a tree leaves it empty and says why in attrGap.
+func (g *gitRepo) configure(ctx context.Context, versionOutput string) error {
+	g.attrSource, g.attrGap = "", attrGapUnknown
+	m := gitVersionRe.FindStringSubmatch(strings.TrimSpace(versionOutput))
 	if m == nil {
 		return nil
 	}
 	major, _ := strconv.Atoi(m[1])
 	minor, _ := strconv.Atoi(m[2])
 	if major < 2 || major == 2 && minor < 40 {
+		g.attrGap = attrGapOld
 		return nil
 	}
 	id, err := g.output(ctx, "hash-object", "-t", "tree", "--stdin")
@@ -84,7 +93,7 @@ func (g *gitRepo) prepare(ctx context.Context) error {
 		return err
 	}
 	if id = strings.TrimSpace(id); objectIDRe.MatchString(id) {
-		g.attrSource = id
+		g.attrSource, g.attrGap = id, ""
 	}
 	return nil
 }
@@ -205,7 +214,7 @@ type changeSet struct {
 }
 
 func (g *gitRepo) changes(ctx context.Context, base, head string) (changeSet, error) {
-	out, err := g.output(ctx, "diff", "--name-status", "-z", "--no-ext-diff", "--ignore-submodules=none", "--no-relative",
+	out, err := g.output(ctx, "diff", "--name-status", "-z", "--no-ext-diff", "--ignore-submodules=none",
 		"-M", base, head, "--")
 	if err != nil {
 		return changeSet{}, err
@@ -263,10 +272,42 @@ func (g *gitRepo) fileWithin(ctx context.Context, rev, path string, limit int) (
 	return out, true, nil
 }
 
-func (g *gitRepo) patch(ctx context.Context, base, head string) (string, error) {
-	return g.output(ctx, "diff", "--no-color", "--no-ext-diff", "--no-textconv", "--no-renames", "--text",
-		"--ignore-submodules=none", "--submodule=short", "--no-relative", "--unified=0", "--inter-hunk-context=0",
-		"--src-prefix=a/", "--dst-prefix=b/", base, head, "--")
+// patch returns the patch from base to head with no context, read as text whatever git takes the
+// files for. A patch git cannot print that way (over the output cap, or git failing on it) is read
+// again as git prints it by default, which holds `Binary files differ` for a file it takes for
+// binary: the second result then counts those files, whose lines were not read. It is -1 when the
+// first patch was read.
+func (g *gitRepo) patch(ctx context.Context, base, head string) (string, int, error) {
+	args := func(text bool) []string {
+		a := []string{"diff", "--no-color", "--no-ext-diff", "--no-textconv", "--no-renames",
+			"--unified=0", "--inter-hunk-context=0", "--src-prefix=a/", "--dst-prefix=b/"}
+		if text {
+			a = append(a, "--text")
+		}
+		return append(a, base, head, "--")
+	}
+	out, code, err := g.run(ctx, args(true)...)
+	if err == nil && code == 0 {
+		return out, -1, nil
+	}
+	if err != nil && !errors.Is(err, errOutputTooLarge) {
+		return "", 0, err
+	}
+	out, err = g.output(ctx, args(false)...)
+	if err != nil {
+		return "", 0, err
+	}
+	stat, err := g.output(ctx, "diff", "--numstat", "-z", "--no-ext-diff", "--no-textconv", "--no-renames", base, head, "--")
+	if err != nil {
+		return "", 0, err
+	}
+	n := 0
+	for _, rec := range splitNul(stat) {
+		if strings.HasPrefix(rec, "-\t-\t") {
+			n++
+		}
+	}
+	return out, n, nil
 }
 
 type grepHit struct {
@@ -319,6 +360,44 @@ func (g *gitRepo) grep(ctx context.Context, rev, pattern string, extended bool) 
 		hits = append(hits, grepHit{Path: strings.TrimPrefix(parts[0], prefix), Line: n, Text: parts[2]})
 	}
 	return hits, nil
+}
+
+// binaryFiles lists the files of rev, among those the pathspecs name, that `git grep -I` skips as
+// binary: the ones `git grep -a` finds a line in and `git grep -I` does not.
+func (g *gitRepo) binaryFiles(ctx context.Context, rev string, pathspecs []string) ([]string, error) {
+	list := func(mode string) (map[string]bool, error) {
+		args := append([]string{"grep", "-l", "--null", "--no-recurse-submodules", "--full-name", mode, "-e", "", rev, "--"}, pathspecs...)
+		out, code, err := g.run(ctx, args...)
+		if err != nil {
+			return nil, err
+		}
+		if code != 0 && code != 1 {
+			return nil, fmt.Errorf("git grep exited %d", code)
+		}
+		files := map[string]bool{}
+		for _, f := range splitNul(out) {
+			if p, ok := strings.CutPrefix(f, rev+":"); ok {
+				files[p] = true
+			}
+		}
+		return files, nil
+	}
+	text, err := list("-I")
+	if err != nil {
+		return nil, err
+	}
+	all, err := list("-a")
+	if err != nil {
+		return nil, err
+	}
+	var out []string
+	for f := range all {
+		if !text[f] {
+			out = append(out, f)
+		}
+	}
+	slices.Sort(out)
+	return out, nil
 }
 
 type changedLine struct {

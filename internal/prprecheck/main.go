@@ -10,6 +10,7 @@ import (
 	"fmt"
 	"io"
 	"os"
+	"path"
 	"path/filepath"
 	"slices"
 	"strings"
@@ -95,7 +96,11 @@ func Main(args []string, stdout, stderr io.Writer) int {
 	}
 	ctx, cancel := context.WithTimeout(context.Background(), runTimeout)
 	defer cancel()
-	findings, err := runChecks(ctx, g, base, head, body)
+	err = g.prepare(ctx)
+	var findings []finding
+	if err == nil {
+		findings, err = runChecks(ctx, g, base, head, body)
+	}
 	if err != nil {
 		_, _ = fmt.Fprintf(stderr, "pr-precheck: %v\n", err)
 		return exitError
@@ -139,9 +144,6 @@ func readBody(p string) (string, error) {
 
 // runChecks runs every check on the change from base to head and returns the findings in a fixed order.
 func runChecks(ctx context.Context, g *gitRepo, base, head, body string) ([]finding, error) {
-	if err := g.prepare(ctx); err != nil {
-		return nil, err
-	}
 	baseSHA, err := g.resolve(ctx, base)
 	if err != nil {
 		return nil, err
@@ -169,17 +171,20 @@ func runChecks(ctx context.Context, g *gitRepo, base, head, body string) ([]find
 	var out []finding
 	info := parseBody(body, func(seg string) bool { return top[seg] })
 	out = append(out, checkBody(info, cs, tree)...)
-	patch, err := g.patch(ctx, baseSHA, headSHA)
+	patch, unreadBinary, err := g.patch(ctx, baseSHA, headSHA)
 	if err != nil {
 		return nil, err
+	}
+	if unreadBinary >= 0 {
+		out = append(out, finding{Check: checkRemovedUnchecked, Subject: "patch", Message: fmt.Sprintf("the patch could not be read as text: %d changed files that git takes for binary were not read, the names they remove are not checked", unreadBinary)})
 	}
 	removed, err := checkRemoved(ctx, g, baseSHA, headSHA, parsePatch(patch))
 	if err != nil {
 		return nil, err
 	}
 	out = append(out, removed...)
-	if g.attrSource == "" {
-		out = append(out, finding{Check: checkRemovedUnchecked, Subject: "git", Message: "this git cannot ignore the .gitattributes of the checkout (it needs 2.40 or newer): a file marked -diff or binary there is not searched for references"})
+	if g.attrGap != "" && slices.ContainsFunc(slices.Concat(tree, cs.Touched), func(f string) bool { return path.Base(f) == ".gitattributes" }) {
+		out = append(out, finding{Check: checkRemovedUnchecked, Subject: "git", Message: g.attrGap})
 	}
 	for i := range out {
 		out[i].Path = clean(out[i].Path)

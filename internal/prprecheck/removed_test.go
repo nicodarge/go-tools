@@ -692,7 +692,7 @@ func TestNameWithTooManyHitsIsReported(t *testing.T) {
 	base := r.commit("base")
 	r.remove("p/a.go")
 	head := r.commit("head")
-	patch, err := r.g.patch(t.Context(), base, head)
+	patch, _, err := r.g.patch(t.Context(), base, head)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -703,7 +703,8 @@ func TestNameWithTooManyHitsIsReported(t *testing.T) {
 	}
 	r.g.maxOutput = 20
 	got, err = checkRemoved(t.Context(), r.g, base, head, changes)
-	if err != nil || len(got) != 1 || got[0].Check != checkRemovedUnchecked || got[0].Subject != "Load" {
+	if err != nil || len(got) != 2 || got[0].Check != checkRemovedUnchecked || got[0].Subject != "binary-files" ||
+		got[1].Check != checkRemovedUnchecked || got[1].Subject != "Load" {
 		t.Fatalf("a search over the output cap must be reported: %v, %v", got, err)
 	}
 }

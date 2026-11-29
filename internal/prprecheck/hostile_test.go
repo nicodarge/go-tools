@@ -1,6 +1,7 @@
 package prprecheck
 
 import (
+	"cmp"
 	"path/filepath"
 	"reflect"
 	"slices"
@@ -96,6 +97,9 @@ func TestAttributesAndBinaryContentDoNotHideARemovedName(t *testing.T) {
 			head := r.commit("head")
 			res := r.precheck(base, head, "")
 			want := []string{tsv(checkRemovedReferenced, "use.go", 3, "Gone", "func Gone removed at a.go:3 is still referenced")}
+			if strings.Contains(c.newContent, "\x00") {
+				want = append(want, tsv(checkRemovedUnchecked, "a.go", 0, "a.go", "file git takes for binary, not searched: references to removed names in it are not checked"))
+			}
 			if res.code != exitFindings || !reflect.DeepEqual(res.lines(), want) {
 				t.Errorf("code %d\n got %q\nwant %q", res.code, res.lines(), want)
 			}
@@ -236,33 +240,40 @@ func TestPathsThatLookLikeOptionsAndRefs(t *testing.T) {
 	}
 }
 
-// runWithOldGit runs the checks as a git that says it is 2.39 would: it is told no
+// runWithGit runs the checks as a git that says versionOutput would: an old one is told no
 // --attr-source.
-func runWithOldGit(t *testing.T, r *testRepo, base, head, body string) []finding {
+func runWithGit(t *testing.T, r *testRepo, versionOutput, base, head, body string) []finding {
 	t.Helper()
 	g, err := openRepo(r.dir)
 	if err != nil {
 		t.Fatal(err)
 	}
-	g.versionOutput = "git version 2.39.5 (Apple Git-154)\n"
-	got, err := runChecks(t.Context(), g, base, head, body)
-	if err != nil {
+	if err = g.configure(t.Context(), versionOutput); err != nil {
 		t.Fatal(err)
 	}
 	if g.attrSource != "" {
 		t.Fatalf("attrSource = %q", g.attrSource)
 	}
+	got, err := runChecks(t.Context(), g, base, head, body)
+	if err != nil {
+		t.Fatal(err)
+	}
 	return got
 }
 
-var oldGitFinding = finding{
-	Check:   checkRemovedUnchecked,
-	Subject: "git",
-	Message: "this git cannot ignore the .gitattributes of the checkout (it needs 2.40 or newer): a file marked -diff or binary there is not searched for references",
-}
+const (
+	oldGitVersion     = "git version 2.39.5 (Apple Git-154)\n"
+	unreadableVersion = "git: command not found\n"
+)
+
+var (
+	oldGitFinding     = finding{Check: checkRemovedUnchecked, Subject: "git", Message: attrGapOld}
+	unknownGitFinding = finding{Check: checkRemovedUnchecked, Subject: "git", Message: attrGapUnknown}
+)
 
 func TestGitThatCannotIgnoreTheCheckoutAttributesSaysSo(t *testing.T) {
 	r := newTestRepo(t)
+	r.write(".gitattributes", "*.png binary\n")
 	r.write("a.go", "package a\n\nfunc Keep() {}\n")
 	base := r.commit("base")
 	r.write("a.go", "package a\n\nfunc Keep() { println() }\n")
@@ -271,8 +282,36 @@ func TestGitThatCannotIgnoreTheCheckoutAttributesSaysSo(t *testing.T) {
 	if res := r.precheck(base, head, body); res.code != exitClean {
 		t.Fatalf("recent git: %+v", res)
 	}
-	if got := runWithOldGit(t, r, base, head, body); !reflect.DeepEqual(got, []finding{oldGitFinding}) {
-		t.Fatalf("old git: %+v", got)
+	for version, want := range map[string]finding{oldGitVersion: oldGitFinding, unreadableVersion: unknownGitFinding} {
+		if got := runWithGit(t, r, version, base, head, body); !reflect.DeepEqual(got, []finding{want}) {
+			t.Errorf("%q: %+v", version, got)
+		}
+	}
+}
+
+func TestOldGitIsSilentWhereNoGitattributesExist(t *testing.T) {
+	r := newTestRepo(t)
+	r.write("a.go", "package a\n\nfunc Keep() {}\n")
+	base := r.commit("base")
+	r.write("a.go", "package a\n\nfunc Keep() { println() }\n")
+	head := r.commit("head")
+	for _, version := range []string{oldGitVersion, unreadableVersion} {
+		if got := runWithGit(t, r, version, base, head, "## Changes\n- `a.go`: print\n"); len(got) != 0 {
+			t.Errorf("%q: %+v", version, got)
+		}
+	}
+}
+
+func TestOldGitSaysSoWhenTheDiffRemovesTheGitattributes(t *testing.T) {
+	r := newTestRepo(t)
+	r.write("nested/.gitattributes", "*.go -diff\n")
+	r.write("a.go", "package a\n\nfunc Keep() {}\n")
+	base := r.commit("base")
+	r.remove("nested/.gitattributes")
+	head := r.commit("head")
+	got := runWithGit(t, r, oldGitVersion, base, head, "")
+	if !slices.Contains(got, oldGitFinding) {
+		t.Errorf("%+v", got)
 	}
 }
 
@@ -285,14 +324,95 @@ func TestDiffIsReadWhateverTheAttributesSayWithAnOldGit(t *testing.T) {
 	r.write("a.go", "package a\n")
 	head := r.commit("head")
 	want := []finding{
-		oldGitFinding,
 		{Check: checkRemovedReferenced, Path: "use.go", Line: 3, Subject: "Gone", Message: "func Gone removed at a.go:3 is still referenced"},
+		oldGitFinding,
+		{Check: checkRemovedUnchecked, Path: "a.go", Subject: "a.go", Message: "file git takes for binary, not searched: references to removed names in it are not checked"},
 	}
-	got := runWithOldGit(t, r, base, head, "")
-	slices.SortFunc(got, func(a, b finding) int { return strings.Compare(a.Check, b.Check) })
-	slices.SortFunc(want, func(a, b finding) int { return strings.Compare(a.Check, b.Check) })
+	got := runWithGit(t, r, oldGitVersion, base, head, "")
+	slices.SortFunc(got, func(a, b finding) int {
+		return cmp.Or(strings.Compare(a.Check, b.Check), strings.Compare(a.Path, b.Path))
+	})
 	if !reflect.DeepEqual(got, want) {
 		t.Fatalf("got %+v\nwant %+v", got, want)
+	}
+}
+
+func TestPatchTooLargeAsTextIsReadAsGitPrintsIt(t *testing.T) {
+	r := newTestRepo(t)
+	r.write("a.go", "package a\n\nfunc Gone() {}\n")
+	r.write("use.go", "package a\n\nfunc use() { Gone() }\n")
+	r.write("blob.bin", strings.Repeat("\x00one\n", 20000))
+	r.write("other.bin", strings.Repeat("\x00two\n", 20000))
+	base := r.commit("base")
+	r.write("a.go", "package a\n")
+	r.write("blob.bin", strings.Repeat("\x00three\n", 20000))
+	r.write("other.bin", strings.Repeat("\x00four\n", 20000))
+	head := r.commit("head")
+	g, err := openRepo(r.dir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err = g.prepare(t.Context()); err != nil {
+		t.Fatal(err)
+	}
+	g.maxOutput = 100 << 10
+	got, err := runChecks(t.Context(), g, base, head, "")
+	if err != nil {
+		t.Fatal(err)
+	}
+	want := []finding{
+		{Check: checkRemovedReferenced, Path: "use.go", Line: 3, Subject: "Gone", Message: "func Gone removed at a.go:3 is still referenced"},
+		{Check: checkRemovedUnchecked, Subject: "patch", Message: "the patch could not be read as text: 2 changed files that git takes for binary were not read, the names they remove are not checked"},
+	}
+	if !reflect.DeepEqual(got, want) {
+		t.Fatalf("got %+v\nwant %+v", got, want)
+	}
+}
+
+func TestSourceFileGitTakesForBinaryIsReported(t *testing.T) {
+	r := newTestRepo(t)
+	r.write("a.go", "package a\n\nfunc Gone() {}\n")
+	r.write("use.go", "package a\n\nfunc use() { Gone() }\n\x00")
+	r.write("empty.py", "")
+	r.write("vendor/x/v.go", "\x00\n")
+	r.write("pic.png", "\x00\n")
+	r.write("nested/deep/run.sh", "echo\n\x00\n")
+	r.write("ok.yaml", "a: b\n")
+	base := r.commit("base")
+	r.write("a.go", "package a\n")
+	head := r.commit("head")
+	res := r.precheck(base, head, "")
+	msg := "file git takes for binary, not searched: references to removed names in it are not checked"
+	want := []string{
+		tsv(checkRemovedUnchecked, "nested/deep/run.sh", 0, "nested/deep/run.sh", msg),
+		tsv(checkRemovedUnchecked, "use.go", 0, "use.go", msg),
+	}
+	if res.code != exitFindings || !reflect.DeepEqual(res.lines(), want) {
+		t.Errorf("code %d\n got %q\nwant %q", res.code, res.lines(), want)
+	}
+}
+
+func TestBinaryFilesAreNotListedWhenNothingIsRemoved(t *testing.T) {
+	r := newTestRepo(t)
+	r.write("a.go", "package a\n\x00")
+	base := r.commit("base")
+	r.write("b.txt", "x\n")
+	head := r.commit("head")
+	if res := r.precheck(base, head, ""); res.code != exitClean {
+		t.Fatalf("%+v", res)
+	}
+}
+
+func TestSourceSuffixesAreTheLanguagesOfLangOf(t *testing.T) {
+	for _, suffix := range sourceSuffixes {
+		if langOf("dir/name"+suffix) == langAny {
+			t.Errorf("%s is no language of langOf", suffix)
+		}
+	}
+	for _, name := range []string{"x.txt", "x.md", "x.sh.sample", "x.gox"} {
+		if langOf(name) != langAny {
+			t.Errorf("%s has a language", name)
+		}
 	}
 }
 
@@ -311,8 +431,7 @@ func TestAttrSourceNeedsGit240(t *testing.T) {
 		if err != nil {
 			t.Fatal(err)
 		}
-		g.versionOutput = out
-		if err := g.prepare(t.Context()); err != nil {
+		if err := g.configure(t.Context(), out); err != nil {
 			t.Fatal(err)
 		}
 		if got := g.attrSource != ""; got != want {

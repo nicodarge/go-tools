@@ -63,6 +63,11 @@ func checkRemoved(ctx context.Context, g *gitRepo, base, head string, changes []
 		r.note("", "removed-names", fmt.Sprintf("the diff removes %d names, only the first %d in alphabetical order were searched", len(names), maxNames))
 		names = names[:maxNames]
 	}
+	if len(names) > 0 {
+		if err := noteBinaryFiles(ctx, r); err != nil {
+			return nil, err
+		}
+	}
 	var out []finding
 	for _, n := range names {
 		if err := ctx.Err(); err != nil {
@@ -78,6 +83,32 @@ func checkRemoved(ctx context.Context, g *gitRepo, base, head string, changes []
 		out = append(out, f)
 	}
 	return out, nil
+}
+
+// sourceSuffixes are the file name endings langOf gives a language.
+var sourceSuffixes = []string{".go", ".py", ".sh", ".bash", ".sh.epp", ".pp", ".yaml", ".yml", ".eyaml"}
+
+// noteBinaryFiles reports the files of a language the search reads that `git grep -I` skips as
+// binary (a NUL byte in a source file is enough): a reference in one would go unreported.
+func noteBinaryFiles(ctx context.Context, r *refReader) error {
+	specs := make([]string, len(sourceSuffixes))
+	for i, suffix := range sourceSuffixes {
+		specs[i] = ":(top,glob)**/*" + suffix
+	}
+	files, err := r.g.binaryFiles(ctx, r.head, specs)
+	if errors.Is(err, errOutputTooLarge) {
+		r.note("", "binary-files", fmt.Sprintf("the list of files git takes for binary is over %d bytes: the files that are were not reported", r.g.maxOutput))
+		return nil
+	}
+	if err != nil {
+		return err
+	}
+	for _, f := range files {
+		if !skippedPath(f) && langOf(f) != langAny {
+			r.note(f, f, "file git takes for binary, not searched: references to removed names in it are not checked")
+		}
+	}
+	return nil
 }
 
 // blocksAt reads the file at rev, only when one of the lines starts with a tab (the shape of a
