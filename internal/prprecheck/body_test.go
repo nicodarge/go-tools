@@ -349,6 +349,9 @@ func TestHasWord(t *testing.T) {
 		{"(see below)", true},
 		{"the use, then", true},
 		{"renames `see` to x", false},
+		{"is see/use.", true},
+		{"a/b/c\tuse/y", true},
+		{"a/b/c\nuse/y", true},
 	}
 	for _, c := range cases {
 		if got := hasWord(referenceWordRe, c.text); got != c.want {
