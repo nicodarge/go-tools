@@ -2,6 +2,7 @@ package prreviewguard
 
 import (
 	"regexp"
+	"strconv"
 	"strings"
 )
 
@@ -286,7 +287,8 @@ var joinedLiterals = regexp.MustCompile(`["'](?:\s|\\\n|#[^\n]*\n)*\+?(?:\s|\\\n
 // word is the syntax of the language, not a way to spell a command, and a command computed by the
 // program itself is not read, as in the program of `python3 -c`.
 func mentionsProgram(command string) bool {
-	for _, text := range []string{command, joinedLiterals.ReplaceAllString(command, "")} {
+	decoded := stringEscape.ReplaceAllStringFunc(command, decodeEscape)
+	for _, text := range []string{command, joinedLiterals.ReplaceAllString(command, ""), decoded, joinedLiterals.ReplaceAllString(decoded, "")} {
 		if programWords(hintText(text)) {
 			return true
 		}
@@ -312,4 +314,22 @@ func programWords(flat string) bool {
 		}
 	}
 	return globSpelled(flat)
+}
+
+var stringEscape = regexp.MustCompile(`\\(?:x[0-9a-fA-F]{2}|u[0-9a-fA-F]{4}|u\{[0-9a-fA-F]{1,6}\}|[0-7]{1,3})`)
+
+// decodeEscape is the character a \xNN, \uNNNN, \u{N} or octal escape of a string literal stands for.
+func decodeEscape(escape string) string {
+	digits, base := escape[1:], 16
+	switch {
+	case digits[0] == 'x' || digits[0] == 'u':
+		digits = strings.Trim(digits[1:], "{}")
+	default:
+		base = 8
+	}
+	value, err := strconv.ParseInt(digits, base, 32)
+	if err != nil {
+		return escape
+	}
+	return string(rune(value))
 }

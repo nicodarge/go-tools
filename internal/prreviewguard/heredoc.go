@@ -256,7 +256,7 @@ var arithmeticAssignment = regexp.MustCompile(`(?:^|[^=!<>])(?:[-+*/%&|^]|<<|>>)
 // assigns a variable built at run time or one that swaps (see namesAVariableThatSwaps); the text that
 // only reads or compares is not one.
 func arithmeticSwaps(text string) bool {
-	return arithmeticAssignment.MatchString(text) && (strings.ContainsAny(text, "$`") || namesAVariableThatSwaps([]string{text}))
+	return arithmeticAssignment.MatchString(text) && (strings.ContainsAny(strings.TrimLeft(text, "$"), "$`") || namesAVariableThatSwaps([]string{text}))
 }
 
 // assignsByExpansion is true for a ${name=word} or ${name:=word} that assigns a variable that swaps.
