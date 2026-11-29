@@ -20,6 +20,22 @@ const (
 
 var errOutputTooLarge = errors.New("git output too large")
 
+// hardenedConfig is set on every git command, over the configuration of the repository under
+// review, so that it cannot change what the commands read or how they print it.
+var hardenedConfig = []string{
+	"core.quotepath=off",
+	"core.attributesFile=" + os.DevNull,
+	"diff.ignoreSubmodules=none",
+	"diff.submodule=short",
+	"diff.relative=false",
+	"grep.column=false",
+}
+
+var (
+	gitVersionRe = regexp.MustCompile(`^git version (\d+)\.(\d+)`)
+	objectIDRe   = regexp.MustCompile(`^[0-9a-f]{40}([0-9a-f]{24})?$`)
+)
+
 // gitRepo runs read-only git commands in a repository. Arguments reach git as an argument vector,
 // never through a shell.
 type gitRepo struct {
@@ -27,6 +43,13 @@ type gitRepo struct {
 	dir string
 	// maxOutput caps the standard output of one git command.
 	maxOutput int
+	// attrSource is the empty tree, which git reads gitattributes from instead of the checkout (a
+	// `-diff` or `binary` attribute of the tree under review would hide a file from `git grep -I`).
+	// It is empty, and the gitattributes of the checkout apply, before prepare or when git is older
+	// than 2.40.
+	attrSource string
+	// versionOutput is the output of `git version`, read by prepare when empty.
+	versionOutput string
 }
 
 func openRepo(dir string) (*gitRepo, error) {
@@ -35,6 +58,35 @@ func openRepo(dir string) (*gitRepo, error) {
 		return nil, fmt.Errorf("git not found: %w", err)
 	}
 	return &gitRepo{bin: bin, dir: dir, maxOutput: maxGitOutput}, nil
+}
+
+// prepare finds out what the installed git can do, once the repository exists. A git that cannot
+// read gitattributes from a tree leaves attrSource empty: the caller reports it.
+func (g *gitRepo) prepare(ctx context.Context) error {
+	out := g.versionOutput
+	if out == "" {
+		var err error
+		if out, err = g.output(ctx, "version"); err != nil {
+			return err
+		}
+	}
+	m := gitVersionRe.FindStringSubmatch(strings.TrimSpace(out))
+	if m == nil {
+		return nil
+	}
+	major, _ := strconv.Atoi(m[1])
+	minor, _ := strconv.Atoi(m[2])
+	if major < 2 || major == 2 && minor < 40 {
+		return nil
+	}
+	id, err := g.output(ctx, "hash-object", "-t", "tree", "--stdin")
+	if err != nil {
+		return err
+	}
+	if id = strings.TrimSpace(id); objectIDRe.MatchString(id) {
+		g.attrSource = id
+	}
+	return nil
 }
 
 type capWriter struct {
@@ -65,11 +117,18 @@ func (g *gitRepo) runCapped(ctx context.Context, limit int, args ...string) (str
 	out := &capWriter{max: limit}
 	var stderr capWriter
 	stderr.max = 1 << 16
-	argv := append([]string{"git", "-C", g.dir, "--no-pager", "-c", "core.quotepath=off"}, args...)
+	argv := []string{"git", "-C", g.dir, "--no-pager", "--no-replace-objects"}
+	if g.attrSource != "" {
+		argv = append(argv, "--attr-source="+g.attrSource)
+	}
+	for _, c := range hardenedConfig {
+		argv = append(argv, "-c", c)
+	}
+	argv = append(argv, args...)
 	cmd := &exec.Cmd{
 		Path:   g.bin,
 		Args:   argv,
-		Env:    append(os.Environ(), "GIT_TERMINAL_PROMPT=0", "GIT_OPTIONAL_LOCKS=0", "LC_ALL=C"),
+		Env:    append(os.Environ(), "GIT_TERMINAL_PROMPT=0", "GIT_OPTIONAL_LOCKS=0", "GIT_ATTR_NOSYSTEM=1", "LC_ALL=C"),
 		Stdout: out,
 		Stderr: &stderr,
 	}
@@ -146,7 +205,8 @@ type changeSet struct {
 }
 
 func (g *gitRepo) changes(ctx context.Context, base, head string) (changeSet, error) {
-	out, err := g.output(ctx, "diff", "--name-status", "-z", "--no-ext-diff", "-M", base, head, "--")
+	out, err := g.output(ctx, "diff", "--name-status", "-z", "--no-ext-diff", "--ignore-submodules=none", "--no-relative",
+		"-M", base, head, "--")
 	if err != nil {
 		return changeSet{}, err
 	}
@@ -176,7 +236,7 @@ func (g *gitRepo) changes(ctx context.Context, base, head string) (changeSet, er
 }
 
 func (g *gitRepo) treeFiles(ctx context.Context, rev string, recursive bool) ([]string, error) {
-	args := []string{"ls-tree", "--name-only", "-z"}
+	args := []string{"ls-tree", "--name-only", "-z", "--full-tree"}
 	if recursive {
 		args = append(args, "-r")
 	}
@@ -204,8 +264,9 @@ func (g *gitRepo) fileWithin(ctx context.Context, rev, path string, limit int) (
 }
 
 func (g *gitRepo) patch(ctx context.Context, base, head string) (string, error) {
-	return g.output(ctx, "diff", "--no-color", "--no-ext-diff", "--no-textconv", "--no-renames",
-		"--unified=0", "--src-prefix=a/", "--dst-prefix=b/", base, head, "--")
+	return g.output(ctx, "diff", "--no-color", "--no-ext-diff", "--no-textconv", "--no-renames", "--text",
+		"--ignore-submodules=none", "--submodule=short", "--no-relative", "--unified=0", "--inter-hunk-context=0",
+		"--src-prefix=a/", "--dst-prefix=b/", base, head, "--")
 }
 
 type grepHit struct {
@@ -221,8 +282,8 @@ func (g *gitRepo) grep(ctx context.Context, rev, pattern string, extended bool) 
 	if extended {
 		mode = []string{"-E"}
 	}
-	args := append([]string{"grep", "-n", "-I", "--null", "--no-color", "--no-recurse-submodules"}, mode...)
-	out, code, err := g.run(ctx, append(args, "-e", pattern, rev, "--")...)
+	args := append([]string{"grep", "-n", "-I", "--null", "--no-color", "--no-recurse-submodules", "--full-name"}, mode...)
+	out, code, err := g.run(ctx, append(args, "-e", pattern, rev, "--", ":(top)")...)
 	if err != nil {
 		return nil, err
 	}

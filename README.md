@@ -354,6 +354,18 @@ The findings are advisory hints, never verdicts: they come from heuristics, and 
 
 The two `unchecked` checks are findings, not warnings: they make the exit code `1`, so a bound never turns into silence.
 
+### What the repository under review controls
+
+The tree and the configuration of the repository under review are untrusted input to every git command, and none of them changes what is read:
+
+- Every command runs with `--no-replace-objects` (a replace ref cannot swap the commit or the blobs read), and with `core.attributesFile`, `diff.ignoreSubmodules`, `diff.submodule`, `diff.relative` and `grep.column` set on the command line over the repository's own values.
+- The diffs pass `--ignore-submodules=none`, so a gitlink change is seen whatever `ignore = all` a `.gitmodules` or the configuration says; `--submodule=short`, `--no-relative` and `--inter-hunk-context=0`, so the output has one shape; and `--no-ext-diff` and `--no-textconv`. The patch is read with `--text`: a file that git takes for binary (a NUL byte in its first 8000 bytes, or a `-diff`/`binary` attribute) is read line by line instead of reported as `Binary files differ`, so a change to a binary file is as large in the patch as the file; a patch over 128 MiB is a git failure.
+- Git reads `.gitattributes` from the empty tree (`--attr-source`), not from the checkout, so a `-diff` or `binary` attribute cannot hide a file from the reference search (`git grep -I` skips what the attributes call binary). `info/attributes` of the repository is still read. A git older than 2.40 cannot do this: the run goes on with the attributes of the checkout and reports a `removed-unchecked` finding whose subject is `git`.
+- `ls-tree` and `grep` cover the whole tree, and the diffs print paths from its root, whatever directory `--repo` is.
+- A file with a NUL byte is still not searched for references: it counts as binary for `git grep -I`.
+
+`.mailmap` and `export-ignore` are not read by `diff`, `grep`, `ls-tree`, `cat-file` or `rev-parse`, and a sparse checkout does not narrow them: they read the objects of two revisions, not the working tree.
+
 ### Body against diff
 
 The Changes list is the bullets under a heading or a bold line reading `Changes`, `Changes made`, `File changes`, `What`, `What changed`, `Files`, `Files changed`, `Changed files`, `Summary of changes` or `Modifications`; a body without one gets neither check. Fenced code and HTML comments are ignored.

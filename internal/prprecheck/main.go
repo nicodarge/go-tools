@@ -139,6 +139,9 @@ func readBody(p string) (string, error) {
 
 // runChecks runs every check on the change from base to head and returns the findings in a fixed order.
 func runChecks(ctx context.Context, g *gitRepo, base, head, body string) ([]finding, error) {
+	if err := g.prepare(ctx); err != nil {
+		return nil, err
+	}
 	baseSHA, err := g.resolve(ctx, base)
 	if err != nil {
 		return nil, err
@@ -175,6 +178,9 @@ func runChecks(ctx context.Context, g *gitRepo, base, head, body string) ([]find
 		return nil, err
 	}
 	out = append(out, removed...)
+	if g.attrSource == "" {
+		out = append(out, finding{Check: checkRemovedUnchecked, Subject: "git", Message: "this git cannot ignore the .gitattributes of the checkout (it needs 2.40 or newer): a file marked -diff or binary there is not searched for references"})
+	}
 	for i := range out {
 		out[i].Path = clean(out[i].Path)
 		out[i].Subject = clean(out[i].Subject)
