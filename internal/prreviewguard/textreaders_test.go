@@ -89,7 +89,7 @@ func TestInterpretersAndFiltersReadHeredocsAsData(t *testing.T) {
 		"a file written, then command grep":               doc("cat > @tmp@/c.txt", proseBody) + "\ncommand grep it @tmp@/c.txt" + openAfter,
 		"a file written, then node":                       doc("cat > @tmp@/c.js", jsBody) + "\nnode @tmp@/c.js" + openAfter,
 		"systemd-run with limits": doc("systemd-run --user --scope -q --slice=app-claude.slice -p MemoryMax=2G -p MemorySwapMax=0 "+
-			"-p TasksMax=800 -p OOMPolicy=kill timeout 300 python3 -I -", pyBody) + openAfter,
+			"-p TasksMax=800 -p OOMPolicy=kill -p RuntimeMaxSec=330 timeout 300 python3 -I -", pyBody) + openAfter,
 	}, "@reviewed@", allowed, "")
 }
 
@@ -205,8 +205,6 @@ func TestHeredocsThatReachAShellAreStillCode(t *testing.T) {
 		"tee of a variable":                                doc("tee \"$F\"", proseBody) + openAfter,
 		"cat with an argument":                             doc("cat f", proseBody) + openAfter,
 		"a bullet fed to cat and a shell":                  dd("cat", " | bash", "* gh pr create --fill"),
-		"python3 and a later shell":                        doc("python3 -", pyBody) + "\nbash x.sh" + openAfter,
-		"python3 and a later script":                       doc("python3 -", pyBody) + "\n./x.sh" + openAfter,
 		"cat and a later copy":                             doc("cat", proseBody) + "\ncp a b" + openAfter,
 		"jq and a later chmod":                             doc("jq .a", jsonBody) + "\nchmod +x f" + openAfter,
 		"exec to a process substitution":                   "exec > >(sh)\n" + doc("python3 -", pyBody) + openAfter,

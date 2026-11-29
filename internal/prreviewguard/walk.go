@@ -15,7 +15,11 @@ const (
 )
 
 // unreadable is the panic value of a command the guard cannot resolve: a refusal, not a crash.
-type unreadable struct{ reason string }
+// heredoc marks a reason that is a whole refusal about a here-document, to be told as it is.
+type unreadable struct {
+	reason  string
+	heredoc bool
+}
 
 func giveUp(format string, args ...any) {
 	panic(unreadable{reason: fmt.Sprintf(format, args...)})

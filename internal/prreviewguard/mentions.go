@@ -166,3 +166,131 @@ func mentions(command string) bool {
 	}
 	return false
 }
+
+// triggerWords are the words a glob in the text of a program may stand for: the ones that open a pull
+// request, push, or go around the hooks.
+var triggerWords = []string{"gh", "git", "hub", "pr", "create", "new", "ready", "push", "send-pack", "api", "pulls", "graphql",
+	"--no-verify", "--no-verif", "--no-veri", "--no-ver", "--no-ve", "--no-v"}
+
+var globToken = regexp.MustCompile(`[A-Za-z0-9_*?\[\]!^-]+`)
+
+const maxGlobToken = 48
+
+// globMatches is true when pattern, a word with `*`, `?` and `[...]` in it, can expand to word.
+func globMatches(pattern, word string) bool {
+	px, wx, star, mark := 0, 0, -1, 0
+	for wx < len(word) {
+		if px < len(pattern) {
+			switch c := pattern[px]; c {
+			case '*':
+				star, mark = px, wx
+				px++
+				continue
+			case '?':
+				px++
+				wx++
+				continue
+			case '[':
+				if end, ok := classEnd(pattern, px); ok {
+					if inClass(pattern[px+1:end], word[wx]) {
+						px, wx = end+1, wx+1
+						continue
+					}
+				} else if c == word[wx] {
+					px++
+					wx++
+					continue
+				}
+			default:
+				if c == word[wx] {
+					px++
+					wx++
+					continue
+				}
+			}
+		}
+		if star < 0 {
+			return false
+		}
+		mark++
+		px, wx = star+1, mark
+	}
+	for px < len(pattern) && pattern[px] == '*' {
+		px++
+	}
+	return px == len(pattern)
+}
+
+// classEnd is the index of the `]` that closes the bracket expression that opens at pattern[open].
+func classEnd(pattern string, open int) (int, bool) {
+	index := open + 1
+	if index < len(pattern) && (pattern[index] == '!' || pattern[index] == '^') {
+		index++
+	}
+	if index < len(pattern) && pattern[index] == ']' {
+		index++
+	}
+	for ; index < len(pattern); index++ {
+		if pattern[index] == ']' {
+			return index, true
+		}
+	}
+	return 0, false
+}
+
+func inClass(class string, c byte) bool {
+	negated := class != "" && (class[0] == '!' || class[0] == '^')
+	if negated {
+		class = class[1:]
+	}
+	found := false
+	for index := 0; index < len(class); index++ {
+		if index+2 < len(class) && class[index+1] == '-' {
+			found = found || (class[index] <= c && c <= class[index+2])
+			index += 2
+			continue
+		}
+		found = found || class[index] == c
+	}
+	return found != negated
+}
+
+// globSpelled is true for a word of the text that is a glob and can expand to one of the triggerWords:
+// `p?sh`, `g[i]t`, `cr*e`. A word that only has a glob character in it, as the code of a program has
+// them, expands to none.
+func globSpelled(flat string) bool {
+	for _, token := range globToken.FindAllString(flat, -1) {
+		if len(token) > maxGlobToken || !strings.ContainsAny(token, "*?[") || strings.Trim(token, "*?[]!^") == "" {
+			continue
+		}
+		for _, word := range triggerWords {
+			if globMatches(strings.ToLower(token), word) {
+				return true
+			}
+		}
+	}
+	return false
+}
+
+// mentionsProgram is mentions for the text of a program in a language other than shell (what an
+// interpreter reads from a here-document), apart from the push words, which the caller looks for in every
+// text: the words it spells, as above, a gh or an api call next to a
+// `$` or a backtick on one line (a command built from the environment), and a glob that spells one of the
+// trigger words. A `[`, a `{`, a `?` or a `*` next to a git or gh word is the syntax of that language,
+// not a way to spell a command, and a command computed by the program itself is not read, as in the
+// program of `python3 -c`.
+func mentionsProgram(command string) bool {
+	flat := hintText(command)
+	switch {
+	case mentionsPullRequest(flat), wordSendPack.MatchString(flat):
+		return true
+	case wordAlias.MatchString(flat) && wordGH.MatchString(flat), wordGit.MatchString(flat) && configHint.MatchString(flat):
+		return true
+	}
+	for _, segment := range segmentSplit.Split(flat, -1) {
+		if dynamicChars.MatchString(segment) && (wordGH.MatchString(segment) || wordAPI.MatchString(segment)) {
+			return true
+		}
+	}
+	return globSpelled(flat)
+}

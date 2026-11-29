@@ -1,6 +1,7 @@
 package prreviewguard
 
 import (
+	"fmt"
 	"regexp"
 	"strings"
 
@@ -19,6 +20,10 @@ import (
 // it likely to run.
 
 const heredocAdvice = "put the text in a file and pass it with --body-file or -F instead of a heredoc"
+
+// heredocElsewhere is the way out for a here-document that does not parse, handed to a command that is
+// not git or gh: the guard cannot read it next to a pull request or a push, so the two are separated.
+const heredocElsewhere = "send the here-document in a call of its own, or write its text to a file and pass the file"
 
 var (
 	dataFlagsGit     = []string{"-F", "--file"}
@@ -224,25 +229,41 @@ func namesBuiltinThatSwaps(words []string) bool {
 	return false
 }
 
-// readsAsData is true when the here-documents and here-strings of s are, as far as the command shows,
-// data for its command.
-func (k *walker) readsAsData(s *syntax.Stmt, st *state) bool {
-	call, ok := s.Cmd.(*syntax.CallExpr)
-	if !ok || len(call.Args) == 0 || k.a.shadowed || (st != nil && (st.gitAlias || st.gitCfg)) {
-		return false
+// receiver is the command of a statement whose here-documents are being judged, with its words, when it
+// is a plain call the guard may read them for: a program that shadows names, an assignment that changes
+// what a program runs and a git alias or configuration set earlier all make it a command that may be
+// anything. interpreterEnv is true when an assignment in front is one only an interpreter may have.
+func (k *walker) receiver(s *syntax.Stmt, st *state) (call *syntax.CallExpr, words []string, interpreterEnv bool, ok bool) {
+	call, isCall := s.Cmd.(*syntax.CallExpr)
+	if !isCall || len(call.Args) == 0 || k.a.shadowed || (st != nil && (st.gitAlias || st.gitCfg)) {
+		return nil, nil, false, false
 	}
-	interpreterEnv := false
 	for _, assign := range call.Assigns {
 		switch {
 		case assign.Name != nil && dataEnvName.MatchString(assign.Name.Value):
 		case assign.Name != nil && interpreterEnvName.MatchString(assign.Name.Value):
 			interpreterEnv = true
 		default:
-			return false
+			return nil, nil, false, false
 		}
 	}
-	words := k.staticWords(call.Args)
-	return (!interpreterEnv && readsStdinAsData(words)) || k.readsAsText(s, call, words, st, interpreterEnv)
+	return call, k.staticWords(call.Args), interpreterEnv, true
+}
+
+// readsAsData is true when the here-documents and here-strings of s are, as far as the command shows,
+// data for its command.
+func (k *walker) readsAsData(s *syntax.Stmt, st *state) bool {
+	call, words, interpreterEnv, ok := k.receiver(s, st)
+	return ok && ((!interpreterEnv && readsStdinAsData(words)) || k.readsAsText(s, call, words, st, interpreterEnv))
+}
+
+// runsExec is true for an exec, also behind builtin and command: it hands its redirections, which may
+// lead to a shell, to every command after it.
+func runsExec(words []string) bool {
+	for len(words) > 0 && (words[0] == "builtin" || words[0] == "command") {
+		words = words[1:]
+	}
+	return len(words) > 0 && !hasDyn(words[0]) && baseName(words[0]) == "exec"
 }
 
 // census is what the program holds that could run a file, read once for all its here-documents: a
@@ -252,6 +273,11 @@ type census struct {
 	hard   bool
 	unsafe []*syntax.CallExpr
 	loose  []*syntax.Word
+	// rewired is true when a command could send what another prints, or reads, somewhere a shell is: a
+	// descriptor above 2 or in a variable, a read-write redirect, an exec. swaps is true when a
+	// declaration may make a name stand for another (a nameref). Both are part of hard, which also holds
+	// the assignments to the names that change what a program runs.
+	rewired, swaps bool
 }
 
 func (k *walker) census() *census {
@@ -266,12 +292,12 @@ func (k *walker) census() *census {
 			if x.Hdoc != nil {
 				judged[x.Hdoc] = true
 			}
-			c.hard = c.hard || !k.keepsToStdDescriptors(x)
+			c.rewired = c.rewired || !k.keepsToStdDescriptors(x)
 		case *syntax.DeclClause:
 			for _, arg := range x.Args {
 				if arg.Naked && arg.Value != nil {
 					option := k.staticWords([]*syntax.Word{arg.Value})[0]
-					c.hard = c.hard || hasDyn(option) || !strings.HasPrefix(option, "-") || strings.ContainsAny(option, "nI")
+					c.swaps = c.swaps || hasDyn(option) || !strings.HasPrefix(option, "-") || strings.ContainsAny(option, "nI")
 				}
 			}
 		case *syntax.Assign:
@@ -286,13 +312,15 @@ func (k *walker) census() *census {
 			if len(x.Args) > 0 && !k.safeCommand(k.staticWords(x.Args), len(x.Assigns) == 0) {
 				c.unsafe = append(c.unsafe, x)
 			}
+			c.rewired = c.rewired || (len(x.Args) > 0 && runsExec(k.staticWords(x.Args)))
 		case *syntax.Word:
 			if !judged[x] && (globbed(x) || k.expands(x)) {
 				c.loose = append(c.loose, x)
 			}
 		}
-		return !c.hard
+		return true
 	})
+	c.hard = c.hard || c.rewired || c.swaps
 	k.a.census = c
 	return c
 }
@@ -379,6 +407,24 @@ func hasPrefixAny(word string, prefixes []string) bool {
 	return false
 }
 
+// takesMessages is true when the here-documents of s feed a text that a file could carry with -F or
+// --body-file: the statement's command is git or gh, behind the wrappers that run it as it is, or the
+// statement is substituted into the words of one (`git commit -m "$(cat <<'EOF' ...)"`).
+func (k *walker) takesMessages(s *syntax.Stmt) bool {
+	for node := syntax.Node(s.Cmd); node != nil; node = k.a.parentOf(node) {
+		call, ok := node.(*syntax.CallExpr)
+		if !ok || len(call.Args) == 0 {
+			continue
+		}
+		words := k.staticWords(call.Args)
+		words = words[wrapperLength(words):]
+		if len(words) > 0 && !hasDyn(words[0]) && (baseName(words[0]) == "git" || baseName(words[0]) == "gh") {
+			return true
+		}
+	}
+	return false
+}
+
 // stdinBodies reads the text that the here-documents and here-strings of s hand to its command.
 func (k *walker) stdinBodies(s *syntax.Stmt, st *state) {
 	var bodies []*syntax.Redirect
@@ -390,16 +436,36 @@ func (k *walker) stdinBodies(s *syntax.Stmt, st *state) {
 	if len(bodies) == 0 {
 		return
 	}
-	data := k.readsAsData(s, st)
+	reading := bodyReading{data: k.readsAsData(s, st), messages: k.takesMessages(s)}
+	reading.program = !reading.data && k.readsAsProgram(s, st)
 	for _, r := range bodies {
-		k.readAsShell(r, st, data)
+		k.readAsShell(r, st, reading)
 	}
+}
+
+// bodyReading is what the command that gets a here-document makes of its text: data (the program around
+// it is closed), the program of an interpreter of another language than shell, or what it may be, shell;
+// and whether the command is one a message file can replace the here-document for.
+type bodyReading struct{ data, program, messages bool }
+
+// cannotRead is the refusal for a text that does not parse: a command that takes messages is told to
+// use a file for it, any other to keep the here-document out of a call that mentions a pull request or a
+// push, since the call holds neither a message nor a pull request body.
+func (b bodyReading) cannotRead(err error) {
+	switch {
+	case b.messages:
+		giveUp("a here-document or here-string that may be run as a script does not parse (%v); %s", err, heredocAdvice)
+	case b.program:
+		panic(unreadable{reason: fmt.Sprintf("a here-document of this command does not parse as shell (%v), and mentions a pull request or a push around the hooks; %s.", err, heredocElsewhere), heredoc: true})
+	}
+	panic(unreadable{reason: fmt.Sprintf("a here-document of this command that may be run as a script does not parse (%v); %s.", err, heredocElsewhere), heredoc: true})
 }
 
 // readAsShell reads the text of one here-document or here-string as the shell script it may be: any
 // pull request or push around the hooks in it is refused, and so is a heredoc that does not parse
-// unless its command takes it as data.
-func (k *walker) readAsShell(r *syntax.Redirect, st *state, data bool) {
+// unless its command takes it as data. A body that is the program of an interpreter is refused when it
+// does not parse only if it mentions a pull request or a push, as a here-string is.
+func (k *walker) readAsShell(r *syntax.Redirect, st *state, reading bodyReading) {
 	heredoc := r.Op != syntax.WordHdoc
 	var text string
 	if heredoc {
@@ -410,14 +476,18 @@ func (k *walker) readAsShell(r *syntax.Redirect, st *state, data bool) {
 	raw := k.a.raw(text)
 	file, err := parseShell(raw)
 	if err != nil {
-		if !data && (heredoc || mentions(raw) || pushHint(hintText(raw))) {
-			giveUp("a here-document or here-string that may be run as a script does not parse (%v); %s", err, heredocAdvice)
+		mentioned := mentions(raw)
+		if reading.program {
+			mentioned = mentionsProgram(raw)
+		}
+		if !reading.data && ((heredoc && !reading.program) || mentioned || pushHint(hintText(raw))) {
+			reading.cannotRead(err)
 		}
 		return
 	}
 	defer func() {
 		if recovered := recover(); recovered != nil {
-			if stuck, ok := recovered.(unreadable); ok && !strings.Contains(stuck.reason, heredocAdvice) {
+			if stuck, ok := recovered.(unreadable); ok && !stuck.heredoc && !strings.Contains(stuck.reason, heredocAdvice) {
 				stuck.reason += " in a here-document or here-string; " + heredocAdvice
 				panic(stuck)
 			}
@@ -437,7 +507,7 @@ func (k *walker) readAsShell(r *syntax.Redirect, st *state, data bool) {
 	k.a.prose++
 	defer func() { k.a.prose-- }()
 	wasData, wasOpening := k.a.dataBody, k.a.prCreateMentioned
-	k.a.dataBody, k.a.prCreateMentioned = data, mentionsOpening(hintText(raw))
+	k.a.dataBody, k.a.prCreateMentioned = reading.data, mentionsOpening(hintText(raw))
 	defer func() { k.a.dataBody, k.a.prCreateMentioned = wasData, wasOpening }()
 	k.nested(raw).stmtList(file.Stmts, &inner)
 	for _, e := range k.a.entries {
