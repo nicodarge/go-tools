@@ -170,15 +170,20 @@ func shadows(file *syntax.File, src string) bool {
 				bodies[x.Hdoc] = true
 			}
 		case *syntax.ParamExp:
-			found = found || (x.Param != nil && strings.HasPrefix(x.Param.Value, "BASH_"))
+			found = found || (x.Param != nil && strings.HasPrefix(x.Param.Value, "BASH_")) || assignsByExpansion(x)
 		case *syntax.Word:
 			found = found || (!bodies[x] && namesBash(x))
 		case *syntax.CallExpr:
 			found = found || namesBuiltinThatSwaps(reader.staticWords(x.Args))
-		case *syntax.LetClause:
+		case *syntax.CoprocClause:
+			found = found || (x.Name != nil && namesAVariableThatSwaps([]string{reader.word(x.Name)}))
+		case *syntax.ForClause:
+			if loop, ok := x.Loop.(*syntax.WordIter); ok && loop.Name != nil {
+				found = found || namesAVariableThatSwaps([]string{loop.Name.Value})
+			}
+		case *syntax.ArithmCmd, *syntax.ArithmExp, *syntax.CStyleLoop, *syntax.LetClause:
 			if start, end := int(x.Pos().Offset()), int(x.End().Offset()); start >= 0 && start <= end && end <= len(src) {
-				text := src[start:end]
-				found = found || strings.ContainsAny(text, "$`") || namesAVariableThatSwaps([]string{text})
+				found = found || arithmeticSwaps(src[start:end])
 			}
 		}
 		return !found
@@ -241,6 +246,23 @@ func namesBuiltinThatSwaps(words []string) bool {
 		}
 	}
 	return false
+}
+
+// arithmeticAssignment is an assignment operator in an arithmetic text: =, +=, <<=, ++, -- and the like,
+// not a comparison.
+var arithmeticAssignment = regexp.MustCompile(`(?:^|[^=!<>])(?:[-+*/%&|^]|<<|>>)?=(?:[^=]|$)|\+\+|--`)
+
+// arithmeticSwaps is true for the text of an arithmetic command, expansion or loop, or of let, that
+// assigns a variable built at run time or one that swaps (see namesAVariableThatSwaps); the text that
+// only reads or compares is not one.
+func arithmeticSwaps(text string) bool {
+	return arithmeticAssignment.MatchString(text) && (strings.ContainsAny(text, "$`") || namesAVariableThatSwaps([]string{text}))
+}
+
+// assignsByExpansion is true for a ${name=word} or ${name:=word} that assigns a variable that swaps.
+func assignsByExpansion(x *syntax.ParamExp) bool {
+	return x.Param != nil && x.Exp != nil && (x.Exp.Op == syntax.AssignUnset || x.Exp.Op == syntax.AssignUnsetOrNull) &&
+		namesAVariableThatSwaps([]string{x.Param.Value})
 }
 
 // swappedNames are the variables that change what a command name runs, what a shell prints or reads, or
