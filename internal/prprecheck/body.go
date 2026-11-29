@@ -207,12 +207,22 @@ func exemptFromMention(file string) bool {
 	return false
 }
 
-// isReference tells whether the clause holds a reference word as a word of its own. A code span
-// is left out, and so is a word that is part of a file name or a path (`use.go`, `cmd/from`,
-// `use-case`), as the backticks around a path are optional in prose.
+// isReference tells whether the clause holds a reference word as a word of its own.
 func isReference(text string) bool {
+	return hasWord(referenceWordRe, text)
+}
+
+// isNegation tells whether the clause holds a negation as a word of its own.
+func isNegation(text string) bool {
+	return hasWord(negationRe, text)
+}
+
+// hasWord tells whether re matches the text as a word of its own: a code span is left out, and so
+// is a match that is part of a file name or a path (`use.go`, `later.go`, `cmd/from`, `use-case`),
+// as the backticks around a path are optional in prose.
+func hasWord(re *regexp.Regexp, text string) bool {
 	text = codeSpanRe.ReplaceAllString(text, " ")
-	for _, m := range referenceWordRe.FindAllStringIndex(text, -1) {
+	for _, m := range re.FindAllStringIndex(text, -1) {
 		start, end := m[0], m[1]
 		if start > 0 && strings.IndexByte("._/-", text[start-1]) >= 0 {
 			continue
@@ -237,7 +247,7 @@ func checkBody(info bodyInfo, cs changeSet, tree []string) []finding {
 			pathTokenSeen = true
 		}
 		for _, c := range it.Clauses {
-			if negationRe.MatchString(c.Text) {
+			if isNegation(c.Text) {
 				continue
 			}
 			for _, tok := range c.Tokens {

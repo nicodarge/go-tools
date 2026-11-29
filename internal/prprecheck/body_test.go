@@ -281,6 +281,44 @@ func TestCheckBodyReferenceWordIsOneOfTheClauseNotOfAFileName(t *testing.T) {
 	}
 }
 
+func TestCheckBodyNegationIsOneOfTheClauseNotOfAFileName(t *testing.T) {
+	tree := []string{"cmd/a/main.go", "later.go", "without.go", "cmd/except/main.go", "docs/never.md", "docs/follow-up.md", "docs/guide.md", "docs/unchanged-notes.md"}
+	touched := []string{"cmd/a/main.go"}
+	cases := []struct {
+		body string
+		want []string
+	}{
+		{"## Changes\n- `later.go`: rewritten\n", []string{"later.go"}},
+		{"## Changes\n- `without.go` is rewritten\n", []string{"without.go"}},
+		{"## Changes\n- `cmd/except/main.go` is rewritten\n", []string{"cmd/except/main.go"}},
+		{"## Changes\n- `docs/never.md` is rewritten\n", []string{"docs/never.md"}},
+		{"## Changes\n- `docs/follow-up.md` is rewritten\n", []string{"docs/follow-up.md"}},
+		{"## Changes\n- `docs/unchanged-notes.md` is rewritten\n", []string{"docs/unchanged-notes.md"}},
+		{"## Changes\n- `docs/guide.md` documents without.go\n", []string{"docs/guide.md"}},
+		{"## Changes\n- `docs/guide.md` documents later.go and cmd/except\n", []string{"docs/guide.md"}},
+		{"## Changes\n- `docs/guide.md` is rewritten, never-ending\n", []string{"docs/guide.md"}},
+		{"## Changes\n- `docs/guide.md` is left alone, but `later.go` is rewritten\n", []string{"later.go"}},
+		{"## Changes\n- `docs/guide.md` is unchanged\n", nil},
+		{"## Changes\n- `docs/guide.md` is not touched\n", nil},
+		{"## Changes\n- `docs/guide.md` is for later.\n", nil},
+		{"## Changes\n- `docs/guide.md` is a follow-up\n", nil},
+		{"## Changes\n- `docs/guide.md` does not change\n", nil},
+		{"## Changes\n- `docs/guide.md` doesn't change\n", nil},
+		{"## Changes\n- `docs/guide.md` is rewritten without `later.go`\n", nil},
+	}
+	for _, c := range cases {
+		var got []string
+		for _, f := range bodyFindings(c.body, touched, touched, tree) {
+			if fields := strings.Fields(f); fields[0] == checkBodyUntouched {
+				got = append(got, fields[1])
+			}
+		}
+		if !reflect.DeepEqual(got, c.want) {
+			t.Errorf("%q: got %q, want %q", c.body, got, c.want)
+		}
+	}
+}
+
 func TestCheckBodyRenameCountsBothPaths(t *testing.T) {
 	touched := []string{"old/name.go", "new/name.go"}
 	changed := []string{"new/name.go"}
