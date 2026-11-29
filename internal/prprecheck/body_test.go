@@ -243,6 +243,44 @@ func TestCheckBodyNegationAppliesToItsClause(t *testing.T) {
 	}
 }
 
+func TestCheckBodyReferenceWordIsOneOfTheClauseNotOfAFileName(t *testing.T) {
+	tree := []string{"cmd/a/main.go", "use.go", "internal/use.go", "from/x.go", "docs/guide.md", "docs/see-also.md", "docs/use-case.md", "docs/from.md", "scripts/still.sh"}
+	touched := []string{"cmd/a/main.go"}
+	cases := []struct {
+		body string
+		want []string
+	}{
+		{"## Changes\n- `use.go`: rewritten\n", []string{"use.go"}},
+		{"## Changes\n- `internal/use.go` is rewritten\n", []string{"internal/use.go"}},
+		{"## Changes\n- `from/x.go` is rewritten\n", []string{"from/x.go"}},
+		{"## Changes\n- `docs/see-also.md` is rewritten\n", []string{"docs/see-also.md"}},
+		{"## Changes\n- `scripts/still.sh` is rewritten\n", []string{"scripts/still.sh"}},
+		{"## Changes\n- `docs/guide.md` documents use.go\n", []string{"docs/guide.md"}},
+		{"## Changes\n- `docs/guide.md` documents internal/use.go and from/x.go\n", []string{"docs/guide.md"}},
+		{"## Changes\n- `docs/guide.md` documents the use-case\n", []string{"docs/guide.md"}},
+		{"## Changes\n- `docs/guide.md` holds the text use.\n", nil},
+		{"## Changes\n- reads `docs/guide.md`\n", nil},
+		{"## Changes\n- `docs/guide.md` is read by `cmd/a`, see.\n", nil},
+		{"## Changes\n- `use.go` still reads `docs/guide.md`\n", nil},
+		{"## Changes\n- the parser uses `docs/guide.md` for use.go\n", nil},
+		{"## Changes\n- See `docs/guide.md`.\n", nil},
+		{"## Changes\n- `docs/guide.md` (see below)\n", nil},
+		{"## Changes\n- `docs/use-case.md` is from the same family\n", nil},
+		{"## Changes\n- `docs/from.md` is used by `cmd/a`\n", nil},
+	}
+	for _, c := range cases {
+		var got []string
+		for _, f := range bodyFindings(c.body, touched, touched, tree) {
+			if fields := strings.Fields(f); fields[0] == checkBodyUntouched {
+				got = append(got, fields[1])
+			}
+		}
+		if !reflect.DeepEqual(got, c.want) {
+			t.Errorf("%q: got %q, want %q", c.body, got, c.want)
+		}
+	}
+}
+
 func TestCheckBodyRenameCountsBothPaths(t *testing.T) {
 	touched := []string{"old/name.go", "new/name.go"}
 	changed := []string{"new/name.go"}
