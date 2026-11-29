@@ -321,8 +321,8 @@ var stringEscape = regexp.MustCompile(`\\(?:x[0-9a-fA-F]{2}|u[0-9a-fA-F]{4}|u\{[
 // decodeEscape is the character a \xNN, \uNNNN, \u{N} or octal escape of a string literal stands for.
 func decodeEscape(escape string) string {
 	digits, base := escape[1:], 16
-	switch {
-	case digits[0] == 'x' || digits[0] == 'u':
+	switch digits[0] {
+	case 'x', 'u':
 		digits = strings.Trim(digits[1:], "{}")
 	default:
 		base = 8
