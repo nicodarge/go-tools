@@ -42,7 +42,7 @@ var (
 	gitRunsPrefix  = []string{"--exec", "--receive-pack", "--upload-pack", "--ext-diff", "--extcmd"}
 	editorFlag     = regexp.MustCompile(`^-[A-Za-z]*e[A-Za-z]*$`)
 	dataEnvName    = regexp.MustCompile(`^(?:GIT_AUTHOR_[A-Z]+|GIT_COMMITTER_[A-Z]+|LC_[A-Z]+|LANG|TZ)$`)
-	preloadEnvName = regexp.MustCompile(`^(?:LD_.*|PYTHON.*|NODE_.*|RUBY.*)$`)
+	preloadEnvName = regexp.MustCompile(`^(?:LD_.*|PYTHON.*|NODE_.*|RUBY.*|GCONV_PATH|LOCPATH|NLSPATH)$`)
 	riskyEnvName   = regexp.MustCompile(`^(?:GIT_.*|GH_.*|LD_.*|XDG_.*|SSH_.*|BASH_.*|PAGER|EDITOR|VISUAL|BROWSER|PATH|ENV|SHELL|HOME|IFS|CDPATH|PROMPT_COMMAND|PS4|SHELLOPTS)$`)
 )
 
@@ -340,7 +340,7 @@ type census struct {
 	// hard, which also holds the assignments to the names that change what a program runs.
 	rewired, swaps bool
 	// preloads is true when a name that makes an interpreter load code of its own is assigned: LD_*,
-	// PYTHON* other than the ones an interpreter may be given, NODE_*, RUBY*.
+	// PYTHON* other than the ones an interpreter may be given, NODE_*, RUBY*, GCONV_PATH, LOCPATH, NLSPATH.
 	preloads bool
 }
 
