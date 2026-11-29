@@ -171,12 +171,16 @@ func runChecks(ctx context.Context, g *gitRepo, base, head, body string) ([]find
 	var out []finding
 	info := parseBody(body, func(seg string) bool { return top[seg] })
 	out = append(out, checkBody(info, cs, tree)...)
-	patch, unreadBinary, err := g.patch(ctx, baseSHA, headSHA)
+	patch, fb, err := g.patch(ctx, baseSHA, headSHA)
 	if err != nil {
 		return nil, err
 	}
-	if unreadBinary >= 0 {
-		out = append(out, finding{Check: checkRemovedUnchecked, Subject: "patch", Message: fmt.Sprintf("the patch could not be read as text: %d changed files that git takes for binary were not read, the names they remove are not checked", unreadBinary)})
+	if fb != nil && (fb.Unread > 0 || fb.ExitCode != 0) {
+		cause := "the patch was over the output limit when read as text"
+		if fb.ExitCode != 0 {
+			cause = fmt.Sprintf("git failed (exit %d) to print the patch as text", fb.ExitCode)
+		}
+		out = append(out, finding{Check: checkRemovedUnchecked, Subject: "patch", Message: fmt.Sprintf("%s: %s that git takes for binary %s not read, the names they remove are not checked", cause, sourceFiles(fb.Unread), wasWere(fb.Unread))})
 	}
 	removed, err := checkRemoved(ctx, g, baseSHA, headSHA, parsePatch(patch))
 	if err != nil {

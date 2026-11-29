@@ -55,6 +55,7 @@ type gitRepo struct {
 const (
 	attrGapOld     = "this git cannot ignore the .gitattributes of the checkout (it needs 2.40 or newer): a file marked -diff or binary there is not searched for references"
 	attrGapUnknown = "the version of this git could not be read, so the .gitattributes of the checkout were not ignored: a file marked -diff or binary there is not searched for references"
+	attrGapNoTree  = "this git did not give the id of the empty tree, so the .gitattributes of the checkout were not ignored: a file marked -diff or binary there is not searched for references"
 )
 
 func openRepo(dir string) (*gitRepo, error) {
@@ -92,10 +93,17 @@ func (g *gitRepo) configure(ctx context.Context, versionOutput string) error {
 	if err != nil {
 		return err
 	}
-	if id = strings.TrimSpace(id); objectIDRe.MatchString(id) {
-		g.attrSource, g.attrGap = id, ""
-	}
+	g.attrSource, g.attrGap = adoptEmptyTree(id)
 	return nil
+}
+
+// adoptEmptyTree is the attrSource and the attrGap that go with the output of `git hash-object`
+// for an empty tree.
+func adoptEmptyTree(output string) (string, string) {
+	if id := strings.TrimSpace(output); objectIDRe.MatchString(id) {
+		return id, ""
+	}
+	return "", attrGapNoTree
 }
 
 type capWriter struct {
@@ -272,12 +280,20 @@ func (g *gitRepo) fileWithin(ctx context.Context, rev, path string, limit int) (
 	return out, true, nil
 }
 
+// patchFallback says a patch could not be read as text.
+type patchFallback struct {
+	// ExitCode is git's exit status when it failed, 0 when the patch was over the output cap.
+	ExitCode int
+	// Unread counts the changed files of a language the search reads that git takes for binary and
+	// that the patch read without --text does not hold.
+	Unread int
+}
+
 // patch returns the patch from base to head with no context, read as text whatever git takes the
 // files for. A patch git cannot print that way (over the output cap, or git failing on it) is read
 // again as git prints it by default, which holds `Binary files differ` for a file it takes for
-// binary: the second result then counts those files, whose lines were not read. It is -1 when the
-// first patch was read.
-func (g *gitRepo) patch(ctx context.Context, base, head string) (string, int, error) {
+// binary; the fallback is then not nil.
+func (g *gitRepo) patch(ctx context.Context, base, head string) (string, *patchFallback, error) {
 	args := func(text bool) []string {
 		a := []string{"diff", "--no-color", "--no-ext-diff", "--no-textconv", "--no-renames",
 			"--unified=0", "--inter-hunk-context=0", "--src-prefix=a/", "--dst-prefix=b/"}
@@ -288,26 +304,26 @@ func (g *gitRepo) patch(ctx context.Context, base, head string) (string, int, er
 	}
 	out, code, err := g.run(ctx, args(true)...)
 	if err == nil && code == 0 {
-		return out, -1, nil
+		return out, nil, nil
 	}
 	if err != nil && !errors.Is(err, errOutputTooLarge) {
-		return "", 0, err
+		return "", nil, err
 	}
+	fb := &patchFallback{ExitCode: code}
 	out, err = g.output(ctx, args(false)...)
 	if err != nil {
-		return "", 0, err
+		return "", nil, err
 	}
 	stat, err := g.output(ctx, "diff", "--numstat", "-z", "--no-ext-diff", "--no-textconv", "--no-renames", base, head, "--")
 	if err != nil {
-		return "", 0, err
+		return "", nil, err
 	}
-	n := 0
 	for _, rec := range splitNul(stat) {
-		if strings.HasPrefix(rec, "-\t-\t") {
-			n++
+		if p, ok := strings.CutPrefix(rec, "-\t-\t"); ok && langOf(p) != langAny && !skippedPath(p) {
+			fb.Unread++
 		}
 	}
-	return out, n, nil
+	return out, fb, nil
 }
 
 type grepHit struct {

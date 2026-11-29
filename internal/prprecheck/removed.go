@@ -1,6 +1,7 @@
 package prprecheck
 
 import (
+	"cmp"
 	"context"
 	"errors"
 	"fmt"
@@ -79,14 +80,28 @@ func checkRemoved(ctx context.Context, g *gitRepo, base, head string, changes []
 		}
 		out = append(out, fs...)
 	}
-	for f := range r.unchecked {
-		out = append(out, f)
-	}
-	return out, nil
+	notes := slices.SortedFunc(maps.Keys(r.unchecked), func(a, b finding) int {
+		return cmp.Or(strings.Compare(a.Path, b.Path), strings.Compare(a.Subject, b.Subject), strings.Compare(a.Message, b.Message))
+	})
+	return append(out, notes...), nil
 }
 
 // sourceSuffixes are the file name endings langOf gives a language.
 var sourceSuffixes = []string{".go", ".py", ".sh", ".bash", ".sh.epp", ".pp", ".yaml", ".yml", ".eyaml"}
+
+func sourceFiles(n int) string {
+	if n == 1 {
+		return "1 source file"
+	}
+	return fmt.Sprintf("%d source files", n)
+}
+
+func wasWere(n int) string {
+	if n == 1 {
+		return "was"
+	}
+	return "were"
+}
 
 // noteBinaryFiles reports the files of a language the search reads that `git grep -I` skips as
 // binary (a NUL byte in a source file is enough): a reference in one would go unreported.
@@ -103,10 +118,14 @@ func noteBinaryFiles(ctx context.Context, r *refReader) error {
 	if err != nil {
 		return err
 	}
+	var binary []string
 	for _, f := range files {
 		if !skippedPath(f) && langOf(f) != langAny {
-			r.note(f, f, "file git takes for binary, not searched: references to removed names in it are not checked")
+			binary = append(binary, f)
 		}
+	}
+	if len(binary) > 0 {
+		r.note("", "binary-files", fmt.Sprintf("%s git takes for binary %s not searched (first: %s): references to removed names are not checked", sourceFiles(len(binary)), wasWere(len(binary)), binary[0]))
 	}
 	return nil
 }

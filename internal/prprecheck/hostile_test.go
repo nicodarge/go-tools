@@ -98,7 +98,7 @@ func TestAttributesAndBinaryContentDoNotHideARemovedName(t *testing.T) {
 			res := r.precheck(base, head, "")
 			want := []string{tsv(checkRemovedReferenced, "use.go", 3, "Gone", "func Gone removed at a.go:3 is still referenced")}
 			if strings.Contains(c.newContent, "\x00") {
-				want = append(want, tsv(checkRemovedUnchecked, "a.go", 0, "a.go", "file git takes for binary, not searched: references to removed names in it are not checked"))
+				want = append(want, tsv(checkRemovedUnchecked, "", 0, "binary-files", "1 source file git takes for binary was not searched (first: a.go): references to removed names are not checked"))
 			}
 			if res.code != exitFindings || !reflect.DeepEqual(res.lines(), want) {
 				t.Errorf("code %d\n got %q\nwant %q", res.code, res.lines(), want)
@@ -325,28 +325,31 @@ func TestDiffIsReadWhateverTheAttributesSayWithAnOldGit(t *testing.T) {
 	head := r.commit("head")
 	want := []finding{
 		{Check: checkRemovedReferenced, Path: "use.go", Line: 3, Subject: "Gone", Message: "func Gone removed at a.go:3 is still referenced"},
+		{Check: checkRemovedUnchecked, Subject: "binary-files", Message: "1 source file git takes for binary was not searched (first: a.go): references to removed names are not checked"},
 		oldGitFinding,
-		{Check: checkRemovedUnchecked, Path: "a.go", Subject: "a.go", Message: "file git takes for binary, not searched: references to removed names in it are not checked"},
 	}
 	got := runWithGit(t, r, oldGitVersion, base, head, "")
 	slices.SortFunc(got, func(a, b finding) int {
-		return cmp.Or(strings.Compare(a.Check, b.Check), strings.Compare(a.Path, b.Path))
+		return cmp.Or(strings.Compare(a.Check, b.Check), strings.Compare(a.Path, b.Path), strings.Compare(a.Subject, b.Subject))
 	})
 	if !reflect.DeepEqual(got, want) {
 		t.Fatalf("got %+v\nwant %+v", got, want)
 	}
 }
 
-func TestPatchTooLargeAsTextIsReadAsGitPrintsIt(t *testing.T) {
+// patchTooLarge makes a change of two big binary files, named name1 and name2, and a removed Go
+// name, and runs the checks with an output cap the patch read as text is over.
+func patchTooLarge(t *testing.T, name1, name2 string) []finding {
+	t.Helper()
 	r := newTestRepo(t)
 	r.write("a.go", "package a\n\nfunc Gone() {}\n")
 	r.write("use.go", "package a\n\nfunc use() { Gone() }\n")
-	r.write("blob.bin", strings.Repeat("\x00one\n", 20000))
-	r.write("other.bin", strings.Repeat("\x00two\n", 20000))
+	r.write(name1, strings.Repeat("\x00one\n", 20000))
+	r.write(name2, strings.Repeat("\x00two\n", 20000))
 	base := r.commit("base")
 	r.write("a.go", "package a\n")
-	r.write("blob.bin", strings.Repeat("\x00three\n", 20000))
-	r.write("other.bin", strings.Repeat("\x00four\n", 20000))
+	r.write(name1, strings.Repeat("\x00three\n", 20000))
+	r.write(name2, strings.Repeat("\x00four\n", 20000))
 	head := r.commit("head")
 	g, err := openRepo(r.dir)
 	if err != nil {
@@ -360,12 +363,45 @@ func TestPatchTooLargeAsTextIsReadAsGitPrintsIt(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
+	return got
+}
+
+func TestPatchTooLargeAsTextIsReadAsGitPrintsIt(t *testing.T) {
+	referenced := finding{Check: checkRemovedReferenced, Path: "use.go", Line: 3, Subject: "Gone", Message: "func Gone removed at a.go:3 is still referenced"}
+	got := patchTooLarge(t, "blob.py", "other.bin")
 	want := []finding{
-		{Check: checkRemovedReferenced, Path: "use.go", Line: 3, Subject: "Gone", Message: "func Gone removed at a.go:3 is still referenced"},
-		{Check: checkRemovedUnchecked, Subject: "patch", Message: "the patch could not be read as text: 2 changed files that git takes for binary were not read, the names they remove are not checked"},
+		referenced,
+		{Check: checkRemovedUnchecked, Subject: "patch", Message: "the patch was over the output limit when read as text: 1 source file that git takes for binary was not read, the names they remove are not checked"},
+		{Check: checkRemovedUnchecked, Subject: "binary-files", Message: "1 source file git takes for binary was not searched (first: blob.py): references to removed names are not checked"},
 	}
+	slices.SortFunc(got, func(a, b finding) int {
+		return cmp.Or(strings.Compare(a.Check, b.Check), strings.Compare(a.Subject, b.Subject))
+	})
+	slices.SortFunc(want, func(a, b finding) int {
+		return cmp.Or(strings.Compare(a.Check, b.Check), strings.Compare(a.Subject, b.Subject))
+	})
 	if !reflect.DeepEqual(got, want) {
-		t.Fatalf("got %+v\nwant %+v", got, want)
+		t.Errorf("one source file:\n got %+v\nwant %+v", got, want)
+	}
+	if other := patchTooLarge(t, "blob.bin", "other.png"); !reflect.DeepEqual(other, []finding{referenced}) {
+		t.Errorf("files of no language: %+v", other)
+	}
+	got = patchTooLarge(t, "blob.py", "other.sh")
+	if !slices.ContainsFunc(got, func(f finding) bool {
+		return strings.Contains(f.Message, "2 source files that git takes for binary were not read")
+	}) {
+		t.Errorf("two source files: %+v", got)
+	}
+}
+
+func TestEmptyTreeIdIsChecked(t *testing.T) {
+	for _, out := range []string{"", "fatal: x", "4b825dc642cb6eb9a060e54bf8d69288fbee490", "4B825DC642CB6EB9A060E54BF8D69288FBEE4904"} {
+		if src, gap := adoptEmptyTree(out); src != "" || gap != attrGapNoTree {
+			t.Errorf("%q: %q, %q", out, src, gap)
+		}
+	}
+	if src, gap := adoptEmptyTree("4b825dc642cb6eb9a060e54bf8d69288fbee4904\n"); src == "" || gap != "" {
+		t.Errorf("valid id: %q, %q", src, gap)
 	}
 }
 
@@ -376,17 +412,14 @@ func TestSourceFileGitTakesForBinaryIsReported(t *testing.T) {
 	r.write("empty.py", "")
 	r.write("vendor/x/v.go", "\x00\n")
 	r.write("pic.png", "\x00\n")
+	r.write("notes.txt", "x\x00y\n")
 	r.write("nested/deep/run.sh", "echo\n\x00\n")
 	r.write("ok.yaml", "a: b\n")
 	base := r.commit("base")
 	r.write("a.go", "package a\n")
 	head := r.commit("head")
 	res := r.precheck(base, head, "")
-	msg := "file git takes for binary, not searched: references to removed names in it are not checked"
-	want := []string{
-		tsv(checkRemovedUnchecked, "nested/deep/run.sh", 0, "nested/deep/run.sh", msg),
-		tsv(checkRemovedUnchecked, "use.go", 0, "use.go", msg),
-	}
+	want := []string{tsv(checkRemovedUnchecked, "", 0, "binary-files", "2 source files git takes for binary were not searched (first: nested/deep/run.sh): references to removed names are not checked")}
 	if res.code != exitFindings || !reflect.DeepEqual(res.lines(), want) {
 		t.Errorf("code %d\n got %q\nwant %q", res.code, res.lines(), want)
 	}

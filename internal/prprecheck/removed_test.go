@@ -703,8 +703,8 @@ func TestNameWithTooManyHitsIsReported(t *testing.T) {
 	}
 	r.g.maxOutput = 20
 	got, err = checkRemoved(t.Context(), r.g, base, head, changes)
-	if err != nil || len(got) != 2 || got[0].Check != checkRemovedUnchecked || got[0].Subject != "binary-files" ||
-		got[1].Check != checkRemovedUnchecked || got[1].Subject != "Load" {
+	if err != nil || len(got) != 2 || got[0].Check != checkRemovedUnchecked || got[0].Subject != "Load" ||
+		got[1].Check != checkRemovedUnchecked || got[1].Subject != "binary-files" {
 		t.Fatalf("a search over the output cap must be reported: %v, %v", got, err)
 	}
 }
