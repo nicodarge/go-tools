@@ -104,6 +104,7 @@ type analysis struct {
 	parents           map[syntax.Node]syntax.Node
 	census            *census
 	configPairs       map[string]*configPair
+	configExpanded    bool
 }
 
 func entryKey(h *hit, cwd string, known bool) string {
@@ -459,6 +460,9 @@ func (k *walker) whileClause(c *syntax.WhileClause, st *state) {
 }
 
 func (k *walker) forClause(c *syntax.ForClause, st *state) {
+	if loop, ok := c.Loop.(*syntax.WordIter); ok && loop.Name != nil {
+		k.configWritten(loop.Name.Value, st, &envFx{})
+	}
 	k.subs(c.Loop, st)
 	if loop, ok := c.Loop.(*syntax.WordIter); ok && loop.Name != nil && loop.Name.Value == claudeCode {
 		st.clear = true
@@ -620,6 +624,7 @@ func (k *walker) decl(c *syntax.DeclClause, st *state) {
 			}
 			if hasDyn(word) && strings.Contains(k.a.raw(word), "=") {
 				scoped.clear = true
+				k.dynNamedAssignment(word, st, scoped)
 			}
 			words = append(words, word)
 		case arg.Naked:

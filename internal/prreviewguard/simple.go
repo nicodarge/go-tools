@@ -13,6 +13,7 @@ func (k *walker) simple(words []string, env *envFx, st *state, s *syntax.Stmt) b
 		env.noteWord(words[0])
 		return k.simple(words[1:], env, st, s)
 	}
+	k.configWrites(words, st, env)
 	first := baseName(words[0])
 	if def, ok := k.a.funcs[words[0]]; ok {
 		k.callFunc(def, st)

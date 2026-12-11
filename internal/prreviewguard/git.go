@@ -176,6 +176,9 @@ func (k *walker) gitHit(args []string, st *state, env *envFx) (h *hit, cwd strin
 	if subSet && hasDyn(sub) && k.a.pushMentioned {
 		reasons = append(reasons, "the git subcommand is built at run time in a command that mentions push")
 	}
+	if k.a.configExpanded {
+		env.gitCfg = true
+	}
 	if env.gitAlias || st.gitAlias {
 		reasons = append(reasons, "GIT_CONFIG_* defines a git alias, an include or a run-time key, which can hide a push")
 	}

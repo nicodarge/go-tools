@@ -17,10 +17,10 @@ type configPair struct {
 	values []string
 }
 
-// settingRuns reads the value of a configuration key whose value git runs as a command, as the shell
-// string it is.
+// settingRuns reads the value of a configuration key whose value git runs as a command, or of a key built
+// at run time, which may be one, as the shell string it is.
 func (k *walker) settingRuns(key, value string, st *state, env *envFx) {
-	if commandKeys[strings.ToLower(key)] && value != "" {
+	if (commandKeys[strings.ToLower(key)] || hasDyn(key)) && value != "" {
 		k.script(strings.TrimPrefix(value, "!"), inherit(st, env, false))
 	}
 }
@@ -47,9 +47,6 @@ func (k *walker) configEnv(name, value string, st *state, env *envFx) {
 		k.a.configPairs[match[2]] = pair
 	}
 	if match[1] == "KEY" {
-		if hasDyn(value) {
-			return
-		}
 		pair.keys = addConfigValue(pair.keys, value)
 		for _, other := range pair.values {
 			k.settingRuns(value, other, st, env)
@@ -65,11 +62,11 @@ func (k *walker) configEnv(name, value string, st *state, env *envFx) {
 // configParameters reads the settings of GIT_CONFIG_PARAMETERS. Text that does not start with a quote is
 // not such a list, which git refuses; it is read as one `key=value` setting, since a shell string that
 // holds the assignment is read with its quotes taken off. Text that starts with a quote and is not a
-// well-formed list is refused in a command that mentions a push or a pull request, as a word built at
-// run time is.
+// well-formed list, and text built at run time, are refused in a command that mentions a push or a pull
+// request, as a word built at run time is.
 func (k *walker) configParameters(text string, st *state, env *envFx) {
 	settings, ok := parameterSettings(text)
-	if !ok && !strings.HasPrefix(strings.TrimLeft(text, " \t\n\r\v\f"), "'") {
+	if !ok && !hasDyn(text) && !strings.HasPrefix(strings.TrimLeft(text, " \t\n\r\v\f"), "'") {
 		key, value, _ := strings.Cut(strings.TrimSpace(text), "=")
 		settings = append(settings, [2]string{key, value})
 		ok = true
@@ -77,7 +74,7 @@ func (k *walker) configParameters(text string, st *state, env *envFx) {
 	for _, setting := range settings {
 		k.settingRuns(setting[0], setting[1], st, env)
 	}
-	if !ok && !hasDyn(text) && (k.a.pushMentioned || k.a.prCreateMentioned) {
+	if !ok && (k.a.pushMentioned || k.a.prCreateMentioned) {
 		giveUp("GIT_CONFIG_PARAMETERS is not a list of quoted settings, which git reads as configuration")
 	}
 }
@@ -114,8 +111,9 @@ func parameterSettings(text string) (settings [][2]string, ok bool) {
 		index = next
 		value := ""
 		if index < len(text) && text[index] == '=' {
-			value, index, quoted = quotedWord(text, index+1)
-			if !quoted {
+			if index+1 >= len(text) || isSpaceByte(text[index+1]) {
+				index++
+			} else if value, index, quoted = quotedWord(text, index+1); !quoted {
 				return settings, false
 			}
 		} else {
@@ -155,4 +153,57 @@ func quotedWord(text string, index int) (word string, next int, ok bool) {
 		return out.String(), index, true
 	}
 	return "", index, false
+}
+
+// configWritten notes a GIT_CONFIG_* variable that a command writes from input or by name (read, mapfile,
+// printf -v, a for loop, ${name:=word}). Its value is unknown, so it is read as one built at run time, and
+// the git configuration is replaced for the pushes after it. st is nil where the state is not at hand (an
+// expansion): every git command of the program is then read as running with a replaced configuration.
+func (k *walker) configWritten(name string, st *state, env *envFx) {
+	name, _, _ = strings.Cut(name, "[")
+	if !gitConfigEnv.MatchString(name) {
+		return
+	}
+	if st == nil {
+		k.a.configExpanded = true
+		st, env = &state{}, &envFx{}
+	} else {
+		st.gitCfg = true
+	}
+	k.configEnv(name, k.a.addDyn("$"+name), st, env)
+}
+
+// configWrites reads the builtins that write the variables they are given the names of.
+func (k *walker) configWrites(words []string, st *state, env *envFx) {
+	index := 0
+	for index < len(words) && (words[index] == "builtin" || words[index] == "command") {
+		index++
+		for index < len(words) && (words[index] == "-p" || words[index] == "--") {
+			index++
+		}
+	}
+	if index >= len(words) {
+		return
+	}
+	rest := words[index+1:]
+	switch words[index] {
+	case "read", "mapfile", "readarray", "getopts":
+		for _, name := range rest {
+			k.configWritten(name, st, env)
+		}
+	case "printf":
+		if len(rest) > 1 && rest[0] == "-v" {
+			k.configWritten(rest[1], st, env)
+		} else if len(rest) > 0 && strings.HasPrefix(rest[0], "-v") {
+			k.configWritten(rest[0][2:], st, env)
+		}
+	}
+}
+
+// dynNamedAssignment reads the value of a declaration word `name=value` whose name is built at run time:
+// the name may be a variable git runs as a command or a GIT_CONFIG_* one, which the guard cannot tell.
+func (k *walker) dynNamedAssignment(word string, st *state, env *envFx) {
+	if name, value, found := strings.Cut(word, "="); found && hasDyn(name) && value != "" {
+		k.script(value, inherit(st, env, false))
+	}
 }

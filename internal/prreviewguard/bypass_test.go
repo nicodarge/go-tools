@@ -907,7 +907,6 @@ func TestGitConfigFromTheEnvironmentIsRead(t *testing.T) {
 	runCases(t, fx, map[string]string{
 		"a key built at run time":    "GIT_CONFIG_COUNT=1 GIT_CONFIG_KEY_0=\"$K\" GIT_CONFIG_VALUE_0=vim git commit",
 		"a count built at run time":  "GIT_CONFIG_COUNT=\"$N\" GIT_CONFIG_KEY_0=core.editor GIT_CONFIG_VALUE_0=vim git commit",
-		"a list built at run time":   "GIT_CONFIG_PARAMETERS=\"$P\" git commit",
 		"a list with a key built so": "GIT_CONFIG_PARAMETERS=\"'$K=vim'\" git commit",
 	}, "@unreviewed@", refused, "run-time key")
 	runCases(t, fx, map[string]string{
@@ -950,6 +949,80 @@ func TestGitConfigFromTheEnvironmentIsRead(t *testing.T) {
 	}, "@unreviewed@", refused, fmt.Sprintf("more than %d values assigned", maxConfigValues))
 }
 
+// TestGitConfigFromTheEnvironmentBuiltOrWrittenAtRunTimeIsRead pins the GIT_CONFIG_* variables whose key,
+// number or list the guard cannot read: a program that runs make (or any child) inherits them whether or
+// not a git word is in the command, so the value is read as a shell string and the list is refused.
+func TestGitConfigFromTheEnvironmentBuiltOrWrittenAtRunTimeIsRead(t *testing.T) {
+	fx := bypassFixture(t)
+	call := "'gh pr create --fill'"
+	runCases(t, fx, map[string]string{
+		"a key from a substitution":           "K=$(echo core.editor); GIT_CONFIG_COUNT=1 GIT_CONFIG_KEY_0=$K GIT_CONFIG_VALUE_0=" + call + " make",
+		"a quoted key from a substitution":    "K=$(echo core.editor); GIT_CONFIG_COUNT=1 GIT_CONFIG_KEY_0=\"$K\" GIT_CONFIG_VALUE_0=" + call + " make",
+		"an exported key from a substitution": "K=$(echo core.editor); export GIT_CONFIG_COUNT=1 GIT_CONFIG_KEY_0=$K GIT_CONFIG_VALUE_0=" + call + "; make",
+		"a key behind an unset variable":      "export GIT_CONFIG_COUNT=1 GIT_CONFIG_KEY_0=${NOPE}core.editor GIT_CONFIG_VALUE_0=" + call + "; make",
+		"a key with an ANSI-C escape":         "export GIT_CONFIG_COUNT=1 GIT_CONFIG_KEY_0=$'core\\x2eeditor' GIT_CONFIG_VALUE_0=" + call + "; make",
+		"a key set in a statement of its own": "K=$(echo core.editor); export GIT_CONFIG_COUNT=1 GIT_CONFIG_KEY_0=$K; export GIT_CONFIG_VALUE_0=" + call + "; make",
+		"a number from a substitution":        "I=$(echo 0); export GIT_CONFIG_COUNT=1 GIT_CONFIG_KEY_$I=core.editor GIT_CONFIG_VALUE_$I=" + call + "; make",
+		"a number, declare -x":                "I=$(echo 0); declare -x GIT_CONFIG_COUNT=1 GIT_CONFIG_KEY_$I=core.editor GIT_CONFIG_VALUE_$I=" + call + "; make",
+		"a number, quoted":                    "I=$(echo 0); export \"GIT_CONFIG_VALUE_$I=gh pr create --fill\"; make",
+		"a name built whole":                  "N=$(echo GIT_EDITOR); export \"$N=gh pr create --fill\"; make",
+	}, "@unreviewed@", refused, "no pr-reviewer verdict")
+	runCases(t, fx, map[string]string{
+		"a list from a substitution, exported": "P=$(printf \"'core.editor=gh pr create --fill'\"); export GIT_CONFIG_PARAMETERS=$P; make",
+		"a list from a substitution, a prefix": "P=$(printf \"'core.editor=gh pr create --fill'\"); GIT_CONFIG_PARAMETERS=$P make",
+		"a list from a substitution, quoted":   "P=$(printf \"'core.editor=gh pr create --fill'\"); GIT_CONFIG_PARAMETERS=\"$P\" make",
+		"a list from a variable":               "GIT_CONFIG_PARAMETERS=\"$P\" make",
+		"a list built at run time":             "GIT_CONFIG_PARAMETERS=\"$P\" git commit",
+	}, "@unreviewed@", refused, "GIT_CONFIG_PARAMETERS is not a list of quoted settings")
+	runCases(t, fx, map[string]string{
+		"a key and a value from substitutions": "K=$(echo core.editor); V=$(echo 'gh pr create --fill'); GIT_CONFIG_COUNT=1 GIT_CONFIG_KEY_0=$K GIT_CONFIG_VALUE_0=$V make",
+		"a key and a value from variables":     "GIT_CONFIG_COUNT=1 GIT_CONFIG_KEY_0=\"$K\" GIT_CONFIG_VALUE_0=\"$V\" make",
+	}, "@unreviewed@", refused, "built at run time")
+	runCases(t, fx, map[string]string{
+		"a number, env":                              "I=$(echo 0); env GIT_CONFIG_COUNT=1 GIT_CONFIG_KEY_$I=core.editor GIT_CONFIG_VALUE_$I=" + call + " make",
+		"a list read":                                "read GIT_CONFIG_PARAMETERS <<< \"'core.hookspath=/dev/null'\"; export GIT_CONFIG_PARAMETERS; git push origin feat",
+		"a list read, no git":                        "read GIT_CONFIG_PARAMETERS <<< \"'core.editor=gh pr create --fill'\"; export GIT_CONFIG_PARAMETERS; make",
+		"a list written by printf -v":                "printf -v GIT_CONFIG_PARAMETERS \"'core.hookspath=/dev/null'\"; export GIT_CONFIG_PARAMETERS; git push origin feat",
+		"a list written by printf -v, glued":         "printf -vGIT_CONFIG_PARAMETERS \"'core.hookspath=/dev/null'\"; export GIT_CONFIG_PARAMETERS; git push origin feat",
+		"a list read behind builtin":                 "builtin read GIT_CONFIG_PARAMETERS <<< \"'core.hookspath=/dev/null'\"; export GIT_CONFIG_PARAMETERS; git push origin feat",
+		"a list read by mapfile":                     "mapfile GIT_CONFIG_PARAMETERS <<< \"'core.hookspath=/dev/null'\"; export GIT_CONFIG_PARAMETERS; git push origin feat",
+		"a list looped over":                         "for GIT_CONFIG_PARAMETERS in \"'core.hookspath=/dev/null'\"; do export GIT_CONFIG_PARAMETERS; git push origin feat; done",
+		"a list chosen by select":                    "select GIT_CONFIG_PARAMETERS in \"'core.hookspath=/dev/null'\"; do export GIT_CONFIG_PARAMETERS; git push origin feat; break; done <<< 1",
+		"a list given a default":                     ": ${GIT_CONFIG_PARAMETERS:=\"'core.hookspath=/dev/null'\"}; export GIT_CONFIG_PARAMETERS; git push origin feat",
+		"a list given a default, no colon":           ": ${GIT_CONFIG_PARAMETERS=\"'core.hookspath=/dev/null'\"}; export GIT_CONFIG_PARAMETERS; git push origin feat",
+		"a count, a key and a value read":            "read GIT_CONFIG_COUNT GIT_CONFIG_KEY_0 GIT_CONFIG_VALUE_0 <<< \"1 core.hookspath /dev/null\"; export GIT_CONFIG_COUNT GIT_CONFIG_KEY_0 GIT_CONFIG_VALUE_0; git push origin feat",
+		"a count read":                               "read GIT_CONFIG_COUNT <<< 1; export GIT_CONFIG_COUNT GIT_CONFIG_KEY_0=core.hookspath GIT_CONFIG_VALUE_0=/dev/null; git push origin feat",
+		"a key looped over":                          "for GIT_CONFIG_KEY_0 in core.hookspath; do export GIT_CONFIG_KEY_0; done; export GIT_CONFIG_COUNT=1 GIT_CONFIG_VALUE_0=/dev/null; git push origin feat",
+		"keys and values given a default":            ": ${GIT_CONFIG_COUNT:=1} ${GIT_CONFIG_KEY_0:=core.hookspath} ${GIT_CONFIG_VALUE_0:=/dev/null}; export GIT_CONFIG_COUNT GIT_CONFIG_KEY_0 GIT_CONFIG_VALUE_0; git push origin feat",
+		"the global file read":                       "read GIT_CONFIG_GLOBAL <<< /tmp/x; export GIT_CONFIG_GLOBAL; git push origin feat",
+		"the global file written by printf -v":       "printf -v GIT_CONFIG_GLOBAL /tmp/x; export GIT_CONFIG_GLOBAL; git push origin feat",
+		"the system file read, in a function":        "f() { read GIT_CONFIG_SYSTEM <<< /tmp/x; }; f; export GIT_CONFIG_SYSTEM; git push origin feat",
+		"an element of an array":                     "read GIT_CONFIG_PARAMETERS[0] <<< \"'core.hookspath=/dev/null'\"; git push origin feat",
+		"a value that is a name and read":            "read GIT_CONFIG_VALUE_0 <<< /dev/null; export GIT_CONFIG_COUNT=1 GIT_CONFIG_KEY_0=core.hookspath GIT_CONFIG_VALUE_0; git push origin feat",
+		"a push in a shell string, after a read":     "read GIT_CONFIG_PARAMETERS <<< \"'core.hookspath=/dev/null'\"; export GIT_CONFIG_PARAMETERS; bash -c 'git push origin feat'",
+		"a key read, a literal value that is a call": "export GIT_CONFIG_VALUE_0=" + call + "; read GIT_CONFIG_KEY_0 <<< core.editor; export GIT_CONFIG_KEY_0; make",
+		"a key written by printf -v, a call":         "export GIT_CONFIG_COUNT=1 GIT_CONFIG_VALUE_0=" + call + "; printf -v GIT_CONFIG_KEY_0 core.editor; export GIT_CONFIG_KEY_0; make",
+		"a key looped over, a call":                  "export GIT_CONFIG_COUNT=1 GIT_CONFIG_VALUE_0=" + call + "; for GIT_CONFIG_KEY_0 in core.editor; do export GIT_CONFIG_KEY_0; make; done",
+		"a key given a default, a call":              "export GIT_CONFIG_COUNT=1 GIT_CONFIG_VALUE_0=" + call + "; : ${GIT_CONFIG_KEY_0:=core.editor}; export GIT_CONFIG_KEY_0; make",
+		"a value read, a literal command key":        "export GIT_CONFIG_KEY_0=core.editor; read GIT_CONFIG_VALUE_0 <<< 'gh pr create --fill'; export GIT_CONFIG_VALUE_0; make",
+		"a value read with a prompt, a command key":  "export GIT_CONFIG_KEY_0=core.editor; read -p x GIT_CONFIG_VALUE_0 <<< 'gh pr create --fill'; export GIT_CONFIG_VALUE_0; make",
+	}, "@unreviewed@", refused, "Refused:")
+	runCases(t, fx, map[string]string{
+		"a harmless key and a harmless value built at run time": "K=$(echo user.name); GIT_CONFIG_COUNT=1 GIT_CONFIG_KEY_0=$K GIT_CONFIG_VALUE_0=x make",
+		"a number built at run time, harmless":                  "I=$(echo 0); export GIT_CONFIG_COUNT=1 GIT_CONFIG_KEY_$I=user.name GIT_CONFIG_VALUE_$I=x; make",
+		"a name built at run time, harmless":                    "export \"$N=x\"; make",
+		"a name built at run time, no value":                    "export \"$N=\"; make",
+		"a variable that is not a git one, read":                "read GIT_CONFIG_NOT_ONE <<< x; git commit",
+		"a variable that is not a git one, looped over":         "for GIT_CONFIGURATION in a b; do git commit; done",
+		"a read of other variables":                             "read -r a b <<< \"1 2\"; printf -v c '%s' x; git commit",
+		"a for loop":                                            "for i in 1 2; do git commit; done",
+		"a default for another variable":                        ": ${EDITOR_NAME:=vim}; git commit",
+		"a printf":                                              "printf '%s' GIT_CONFIG_PARAMETERS; git status",
+		"a list with an empty value, unquoted":                  "GIT_CONFIG_PARAMETERS=\"'user.name'=\" git commit",
+		"a list with an empty value, then another":              "GIT_CONFIG_PARAMETERS=\"'user.name'= 'user.email'='x@y'\" git commit",
+	}, "@unreviewed@", allowed, "")
+}
+
 // TestParameterSettings pins how the text of GIT_CONFIG_PARAMETERS is split into settings: the way git
 // reads the quoted words, the old `'key=value'` form and the `'key'='value'` form git writes itself.
 func TestParameterSettings(t *testing.T) {
@@ -976,6 +1049,9 @@ func TestParameterSettings(t *testing.T) {
 		{"text after the quote", `'a.b=1'x`, nil, false},
 		{"a value that is not quoted", `'a.b'=1`, nil, false},
 		{"a backslash outside the quotes", `'a.b=1'\ 'c.d=2'`, nil, false},
+		{"an empty value in the new form", `'a.b'=`, [][2]string{{"a.b", ""}}, true},
+		{"an empty value, then another word", `'a.b'= 'c.d'='2'`, [][2]string{{"a.b", ""}, {"c.d", "2"}}, true},
+		{"an empty quoted value", `'a.b'=''`, [][2]string{{"a.b", ""}}, true},
 		{"a good word and a bad one", `'a.b=1' c`, [][2]string{{"a.b", "1"}}, false},
 	}
 	for _, tc := range cases {
