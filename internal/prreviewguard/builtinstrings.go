@@ -1,6 +1,11 @@
 package prreviewguard
 
-import "strings"
+import (
+	"regexp"
+	"strings"
+
+	"mvdan.cc/sh/v3/syntax"
+)
 
 var (
 	// promptVars are the variables whose value a bash expands as a prompt string, which runs the `$(...)`
@@ -21,44 +26,86 @@ var (
 	promptEscapes = "dhHjlstTuvVwW!#@A"
 )
 
+// spelled is true when the command spells a pull request to open or a push bypass word: the commands a
+// value built at run time could turn into one.
+func (k *walker) spelled() bool {
+	return k.a.prCreateMentioned || k.a.bypassMentioned
+}
+
+// runTime is true for a word with a part built at run time (a `$'...'` with its text known is not).
+func (k *walker) runTime(word string) bool {
+	for _, r := range word {
+		if !isDynRune(r) {
+			continue
+		}
+		if _, known := k.a.ansi[dynIndex(r)]; !known {
+			return true
+		}
+	}
+	return false
+}
+
 // shellVar reads the value of a variable that a shell runs as a command, and refuses a startup file the
-// guard cannot read.
+// guard cannot read. A value with a part built at run time is refused in a command that spells a pull
+// request to open or a push bypass word, as the value of GIT_EDITOR is.
 func (k *walker) shellVar(name, value string, st *state, env *envFx) {
 	switch {
-	case name == "PROMPT_COMMAND" && value != "":
-		k.script(value, inherit(st, env, false))
-	case promptVars[name] && value != "":
-		k.expanded(promptBody(k.a.value(value)), st, env)
+	case (name == "PROMPT_COMMAND" || promptVars[name]) && value != "":
+		if k.runTime(value) {
+			if k.spelled() {
+				giveUp("a prompt or command string built at run time, in a command that spells a pull request to open or a push bypass word")
+			}
+			return
+		}
+		if name == "PROMPT_COMMAND" {
+			k.script(k.a.value(value), inherit(st, env, false))
+		} else {
+			k.expanded(promptBody(k.a.value(value)), st, env)
+		}
 	case startupVars[name]:
 		k.startupPath(value)
 	}
 }
 
-// expanded reads text that a shell expands as the inside of a double-quoted string: its `$(...)` and
-// backquotes run.
+// expanded reads text that a shell expands as the body of an unquoted here-document: each `$(...)`,
+// backquote pair and parameter or arithmetic expansion in it runs as a command of its own, whatever
+// quotes it holds, and a `"` outside them is a plain character. The text is parsed as such a body, with
+// a delimiter it cannot contain, and each expansion is read on its own, as `: "<expansion>"`.
 func (k *walker) expanded(text string, st *state, env *envFx) {
-	k.script(": \""+quoteInside(text)+"\"", inherit(st, env, false))
+	delimiter := "GSEOF"
+	for strings.Contains(text, delimiter) {
+		delimiter += "X"
+	}
+	source := ": <<" + delimiter + "\n" + pairEnd(text) + "\n" + delimiter + "\n"
+	file, err := parseShell(source, k.a.deadline)
+	if err != nil || len(file.Stmts) != 1 || len(file.Stmts[0].Redirs) != 1 || file.Stmts[0].Redirs[0].Hdoc == nil {
+		if k.spelled() {
+			giveUp("a prompt or word list that does not parse as the body of a here-document, in a command that spells a pull request to open or a push bypass word")
+		}
+		return
+	}
+	var script strings.Builder
+	script.WriteString(":")
+	for _, part := range file.Stmts[0].Redirs[0].Hdoc.Parts {
+		if _, plain := part.(*syntax.Lit); plain {
+			continue
+		}
+		start, end := int(part.Pos().Offset()), int(part.End().Offset())
+		if start < 0 || start > end || end > len(source) {
+			giveUp("a prompt or word list with an expansion whose text cannot be read")
+		}
+		script.WriteString(` "` + source[start:end] + `"`)
+	}
+	k.script(script.String(), inherit(st, env, false))
 }
 
-// quoteInside writes text as the inside of a double-quoted string that expands to the same text: the
-// `\` and the character after it stay a pair, a `"` that is not part of a pair is escaped.
-func quoteInside(text string) string {
-	var sb strings.Builder
-	for index := 0; index < len(text); index++ {
-		switch c := text[index]; {
-		case c == '\\' && index+1 < len(text):
-			sb.WriteByte(c)
-			index++
-			sb.WriteByte(text[index])
-		case c == '\\':
-			sb.WriteString(`\\`)
-		case c == '"':
-			sb.WriteString(`\"`)
-		default:
-			sb.WriteByte(c)
-		}
+// pairEnd is text with a lone `\` at its end doubled, so it cannot join the delimiter line to its own.
+func pairEnd(text string) string {
+	trailing := len(text) - len(strings.TrimRight(text, `\`))
+	if trailing%2 == 1 {
+		return text + `\`
 	}
-	return sb.String()
+	return text
 }
 
 // promptBody is the text a bash expands for a prompt string, with the backslash escapes decoded as bash
@@ -140,8 +187,8 @@ func (k *walker) startupPath(path string) {
 	}
 	text := k.a.value(path)
 	stream := text == "/dev/stdin" || strings.HasPrefix(text, "/dev/fd/") || strings.HasPrefix(text, "/proc/")
-	if stream && (k.a.pushMentioned || k.a.prCreateMentioned) {
-		giveUp("a startup file that is a stream the command feeds, in a command that mentions a push or opening a pull request")
+	if stream && k.spelled() {
+		giveUp("a startup file that is a stream the command feeds, in a command that spells a pull request to open or a push bypass word")
 	}
 }
 
@@ -194,14 +241,20 @@ func (k *walker) builtinStrings(words []string, env *envFx, st *state) {
 		return
 	}
 	values, opaque := optionValues(words, valued)
-	if opaque && (k.a.pushMentioned || k.a.prCreateMentioned) {
-		giveUp("a builtin given an option built at run time, which may name a command, in a command that mentions a push or opening a pull request")
+	if opaque && k.spelled() {
+		giveUp("a builtin given an option built at run time, which may name a command, in a command that spells a pull request to open or a push bypass word")
 	}
 	for _, command := range values['C'] {
 		if command != "" {
-			inner := inherit(st, env, false)
+			before := inherit(st, env, false)
+			inner := before
 			k.runScript(command, &inner)
-			*st = merge(*st, inner)
+			carry(st, before, inner)
+			if before != *st {
+				own := *st
+				k.runScript(command, &own)
+				carry(st, *st, own)
+			}
 		}
 	}
 	for _, list := range values['W'] {
@@ -210,15 +263,27 @@ func (k *walker) builtinStrings(words []string, env *envFx, st *state) {
 }
 
 // printfVar reads `printf -v NAME ...` that writes a variable of shellStringVars (NAME[i] included, a
-// name built at run time being any of them): the format and each argument, with the escapes `printf`
-// decodes, and the words together, are read as the value.
+// name or an option built at run time being any of them): the format and each argument, with the escapes
+// `printf` decodes, and the words together, are read as the value. A format that cuts, picks or decodes
+// its arguments (a precision, `%c`, `%b`) or a word built at run time can build text the guard does not
+// read: refused in a command that spells a pull request to open or a push bypass word.
 func (k *walker) printfVar(words []string, st *state, env *envFx) {
 	var names []string
+	all := func() {
+		names = names[:0]
+		for each := range shellStringVars {
+			names = append(names, each)
+		}
+	}
 	position := 1
 	for position < len(words) {
 		word := words[position]
 		if word == "--" {
 			position++
+			break
+		}
+		if hasDyn(word) {
+			all()
 			break
 		}
 		if !strings.HasPrefix(word, "-v") {
@@ -235,9 +300,7 @@ func (k *walker) printfVar(words []string, st *state, env *envFx) {
 		position++
 		names = nil
 		if hasDyn(name) {
-			for each := range shellStringVars {
-				names = append(names, each)
-			}
+			all()
 		} else if base, _, _ := strings.Cut(name, "["); shellStringVars[base] {
 			names = append(names, base)
 		}
@@ -247,7 +310,13 @@ func (k *walker) printfVar(words []string, st *state, env *envFx) {
 	}
 	var values []string
 	for _, word := range words[position:] {
+		if k.runTime(word) && k.spelled() {
+			giveUp("a printf -v of a prompt or command string built at run time, in a command that spells a pull request to open or a push bypass word")
+		}
 		values = append(values, untilNUL(ansiFull(k.a.value(word))))
+	}
+	if len(values) > 0 && printfRebuilds.MatchString(values[0]) && k.spelled() {
+		giveUp("a printf -v of a prompt or command string with a format that cuts, picks or decodes its arguments, in a command that spells a pull request to open or a push bypass word")
 	}
 	if len(values) > 1 {
 		values = append(values, printfText(values[0], values[1:]))
@@ -256,6 +325,46 @@ func (k *walker) printfVar(words []string, st *state, env *envFx) {
 	for _, name := range names {
 		for _, value := range values {
 			k.shellVar(name, value, st, env)
+		}
+	}
+}
+
+// printfRebuilds matches a `printf` conversion that can write other text than its argument: one with a
+// precision, `%c`, which writes the first character, and `%b`, which decodes the escapes of the argument.
+var printfRebuilds = regexp.MustCompile(`%[-+ #0-9*]*\.|%[-+ #0-9*.]*[bc]`)
+
+// carry merges into st what a callback run in the copy before changed in the copy after, as for the arms
+// of an `if`, and nothing of what the copy started with from the environment of the builtin. When that
+// environment changed the copy, the callback is read a second time from st itself, so what it sets that
+// the environment had set too (`unset CLAUDECODE` after `CLAUDECODE=`) is not taken for the environment's.
+func carry(st *state, before, after state) {
+	changed := *st
+	if after.cwd != before.cwd || after.cwdKnown != before.cwdKnown {
+		changed.cwd, changed.cwdKnown = after.cwd, after.cwdKnown
+	}
+	changed.clear = st.clear || (after.clear && !before.clear)
+	changed.gitCfg = st.gitCfg || (after.gitCfg && !before.gitCfg)
+	changed.gitAlias = st.gitAlias || (after.gitAlias && !before.gitAlias)
+	changed.gitDir = st.gitDir || (after.gitDir && !before.gitDir)
+	if after.ghRepo != before.ghRepo || after.ghRepoSet != before.ghRepoSet {
+		changed.ghRepo, changed.ghRepoSet = after.ghRepo, after.ghRepoSet
+	}
+	*st = merge(*st, changed)
+}
+
+// stringsBuiltins are the builtins builtinStrings reads the options and variable names of.
+var stringsBuiltins = setOf("mapfile", "readarray", "compgen", "printf")
+
+// markGlobbed makes the globbed arguments of a call to one of stringsBuiltins words built at run time: a
+// file name the pattern matches may be an option or the name of a variable.
+func (k *walker) markGlobbed(args []*syntax.Word, words []string) {
+	bare := bareBuiltin(words)
+	if len(bare) == 0 || hasDyn(bare[0]) || !stringsBuiltins[baseName(bare[0])] {
+		return
+	}
+	for index := len(words) - len(bare) + 1; index < len(words); index++ {
+		if globbed(args[index]) {
+			words[index] = k.a.addDyn(k.slice(args[index]))
 		}
 	}
 }

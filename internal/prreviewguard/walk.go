@@ -90,6 +90,7 @@ type analysis struct {
 	deadline          time.Time
 	pushMentioned     bool
 	prCreateMentioned bool
+	bypassMentioned   bool
 	ghRepoMentioned   bool
 	cdpath            bool
 	physical          bool
@@ -686,6 +687,7 @@ func (k *walker) call(c *syntax.CallExpr, s *syntax.Stmt, st *state) bool {
 		return true
 	}
 	words := k.words(c.Args)
+	k.markGlobbed(c.Args, words)
 	if globbed(c.Args[0]) && !k.markdownBullet(c.Args) {
 		words[0] = k.a.addDyn(k.slice(c.Args[0]))
 	}
