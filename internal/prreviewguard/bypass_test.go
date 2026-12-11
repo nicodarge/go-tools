@@ -543,12 +543,32 @@ func TestAnANSICWordIsResolvedWhereTheShellRunsIt(t *testing.T) {
 	}, "@unreviewed@", refused, "cut short by a NUL")
 }
 
+// TestAPrivateUseRuneInTheCommandIsALiteral pins that a private-use character the command holds is a
+// plain character, never read as the marker of a word built at run time (the markers are private-use
+// runes too): it is not a subcommand, a flag or a branch of its own, and it hides no push.
+func TestAPrivateUseRuneInTheCommandIsALiteral(t *testing.T) {
+	fx := bypassFixture(t)
+	refusedCases, allowedCases := map[string]string{}, map[string]string{}
+	for name, char := range map[string]string{"basic plane": "", "basic plane, last": "", "plane 15": "\U000f0000", "plane 16": "\U0010fffd"} {
+		allowedCases[name+", a branch"] = "git push origin " + char + "; git status *.go"
+		allowedCases[name+", a pull request subcommand"] = "gh pr " + char + " create --fill"
+		allowedCases[name+", behind a flag"] = "git push --no-verify" + char
+		allowedCases[name+", in a here-string"] = "bash <<<$'\\u00e9" + char + " git push --no-verify'"
+		allowedCases[name+", from an escape"] = fmt.Sprintf("bash -c $'gh pr \\U%08x create --fill'", []rune(char)[0])
+		refusedCases[name+", beside a substitution"] = "echo $(true) " + char + "; bash -c 'git push --no-verify'"
+		refusedCases[name+", beside an escape"] = "echo $'\\x41' " + char + "; bash -c $'git push\\x20--no-verify'"
+		refusedCases[name+", in the script"] = "bash -c $'echo " + char + "\\x20'; git push --no-verify"
+	}
+	runCases(t, fx, refusedCases, "@unreviewed@", refused, "skips the pre-push review gate")
+	runCases(t, fx, allowedCases, "@unreviewed@", allowed, "")
+}
+
 // TestMoreWordsBuiltAtRunTimeThanTheTableHoldsAreRefused pins that a command with more words built at run
 // time than the table of them holds is refused as unreadable when it mentions a push or a pull request,
 // where its later `$'...'` words were once read as the text of an earlier one.
 func TestMoreWordsBuiltAtRunTimeThanTheTableHoldsAreRefused(t *testing.T) {
 	fx := bypassFixture(t)
-	limit := dynMax - dynBase
+	limit := dynLimit - 1
 	words := func(count int) string { return strings.Repeat("$'\\x41' ", count) }
 	over, under := map[string]string{}, map[string]string{}
 	for name, tail := range map[string]string{
@@ -571,6 +591,11 @@ func TestMoreWordsBuiltAtRunTimeThanTheTableHoldsAreRefused(t *testing.T) {
 		"eval, the table full":    "echo " + words(limit) + "; eval $'gh pr\\x20create --fill'",
 	}
 	runCases(t, fx, refusedAtTheEnd, "@unreviewed@", refused, "Refused:")
+	across := map[string]string{}
+	for _, count := range []int{dynBMP - 1, dynBMP, dynBMP + dynPlane - 1, dynBMP + dynPlane, dynBMP + dynPlane + 1} {
+		across[fmt.Sprintf("bash -c after %d words", count)] = "echo " + words(count) + "; bash -c $'git push\\x20--no-verify'"
+	}
+	runCases(t, fx, across, "@unreviewed@", refused, "skips the pre-push review gate")
 }
 
 // TestADeclarationBehindBuiltinOrAQuotedNameIsRead pins that `builtin export`, `command -p declare`,

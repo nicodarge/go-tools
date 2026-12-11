@@ -11,25 +11,73 @@ import (
 // A word the shell builds at run time (a parameter, a command or arithmetic expansion, a process
 // substitution, a brace expansion, an ANSI-C string with escapes) is one private-use rune in the
 // string a word resolves to, so a plain string comparison never equals it and hasDyn finds it. The
-// rune indexes the source text of the expansion in analysis.dyn.
+// rune indexes the source text of the expansion in analysis.dyn: the table runs through the private-use
+// area of the basic plane and then through the two private-use planes. A private-use rune the command
+// itself holds is replaced before it is read (noPrivateUse), so it is never taken for one of these.
 const (
-	dynBase = 0xE000
-	dynMax  = 0xF8FF
+	dynBase   = 0xE000
+	dynMax    = 0xF8FF
+	planeA    = 0xF0000
+	planeAMax = 0xFFFFD
+	planeB    = 0x100000
+	planeBMax = 0x10FFFD
+	dynBMP    = dynMax - dynBase + 1
+	dynPlane  = planeAMax - planeA + 1
+	dynLimit  = dynBMP + 2*dynPlane
 )
 
 var braceExpansion = regexp.MustCompile(`\{[^{}]*(?:,|\.\.)[^{}]*\}`)
 
-func isDynRune(r rune) bool { return r >= dynBase && r <= dynMax }
+func isDynRune(r rune) bool {
+	return (r >= dynBase && r <= dynMax) || (r >= planeA && r <= planeAMax) || (r >= planeB && r <= planeBMax)
+}
+
+func dynRune(index int) rune {
+	switch {
+	case index < dynBMP:
+		return rune((dynBase + index) & 0x1fffff)
+	case index < dynBMP+dynPlane:
+		return rune((planeA + index - dynBMP) & 0x1fffff)
+	}
+	return rune((planeB + index - dynBMP - dynPlane) & 0x1fffff)
+}
+
+func dynIndex(r rune) int {
+	switch {
+	case r <= dynMax:
+		return int(r - dynBase)
+	case r <= planeAMax:
+		return int(r-planeA) + dynBMP
+	}
+	return int(r-planeB) + dynBMP + dynPlane
+}
+
+// noPrivateUse is text with each private-use rune replaced by one of the same length in bytes that is
+// not, so the offsets of the parse still match the text.
+func noPrivateUse(text string) string {
+	if !hasDyn(text) {
+		return text
+	}
+	return strings.Map(func(r rune) rune {
+		switch {
+		case r >= dynBase && r <= dynMax:
+			return '\uFFFD'
+		case isDynRune(r):
+			return '\U0001FFFD'
+		}
+		return r
+	}, text)
+}
 
 func hasDyn(s string) bool { return strings.IndexFunc(s, isDynRune) >= 0 }
 
 func (a *analysis) addDyn(raw string) string {
 	index := len(a.dyn)
-	if index > dynMax-dynBase {
-		giveUp("more than %d words built at run time", dynMax-dynBase+1)
+	if index >= dynLimit {
+		giveUp("more than %d words built at run time", dynLimit)
 	}
 	a.dyn = append(a.dyn, raw)
-	return string(rune(dynBase + index))
+	return string(dynRune(index))
 }
 
 // addANSI is addDyn for a `$'...'` word with an escape in it; value writes back its decoded body.
@@ -37,7 +85,7 @@ func (a *analysis) addANSI(raw, body string) string {
 	index := len(a.dyn)
 	word := a.addDyn(raw)
 	full := ansiFull(body)
-	text := untilNUL(full)
+	text := noPrivateUse(untilNUL(full))
 	if a.ansi == nil {
 		a.ansi = map[int]string{}
 	}
@@ -73,7 +121,7 @@ func (a *analysis) written(s string, decoded bool) string {
 			sb.WriteRune(r)
 			continue
 		}
-		index := int(r - dynBase)
+		index := dynIndex(r)
 		if text, ok := a.ansi[index]; ok && decoded {
 			if a.ansiCut[index] {
 				giveUp("a $'...' cut short by a NUL, next to a push or a pull request, which a shell may read otherwise")
