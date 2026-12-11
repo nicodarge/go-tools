@@ -149,18 +149,61 @@ func nesting(text string) int {
 	return deepest
 }
 
-// unclosedHeredoc is the error for a here-document that has no closing line: the parser ends it at the
-// end of the text, as bash does, but bash matches the delimiter after it has joined a backslash and
-// the newline after it, which the parser does not, so what the text means is not what the parser read.
-func unclosedHeredoc(file *syntax.File) error {
+// misreadHeredoc is the error for a here-document the parser ends where bash does not. One that has no
+// closing line is ended at the end of the text, as bash does, but bash matches the delimiter after it
+// has joined a backslash and the newline after it, which the parser does not. An unquoted delimiter
+// that a join builds out of two lines, or one line and the next, closes the body for bash before the
+// line where the parser closes it, so the lines after it run in the shell that reads the here-document,
+// and what the text means is not what the parser read.
+func misreadHeredoc(file *syntax.File, text string) error {
 	var err error
 	syntax.Walk(file, func(n syntax.Node) bool {
-		if r, ok := n.(*syntax.Redirect); ok && err == nil && (r.Op == syntax.Hdoc || r.Op == syntax.DashHdoc) && !r.ClosePos.IsValid() {
+		r, ok := n.(*syntax.Redirect)
+		if !ok || err != nil || (r.Op != syntax.Hdoc && r.Op != syntax.DashHdoc) {
+			return err == nil
+		}
+		switch {
+		case !r.ClosePos.IsValid():
 			err = fmt.Errorf("%s: unclosed here-document `%s`", r.OpPos, r.Word.Lit())
+		case closedByAJoin(r, text):
+			err = fmt.Errorf("%s: here-document `%s` is closed by a delimiter that a backslash and a newline join", r.OpPos, r.Word.Lit())
 		}
 		return err == nil
 	})
 	return err
+}
+
+// closedByAJoin is true for an unquoted here-document whose body, read as bash reads it (a backslash
+// that is not itself escaped joins the line to the next, and `<<-` drops the tabs a joined line starts
+// with), holds a line equal to the delimiter above the line where the parser closed it. A quoted
+// delimiter has no literal text, and bash joins nothing in its body.
+func closedByAJoin(r *syntax.Redirect, text string) bool {
+	delimiter := r.Word.Lit()
+	if r.Hdoc == nil || delimiter == "" {
+		return false
+	}
+	start, end := int(r.Hdoc.Pos().Offset()), int(r.Hdoc.End().Offset())
+	if start < 0 || start > end || end > len(text) {
+		return true
+	}
+	lines := strings.Split(text[start:end], "\n")
+	var joined strings.Builder
+	for _, line := range lines[:len(lines)-1] {
+		if backslashes := len(line) - len(strings.TrimRight(line, `\`)); backslashes%2 == 1 {
+			joined.WriteString(line[:len(line)-1])
+			continue
+		}
+		joined.WriteString(line)
+		body := joined.String()
+		joined.Reset()
+		if r.Op == syntax.DashHdoc {
+			body = strings.TrimLeft(body, "\t")
+		}
+		if body == delimiter {
+			return true
+		}
+	}
+	return false
 }
 
 // parseShell parses text as the shell the commands are run by. A text nested past maxNesting is not
@@ -186,7 +229,7 @@ func parseShell(text string, deadline time.Time) (*syntax.File, error) {
 		}()
 		file, err := syntax.NewParser(syntax.Variant(syntax.LangBash)).Parse(strings.NewReader(text), "")
 		if err == nil {
-			err = unclosedHeredoc(file)
+			err = misreadHeredoc(file, text)
 		}
 		done <- parsed{file, err}
 	}()
@@ -564,6 +607,14 @@ func (k *walker) decl(c *syntax.DeclClause, st *state) {
 		switch {
 		case arg.Name == nil:
 			word := k.word(arg.Value)
+			if name, value, ok := splitAssignment(word); ok {
+				// the parser keeps a quoted `NAME=value` as a plain word, but the shell assigns it.
+				scoped.note(name, value)
+				k.commandVar(name, value, st, scoped)
+				k.setKnown(name)
+				words = append(words, name+"="+value)
+				continue
+			}
 			if hasDyn(word) && strings.Contains(k.a.raw(word), "=") {
 				scoped.clear = true
 			}
