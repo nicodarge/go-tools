@@ -242,7 +242,7 @@ func TestNestingShapesAtTheBoundAreQuick(t *testing.T) {
 		for _, levels := range []int{maxNesting / shape.per, maxNesting/shape.per + 1, 250000} {
 			began := time.Now()
 			code, stderr, _ := fx.run(bashPayload(shape.build(levels), fx.repo["reviewed"]), invocation{entrypoint: cli(), procCwd: fx.tmp})
-			if elapsed := time.Since(began); elapsed > 5*time.Second {
+			if elapsed := time.Since(began); elapsed > wallBound(5*time.Second) {
 				t.Errorf("%s, %d levels: took %s", shape.name, levels, elapsed)
 			}
 			if code != allowed && code != refused {
