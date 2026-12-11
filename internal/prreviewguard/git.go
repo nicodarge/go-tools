@@ -178,6 +178,13 @@ func (k *walker) gitHit(args []string, st *state, env *envFx) (h *hit, cwd strin
 	if subSet && hasDyn(sub) && k.a.pushMentioned {
 		reasons = append(reasons, "the git subcommand is built at run time in a command that mentions push")
 	}
+	hiddenReason := env.hidden
+	if hiddenReason == "" {
+		hiddenReason = st.hidden
+	}
+	if hiddenReason != "" {
+		reasons = append(reasons, hiddenReason)
+	}
 	if env.gitAlias || st.gitAlias {
 		reasons = append(reasons, "GIT_CONFIG_* defines a git alias, an include or a run-time key, which can hide a push")
 	}
@@ -194,7 +201,7 @@ func (k *walker) gitHit(args []string, st *state, env *envFx) (h *hit, cwd strin
 	if len(reasons) == 0 {
 		return nil, cwd, cwdKnown
 	}
-	return &hit{action: actionBypass, argv: args, ours: ours, reason: dedupe(reasons) + ". Push without skipping the hooks."}, cwd, cwdKnown
+	return &hit{action: actionBypass, argv: args, ours: ours || (hiddenReason != "" && k.a.ourMentioned), reason: dedupe(reasons) + ". Push without skipping the hooks."}, cwd, cwdKnown
 }
 
 // gitRuns reads the strings that git itself runs as commands: the commands of rebase --exec, bisect run,

@@ -1,9 +1,12 @@
 package prreviewguard
 
 import (
+	"fmt"
 	"regexp"
 	"sort"
 	"strings"
+
+	"mvdan.cc/sh/v3/syntax"
 )
 
 // commandKeyPattern are the configuration keys, named by a section, a name the user picks (which may be
@@ -18,6 +21,7 @@ var commandKeyPattern = regexp.MustCompile(`^(?:` +
 	`|gpg\.(?:.*\.)?program` +
 	`|merge\..*\.driver` +
 	`|trailer\..*\.(?:cmd|command)` +
+	`|tar\..*\.command` +
 	`|remote\..*\.(?:receivepack|uploadpack)` +
 	`|submodule\..*\.update` +
 	`|pager\..+` +
@@ -41,89 +45,159 @@ var (
 	homeVars       = setOf("HOME", "XDG_CONFIG_HOME")
 	configPairVar  = regexp.MustCompile(`^GIT_CONFIG_(?:PARAMETERS|KEY_\d+|VALUE_\d+)$`)
 	appendWord     = regexp.MustCompile(`^[A-Za-z_][A-Za-z0-9_]*\+=`)
-	homeAssignment = regexp.MustCompile(`\b(?:HOME|XDG_CONFIG_HOME)\+?=(\S*)`)
+	homeWord       = regexp.MustCompile(`(?:^|[^$\w{])(?:HOME|XDG_CONFIG_HOME)\b`)
 
 	// appendedCommandVar is, in the text the first look reads, an append (`+=`) to a variable that holds a
-	// command or to a half of a GIT_CONFIG_* pair, or an assignment to a command variable that holds its
-	// own old value.
+	// command or to a half of a GIT_CONFIG_* pair.
 	appendedCommandVar = func() *regexp.Regexp {
 		names := []string{`GIT_CONFIG_PARAMETERS`, `GIT_CONFIG_KEY_\d+`, `GIT_CONFIG_VALUE_\d+`}
-		var own []string
 		for name := range commandVars {
 			names = append(names, name)
-			own = append(own, name+`=[^;&|\n]*\$\{?`+name)
 		}
 		sort.Strings(names)
-		sort.Strings(own)
-		return regexp.MustCompile(`\b(?:(?:` + strings.Join(names, "|") + `)\+=|` + strings.Join(own, "|") + `)`)
+		return regexp.MustCompile(`\b(?:` + strings.Join(names, "|") + `)\+=`)
 	}()
+
+	// assignedCommandVar and referencedCommandVar are the two halves of a variable that holds a command
+	// being given a value that holds its own old one; the first look matches them apart, since the text
+	// between them is anything (`GIT_EDITOR="true;$GIT_EDITOR"`).
+	assignedCommandVar   = regexp.MustCompile(`\b(` + commandVarNames() + `)\+?=`)
+	referencedCommandVar = referencePatterns()
 )
 
-// itself is true for a value that names the variable it is given to, which leaves it as it is.
-func itself(name, raw string) bool {
-	switch raw {
-	case "$" + name, "${" + name + "}":
-		return true
+func commandVarNames() string {
+	names := make([]string, 0, len(commandVars))
+	for name := range commandVars {
+		names = append(names, name)
 	}
-	return name == "HOME" && raw == "~"
+	sort.Strings(names)
+	return strings.Join(names, "|")
 }
 
-// configHomeMoved is true for a text that sets HOME or XDG_CONFIG_HOME to anything but itself: git then reads
-// the global configuration, and the hooks path it holds, from another place or not at all.
-func configHomeMoved(flat string) bool {
-	for _, match := range homeAssignment.FindAllStringSubmatch(flat, -1) {
-		name, _, _ := strings.Cut(match[0], "=")
-		if !itself(strings.TrimSuffix(name, "+"), match[1]) {
+// referencePatterns are, for each command variable, the text of an expansion that reads it: `$NAME` or
+// `${NAME...` not followed by another name character.
+func referencePatterns() map[string]*regexp.Regexp {
+	out := map[string]*regexp.Regexp{}
+	for name := range commandVars {
+		out[name] = regexp.MustCompile(`\$\{?` + name + `(?:[^A-Za-z0-9_]|$)`)
+	}
+	return out
+}
+
+// selfReferencing is true for a text in which a command variable is given a value and read somewhere
+// (the value may hold the old one, `GIT_EDITOR="$GIT_EDITOR create"`).
+func selfReferencing(flat string) bool {
+	for _, match := range assignedCommandVar.FindAllStringSubmatch(flat, -1) {
+		if referencedCommandVar[match[1]].MatchString(flat) {
 			return true
 		}
 	}
 	return false
 }
 
-// ownValue is true for a value of a command variable that holds the old value of that variable.
-func ownValue(name, raw string) bool {
-	return ownReference[name].MatchString(raw)
+// configHomeTouched is true for a text that names HOME or XDG_CONFIG_HOME and spells a push or the opening
+// of a pull request: git reads the global configuration, and the hooks path it holds, from there.
+func configHomeTouched(flat string) bool {
+	return homeWord.MatchString(flat) && (wordPush.MatchString(flat) || wordSendPack.MatchString(flat) || mentionsOpening(flat))
 }
 
-var ownReference = func() map[string]*regexp.Regexp {
-	out := map[string]*regexp.Regexp{}
-	for name := range commandVars {
-		out[name] = regexp.MustCompile(`\$\{?` + name)
+// itself is true for a value of HOME or XDG_CONFIG_HOME, or of another variable, that leaves it as it is,
+// decided from the parsed word: a lone `$NAME` or `${NAME}`, quoted or not (the parser writes each other
+// form, a `${NAME:-x}` or a quoted literal `'$NAME'`, as other text), and an unquoted `~` for HOME.
+func (k *walker) itself(name, value string, w *syntax.Word) bool {
+	if w != nil && name == "HOME" && len(w.Parts) == 1 {
+		if lit, ok := w.Parts[0].(*syntax.Lit); ok && lit.Value == "~" {
+			return true
+		}
 	}
-	return out
-}()
+	runes := []rune(value)
+	if len(runes) != 1 || !isDynRune(runes[0]) {
+		return false
+	}
+	index := dynIndex(runes[0])
+	if index >= len(k.a.dyn) {
+		return false
+	}
+	text := k.a.dyn[index]
+	return text == "$"+name || text == "${"+name+"}"
+}
 
-// hiddenAssign adds a bypass hit for an assignment that leaves what git runs unread: an append (`+=`) to
-// a variable that holds a command or to a half of a GIT_CONFIG_* pair, or an assignment that holds the old
-// value of a command variable, whose pieces the guard does not join (so it is judged whatever else the
-// command spells), and, in a command that spells a push or the opening of a pull request, a variable that
-// moves a configuration file to one the command may have written. Only /dev/null is known to be empty,
-// and only for the two variables that name a file (a HOME there leaves git without a global
-// configuration, and so without its hooks path).
-func (k *walker) hiddenAssign(name string, appended bool, value string, st *state) {
-	reason := ""
-	raw := k.a.raw(value)
-	switch {
-	case (appended || (commandVars[name] && ownValue(name, raw))) && (commandVars[name] || configPairVar.MatchString(name)):
-		reason = "an append to " + name + " (or a value that holds its old one), which git or gh runs as a command or reads a setting from, hides what it runs from this hook; assign it once, whole"
-	case k.a.callMentioned && configFileVars[name] && !itself(name, raw) && (homeVars[name] || raw != "/dev/null"):
-		reason = name + " moves the git configuration to a place the command may have written, or to none, which hides what git runs and the hooks it uses from this hook; do not set it in this command"
+// holdsOwn is true for a value of a command variable with an expansion that reads that variable in it.
+func (k *walker) holdsOwn(name, value string) bool {
+	pattern := referencedCommandVar[name]
+	if pattern == nil {
+		return false
+	}
+	for _, r := range value {
+		if isDynRune(r) {
+			if index := dynIndex(r); index < len(k.a.dyn) && pattern.MatchString(k.a.dyn[index]) {
+				return true
+			}
+		}
+	}
+	return false
+}
+
+// hide records that what git or gh runs is hidden from this hook; every command that runs afterwards, in the
+// directory it runs in, is judged for it. A nil env is the shell's own (the state).
+func hide(reason string, st *state, env *envFx) {
+	if env != nil {
+		if env.hidden == "" {
+			env.hidden = reason
+		}
+		return
+	}
+	if st.hidden == "" {
+		st.hidden = reason
+	}
+}
+
+// hiddenCall adds the bypass hit of a command that runs while what git or gh runs is hidden, in the
+// directory it runs in; a git command adds it itself, with the directory its -C and --git-dir leave.
+func (k *walker) hiddenCall(st *state, env *envFx) {
+	reason := env.hidden
+	if reason == "" {
+		reason = st.hidden
 	}
 	if reason != "" {
-		k.a.add(&hit{action: actionBypass, argv: []string{name}, ours: k.a.ourMentioned, reason: reason}, st.cwd, st.cwdKnown && !st.gitDir)
+		k.a.add(&hit{action: actionBypass, argv: []string{"hidden"}, ours: k.a.ourMentioned, reason: reason}, st.cwd, st.cwdKnown && !st.gitDir && !env.gitDir)
+	}
+}
+
+// homeUnseen hides the hooks of a push when the name is HOME or XDG_CONFIG_HOME and the command spells a
+// push or the opening of a pull request: the variable is removed or given a value the guard does not read
+// (`unset`, `env -u`, `read`, `printf -v`, a `for` loop).
+func (k *walker) homeUnseen(name string, st *state, env *envFx) {
+	if k.a.callMentioned && homeVars[name] {
+		hide(name+" is removed or given a value this hook does not read, which hides the global git configuration (and the hooks it sets) of the push", st, env)
+	}
+}
+
+// hiddenAssign notes an assignment that leaves what git runs unread: an append (`+=`) to a variable that
+// holds a command or to a half of a GIT_CONFIG_* pair, a command variable given a value that holds its own
+// old one (the guard does not join the pieces), and, in a command that spells a push or the opening of a
+// pull request, a variable that moves a configuration file to one the command may have written. Only
+// /dev/null is known to be empty, and only for the variables that name a file (a HOME there leaves git
+// without a global configuration, and so without its hooks path). The command that runs next is judged.
+func (k *walker) hiddenAssign(name string, appended bool, value string, w *syntax.Word, st *state, env *envFx) {
+	switch {
+	case (appended || (commandVars[name] && k.holdsOwn(name, value))) && (commandVars[name] || configPairVar.MatchString(name)):
+		hide("an append to "+name+" (or a value that holds its old one), which git or gh runs as a command or reads a setting from, hides what it runs from this hook; assign it once, whole", st, env)
+	case k.a.callMentioned && configFileVars[name] && !k.itself(name, value, w) && (homeVars[name] || k.a.raw(value) != "/dev/null"):
+		hide(name+" moves the git configuration to a place the command may have written, or to none, which hides what git runs and the hooks it uses from this hook; do not set it in this command", st, env)
 	}
 }
 
 // hiddenWord is hiddenAssign for a word the parser kept whole, `NAME=value` or `NAME+=value`.
-func (k *walker) hiddenWord(word string, st *state) {
+func (k *walker) hiddenWord(word string, st *state, env *envFx) {
 	if name, value, ok := splitAssignment(word); ok {
-		k.hiddenAssign(name, appendWord.MatchString(word), value, st)
+		k.hiddenAssign(name, appendWord.MatchString(word), value, nil, st, env)
 	}
 }
 
 // configCommand reads the value of a configuration key that git runs as a command. A key that names a tool
 // is read with the variables git sets for it as words, and a value that cannot be read is refused with the
-// key and the value in the reason.
+// key and the length of the value in the reason (the value may hold a secret).
 func (k *walker) configCommand(key, value string, st *state, env *envFx) {
 	text := strings.TrimPrefix(value, "!")
 	if toolKey.MatchString(key) {
@@ -132,11 +206,7 @@ func (k *walker) configCommand(key, value string, st *state, env *envFx) {
 	defer func() {
 		if recovered := recover(); recovered != nil {
 			if give, ok := recovered.(unreadable); ok {
-				shown := k.a.raw(value)
-				if len(shown) > 80 {
-					shown = shown[:80] + "..."
-				}
-				give.reason = "the value of " + key + " (" + shown + ") is run as a shell command: " + give.reason
+				give.reason = fmt.Sprintf("the value of %s (%d bytes) is run as a shell command: %s", key, len(value), give.reason)
 				panic(give)
 			}
 			panic(recovered)

@@ -31,14 +31,21 @@ func (k *walker) simple(words []string, env *envFx, st *state, s *syntax.Stmt) b
 			if w == claudeCode || hasDyn(w) {
 				st.clear = true
 			}
+			k.homeUnseen(w, st, nil)
 		}
 		return true
 	case "read", "mapfile", "readarray", "getopts":
 		assignsClaudeCode(words[1:], st)
+		for _, w := range words[1:] {
+			k.homeUnseen(w, st, nil)
+		}
 		return false
 	case "printf":
 		if len(words) > 2 && words[1] == "-v" && (words[2] == claudeCode || hasDyn(words[2])) {
 			st.clear = true
+		}
+		if len(words) > 2 && words[1] == "-v" {
+			k.homeUnseen(words[2], st, nil)
 		}
 		return false
 	case "set":
@@ -70,6 +77,9 @@ func (k *walker) simple(words []string, env *envFx, st *state, s *syntax.Stmt) b
 		return false
 	case ":", "true":
 		return true
+	}
+	if first != "git" {
+		k.hiddenCall(st, env)
 	}
 	switch {
 	case shells[first]:
@@ -249,6 +259,9 @@ func carryBack(before, inner state, st *state) {
 	}
 	if inner.clear != before.clear {
 		st.clear = inner.clear
+	}
+	if inner.hidden != before.hidden {
+		st.hidden = inner.hidden
 	}
 	if inner.gitCfg != before.gitCfg {
 		st.gitCfg = inner.gitCfg
@@ -461,10 +474,19 @@ func (k *walker) wrapper(words []string, env *envFx, st *state) {
 				if position+1 < len(words) && (words[position+1] == claudeCode || hasDyn(words[position+1])) {
 					env.clear = true
 				}
+				if position+1 < len(words) {
+					k.homeUnseen(words[position+1], st, env)
+				}
 				skip = true
 			case "-u" + claudeCode, "--unset=" + claudeCode:
 				env.clear = true
 			default:
+				if strings.HasPrefix(word, "-u") && !strings.HasPrefix(word, "--") {
+					k.homeUnseen(word[2:], st, env)
+				}
+				if strings.HasPrefix(word, "--unset=") {
+					k.homeUnseen(word[8:], st, env)
+				}
 				if startsDyn(word) || ((strings.HasPrefix(word, "-u") || strings.HasPrefix(word, "--unset=")) && hasDyn(word)) {
 					env.clear = true
 				}
@@ -472,7 +494,7 @@ func (k *walker) wrapper(words []string, env *envFx, st *state) {
 				if name, value, ok := splitAssignment(word); ok {
 					k.commandVar(name, value, st, env)
 				}
-				k.hiddenWord(word, st)
+				k.hiddenWord(word, st, env)
 			}
 		}
 		text := k.a.value(word)

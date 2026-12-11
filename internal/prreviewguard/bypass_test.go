@@ -919,7 +919,7 @@ func TestConfigurationKeysNamedByTheUserRunCommands(t *testing.T) {
 	}, "@unreviewed@", refused, "the value of ")
 	runCases(t, fx, map[string]string{
 		"the key and the value are named": "git -c 'difftool.t.cmd=vimdiff $A $B' difftool -y",
-	}, "@unreviewed@", refused, "difftool.t.cmd (vimdiff $A $B)")
+	}, "@unreviewed@", refused, "the value of difftool.t.cmd (13 bytes)")
 }
 
 // TestAnAppendToACommandVariableIsAHit pins that `NAME+=text` on a variable git or gh runs as a command,
@@ -1035,4 +1035,150 @@ func TestAConfigurationFileTheCommandMayHaveWrittenIsAHit(t *testing.T) {
 		"the XDG home itself":           "XDG_CONFIG_HOME=$XDG_CONFIG_HOME git push origin feat",
 		"another name, a push":          "MYHOME=@tmp@ git push origin feat",
 	}, "@unreviewed@", allowed, "")
+}
+
+// TestAMovedOrRemovedHomeHidesTheGlobalHooks pins that HOME and XDG_CONFIG_HOME, in a command that spells a
+// push, are judged as a bypass whenever the command may leave git without the global core.hooksPath that
+// installs the pre-push gate: set to anything but itself (decided from the parsed word, so `'$HOME'`,
+// `"~"` and `\$HOME` are other text), removed, or given a value the guard does not read.
+func TestAMovedOrRemovedHomeHidesTheGlobalHooks(t *testing.T) {
+	fx := bypassFixture(t)
+	runCases(t, fx, map[string]string{
+		"a single-quoted name":     "HOME='$HOME' git push origin feat",
+		"a quoted tilde":           "HOME=\"~\" git push origin feat",
+		"an escaped tilde":         "HOME=\\~ git push origin feat",
+		"an escaped name":          "HOME=\\$HOME git push origin feat",
+		"a quoted escaped name":    "HOME=\"\\$HOME\" git push origin feat",
+		"a single-quoted XDG name": "XDG_CONFIG_HOME='$XDG_CONFIG_HOME' git push origin feat",
+		"a default":                "HOME=${HOME:-@tmp@} git push origin feat",
+		"a trimmed home":           "HOME=${HOME#/} git push origin feat",
+		"a path under the home":    "HOME=$HOME/x git push origin feat",
+		"a quoted name, in env":    "env 'HOME=$HOME' git push origin feat",
+	}, "@unreviewed@", refused, "moves the git configuration")
+	runCases(t, fx, map[string]string{
+		"env -u":               "env -u HOME git push origin feat",
+		"env --unset=":         "env --unset=HOME git push origin feat",
+		"env -uHOME":           "env -uHOME git push origin feat",
+		"env --unset HOME":     "env --unset HOME git push origin feat",
+		"env -u XDG":           "env -u XDG_CONFIG_HOME git push origin feat",
+		"unset":                "unset HOME; git push origin feat",
+		"unset -v":             "unset -v HOME; git push origin feat",
+		"unset in a subshell":  "(unset HOME; git push origin feat)",
+		"printf -v":            "printf -v HOME x; git push origin feat",
+		"read":                 "read HOME < /dev/null; git push origin feat",
+		"read -r XDG":          "read -r XDG_CONFIG_HOME < /dev/null; git push origin feat",
+		"mapfile":              "mapfile HOME < /dev/null; git push origin feat",
+		"a for loop":           "for HOME in x; do git push origin feat; done",
+		"export -n":            "export -n HOME; git push origin feat",
+		"declare +x":           "declare +x HOME; git push origin feat",
+		"unset in bash -c":     "bash -c 'unset HOME; git push origin feat'",
+		"unset in an eval":     "eval 'unset HOME'; git push origin feat",
+		"unset, a PR call":     "unset HOME; gh pr create --fill",
+		"unset, send-pack":     "unset HOME; git send-pack origin feat",
+		"unset, a quoted name": "unset 'HOME'; git push origin feat",
+	}, "@unreviewed@", refused, "is removed or given a value this hook does not read")
+	runCases(t, fx, map[string]string{
+		"unset of another name":    "unset FOO; git push origin feat",
+		"read of another name":     "read FOO < /dev/null; git push origin feat",
+		"a for loop on another":    "for X in a b; do git push origin feat; done",
+		"unset, no call":           "unset HOME; git status",
+		"env -u of another":        "env -u FOO git push origin feat",
+		"export -n of another":     "export -n FOO; git push origin feat",
+		"a single push":            "git push origin feat",
+		"the home in an argument":  "echo $HOME; git push origin feat",
+		"a name that holds a home": "echo HOMEWORK; git push origin feat",
+	}, "@unreviewed@", allowed, "")
+	runCases(t, fx, map[string]string{
+		"unset in a foreign clone":       "unset HOME; git push origin feat",
+		"a moved home in a plain dir":    "HOME=@tmp@ git push origin feat",
+		"a moved home, a clone not ours": "export HOME=@tmp@; git push origin feat",
+	}, "@foreign@", allowed, "")
+	runCases(t, fx, map[string]string{
+		"a moved home, a nicodarge url":  "HOME=@tmp@ git push https://github.com/nicodarge/x.git feat",
+		"a moved home, GH_REPO":          "export GH_REPO=nicodarge/x; HOME=@tmp@ git push origin feat",
+		"a moved home, a name in a text": "HOME=@tmp@ git push origin feat; echo nicodarge",
+	}, "@foreign@", refused, "hides what git runs and the hooks it uses from this hook")
+	runCases(t, fx, map[string]string{
+		"unset, a nicodarge url": "unset HOME; git push https://github.com/nicodarge/x.git feat",
+	}, "@foreign@", refused, "is removed or given a value this hook does not read")
+}
+
+// TestAHiddenCommandIsJudgedWhereItRuns pins that the append or the moved home is judged at the git or gh
+// call it reaches, in the directory that call runs in (after -C, --git-dir, cd and pushd), not where the
+// assignment is: from a directory that is not a clone, a call into one of ours is refused.
+func TestAHiddenCommandIsJudgedWhereItRuns(t *testing.T) {
+	fx := bypassFixture(t)
+	runCases(t, fx, map[string]string{
+		"git -C":                   "HOME=@tmp@ git -C @unreviewed@ push origin feat",
+		"git --git-dir":            "HOME=@tmp@ git --git-dir=@unreviewed@/.git push origin feat",
+		"cd and push":              "HOME=@tmp@; cd @unreviewed@ && git push origin feat",
+		"exported, cd, push":       "export HOME=@tmp@; cd @unreviewed@; git push origin feat",
+		"pushd":                    "HOME=@tmp@; pushd @unreviewed@ >/dev/null; git push origin feat",
+		"an append, git -C":        "GIT_EDITOR='gh pr'; GIT_EDITOR+=' create --fill'; git -C @unreviewed@ commit -e -m x",
+		"an append, cd":            "export GIT_EDITOR='gh pr'; GIT_EDITOR+=' create --fill'; cd @unreviewed@ && git commit -e -m x",
+		"an append, pushd":         "export GIT_EDITOR='gh pr'; GIT_EDITOR+=' create --fill'; pushd @unreviewed@ >/dev/null; git commit -e -m x",
+		"an append, git --git-dir": "export GIT_EDITOR='gh pr'; GIT_EDITOR+=' create --fill'; git --git-dir=@unreviewed@/.git commit -e -m x",
+		"a moved home, env":        "HOME=@tmp@ env git -C @unreviewed@ push origin feat",
+		"a moved home, sudo -C":    "HOME=@tmp@ sudo git -C @unreviewed@ push origin feat",
+		"unset, git -C":            "unset HOME; git -C @unreviewed@ push origin feat",
+		"env -u, git -C":           "env -u HOME git -C @unreviewed@ push origin feat",
+	}, "@plain@", refused, "")
+	runCases(t, fx, map[string]string{
+		"an append in a plain dir":     "export GIT_EDITOR='gh pr'; GIT_EDITOR+=' create --fill'; make",
+		"a moved home in a plain dir":  "HOME=@tmp@ git push origin feat",
+		"a moved home, a foreign repo": "HOME=@tmp@ git -C @foreign@ push origin feat",
+		"an append, a foreign repo":    "export GIT_EDITOR='gh pr'; GIT_EDITOR+=' create --fill'; git -C @foreign@ commit -e -m x",
+		"an append, cd to a foreign":   "export GIT_EDITOR='gh pr'; GIT_EDITOR+=' create --fill'; cd @foreign@ && git commit -e -m x",
+	}, "@plain@", allowed, "")
+	runCases(t, fx, map[string]string{
+		"an append in a clone of ours":      "export GIT_EDITOR=vim; GIT_EDITOR+=' -f'; git commit -e -m x",
+		"an append, a program that runs it": "export GIT_EDITOR='gh pr'; GIT_EDITOR+=' create --fill'; make",
+	}, "@unreviewed@", refused, "hides what it runs from this hook")
+}
+
+// TestACommandVariableThatHoldsItsOwnValueIsRead pins the first look and the hit for a command variable
+// given a value that holds its old one wherever the expansion sits in the value: after a `;`, `&&`, `|` or
+// `&` in the value, or glued to a literal. A name that only starts with it is another variable.
+func TestACommandVariableThatHoldsItsOwnValueIsRead(t *testing.T) {
+	fx := bypassFixture(t)
+	runCases(t, fx, map[string]string{
+		"after a semicolon, glued": "export GIT_EDITOR='gh p'; GIT_EDITOR=\"true;$GIT_EDITOR\"ate' --fill'; git commit -e -m x",
+		"after &&":                 "export GIT_EDITOR='gh p'; GIT_EDITOR=\"true && $GIT_EDITOR\"'r create --fill'; git commit -e -m x",
+		"after a pipe":             "export GIT_EDITOR='gh p'; GIT_EDITOR=\"true | $GIT_EDITOR\"'r create --fill'; git commit -e -m x",
+		"after an ampersand":       "export GIT_EDITOR='gh p'; GIT_EDITOR=\"true & $GIT_EDITOR\"'r create --fill'; git commit -e -m x",
+		"unquoted, then a literal": "export GIT_EDITOR='gh p'; GIT_EDITOR=$GIT_EDITOR'r create --fill'; git commit -e -m x",
+		"braces, then a literal":   "export GIT_EDITOR='gh p'; GIT_EDITOR=\"${GIT_EDITOR}r create --fill\"; git commit -e -m x",
+		"a default of itself":      "export EDITOR=vi; EDITOR=\"${EDITOR:-vi}\"; git log",
+		"the pager":                "export PAGER=less; PAGER=\"$PAGER -R\"; git log",
+	}, "@unreviewed@", refused, "hides what it runs from this hook")
+	runCases(t, fx, map[string]string{
+		"a name that starts with it":    "export EDITOR_CMD=x; EDITOR=\"$EDITOR_CMD\"; git log",
+		"an option variable":            "export PAGER_OPTS=-R; PAGER=\"less $PAGER_OPTS\"; git log",
+		"a name that is longer, braces": "export EDITOR_CMD=x; EDITOR=\"${EDITOR_CMD}\"; git log",
+	}, "@unreviewed@", allowed, "")
+}
+
+// TestATarFilterCommandRuns pins `tar.<format>.command`, which git archive runs as a shell command.
+func TestATarFilterCommandRuns(t *testing.T) {
+	fx := bypassFixture(t)
+	call := "gh pr create --fill"
+	runCases(t, fx, map[string]string{
+		"a tar format":      "git -c 'tar.foo.command=" + call + "' archive --format=foo HEAD",
+		"an empty name":     "git -c 'tar..command=" + call + "' archive --format=foo HEAD",
+		"set by git config": "git config tar.foo.command '" + call + "'",
+		"in capitals":       "git -c 'TAR.Foo.Command=" + call + "' archive --format=foo HEAD",
+	}, "@unreviewed@", refused, "no pr-reviewer verdict")
+	runCases(t, fx, map[string]string{
+		"a plain filter": "git -c 'tar.foo.command=gzip -cn' archive --format=foo HEAD",
+		"the format":     "git -c tar.umask=0002 archive HEAD",
+	}, "@unreviewed@", allowed, "")
+}
+
+// TestAConfigurationValueThatCannotBeReadIsNamedWithoutItsBytes pins that a value refused as unreadable is
+// reported with its key and its length, never its text, which may hold a secret.
+func TestAConfigurationValueThatCannotBeReadIsNamedWithoutItsBytes(t *testing.T) {
+	fx := bypassFixture(t)
+	runCases(t, fx, map[string]string{
+		"a tool command with words of its own": "git -c 'difftool.t.cmd=vimdiff $A $B' difftool -y",
+	}, "@unreviewed@", refused, "the value of difftool.t.cmd (")
 }

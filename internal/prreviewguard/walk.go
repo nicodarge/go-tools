@@ -36,6 +36,7 @@ type state struct {
 	ghRepoSet bool
 	piped     bool
 	dead      bool
+	hidden    string
 }
 
 const ambiguousRepo = ""
@@ -53,6 +54,9 @@ func merge(a, b state) state {
 		out.cwd = ""
 	}
 	out.clear = a.clear || b.clear
+	if out.hidden == "" {
+		out.hidden = b.hidden
+	}
 	out.gitCfg = a.gitCfg || b.gitCfg
 	out.gitAlias = a.gitAlias || b.gitAlias
 	out.gitDir = a.gitDir || b.gitDir
@@ -464,6 +468,9 @@ func (k *walker) forClause(c *syntax.ForClause, st *state) {
 	if loop, ok := c.Loop.(*syntax.WordIter); ok && loop.Name != nil && loop.Name.Value == claudeCode {
 		st.clear = true
 	}
+	if loop, ok := c.Loop.(*syntax.WordIter); ok && loop.Name != nil {
+		k.homeUnseen(loop.Name.Value, st, nil)
+	}
 	start := *st
 	body := start
 	k.stmtList(c.Do, &body)
@@ -521,6 +528,7 @@ type envFx struct {
 	gitDir    bool
 	ghRepo    string
 	ghRepoSet bool
+	hidden    string
 }
 
 func (e *envFx) note(name, value string) {
@@ -559,6 +567,9 @@ func splitAssignment(word string) (name, value string, ok bool) {
 
 func fold(e *envFx, st *state) {
 	st.clear = st.clear || e.clear
+	if st.hidden == "" {
+		st.hidden = e.hidden
+	}
 	st.gitCfg = st.gitCfg || e.gitCfg
 	st.gitAlias = st.gitAlias || e.gitAlias
 	st.gitDir = st.gitDir || e.gitDir
@@ -604,9 +615,9 @@ func (k *walker) decl(c *syntax.DeclClause, st *state) {
 		if as.Name != nil && as.Value != nil && as.Array == nil {
 			value := k.word(as.Value)
 			k.commandVar(as.Name.Value, value, st, env)
-			k.hiddenAssign(as.Name.Value, as.Append, value, st)
+			k.hiddenAssign(as.Name.Value, as.Append, value, as.Value, st, env)
 		} else if as.Name != nil && as.Array == nil {
-			k.hiddenAssign(as.Name.Value, as.Append, "", st)
+			k.hiddenAssign(as.Name.Value, as.Append, "", nil, st, env)
 		}
 	}
 	scoped := &envFx{}
@@ -619,7 +630,7 @@ func (k *walker) decl(c *syntax.DeclClause, st *state) {
 				// the parser keeps a quoted `NAME=value` as a plain word, but the shell assigns it.
 				scoped.note(name, value)
 				k.commandVar(name, value, st, scoped)
-				k.hiddenWord(word, st)
+				k.hiddenWord(word, st, scoped)
 				k.setKnown(name)
 				words = append(words, name+"="+value)
 				continue
@@ -637,7 +648,7 @@ func (k *walker) decl(c *syntax.DeclClause, st *state) {
 			}
 			scoped.note(arg.Name.Value, value)
 			k.commandVar(arg.Name.Value, value, st, scoped)
-			k.hiddenAssign(arg.Name.Value, arg.Append, value, st)
+			k.hiddenAssign(arg.Name.Value, arg.Append, value, arg.Value, st, scoped)
 			k.setKnown(arg.Name.Value)
 			words = append(words, arg.Name.Value+"="+value)
 		}
@@ -650,11 +661,24 @@ func (k *walker) decl(c *syntax.DeclClause, st *state) {
 		}
 		return flagged && runTime
 	}
+	unexport := func(flag string) {
+		flagged := false
+		for _, x := range words {
+			flagged = flagged || x == flag
+		}
+		if flagged {
+			for _, x := range words {
+				k.homeUnseen(x, st, scoped)
+			}
+		}
+	}
 	switch c.Variant.Value {
 	case "export":
 		scoped.clear = scoped.clear || names("-n")
+		unexport("-n")
 	case "declare", "typeset", "local":
 		scoped.clear = scoped.clear || names("+x")
+		unexport("+x")
 	}
 	fold(env, st)
 	fold(scoped, st)
@@ -683,9 +707,9 @@ func (k *walker) call(c *syntax.CallExpr, s *syntax.Stmt, st *state) bool {
 		if as.Name != nil && as.Value != nil && as.Array == nil {
 			value := k.word(as.Value)
 			k.commandVar(as.Name.Value, value, st, env)
-			k.hiddenAssign(as.Name.Value, as.Append, value, st)
+			k.hiddenAssign(as.Name.Value, as.Append, value, as.Value, st, env)
 		} else if as.Name != nil && as.Array == nil {
-			k.hiddenAssign(as.Name.Value, as.Append, "", st)
+			k.hiddenAssign(as.Name.Value, as.Append, "", nil, st, env)
 		}
 	}
 	if len(c.Args) == 0 {
