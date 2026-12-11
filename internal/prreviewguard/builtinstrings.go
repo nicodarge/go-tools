@@ -32,13 +32,14 @@ func (k *walker) spelled() bool {
 	return k.a.prCreateMentioned || k.a.bypassMentioned
 }
 
-// runTime is true for a word with a part built at run time (a `$'...'` with its text known is not).
+// runTime is true for a word with a part built at run time (a `$'...'` with its text known is not, and
+// neither is a number or a counter of the shell, `${LINENO}`).
 func (k *walker) runTime(word string) bool {
 	for _, r := range word {
 		if !isDynRune(r) {
 			continue
 		}
-		if _, known := k.a.ansi[dynIndex(r)]; !known {
+		if _, known := k.a.ansi[dynIndex(r)]; !known && !safeRunTime.MatchString(k.a.dyn[dynIndex(r)]) {
 			return true
 		}
 	}
@@ -64,45 +65,34 @@ func (k *walker) literal(word string) string {
 	return sb.String()
 }
 
-// spellsText is true for decoded text that spells a pull request to open or a push bypass word.
-func spellsText(decoded string) bool {
-	flat := hintText(decoded)
-	return mentionsOpening(flat) || bypassHint.MatchString(flat)
-}
+var (
+	// promptAssigned matches a command that sets a prompt variable or PROMPT_COMMAND in any form: an
+	// assignment (also a prefix, `declare`, `export`, `readonly`, `local`), `printf -v`, `read`,
+	// `mapfile`, `readarray`, `for` and `select`. Such a command is read whatever else it holds, since a
+	// value written with escapes or built from pieces spells no word that gives it away.
+	promptAssigned = regexp.MustCompile(`\b(?:PS[0124]|PROMPT_COMMAND)(?:\[[^\]]*\])?\+?=` +
+		`|\b(?:printf|read|mapfile|readarray|for|select|declare|typeset|export|readonly|local)\b[^;&|\n]*\b(?:PS[0124]|PROMPT_COMMAND)\b`)
 
-// runsCommand is true for decoded prompt text that holds a command substitution or a backquote the
-// shell would run: an escaped one (`\$(`) does not run.
-func runsCommand(decoded string) bool {
-	for index := 0; index < len(decoded); index++ {
-		switch decoded[index] {
-		case '\\':
-			index++
-		case '`':
-			return true
-		case '$':
-			if index+1 < len(decoded) && decoded[index+1] == '(' {
-				return true
-			}
-		}
-	}
-	return false
-}
+	// promptExpansion matches what makes a shell expand a prompt: tracing (`set -x`, `set -o xtrace`,
+	// `bash -x`, `SHELLOPTS`), an interactive shell (`bash -i`), `${...@P}`, or a `set` given a word built
+	// at run time. A short option cluster with an `x` or an `i` in it counts wherever it stands.
+	promptExpansion = regexp.MustCompile(`xtrace|SHELLOPTS|@P|--interactive|(?:^|\s)-[A-Za-z]*[xi][A-Za-z]*(?:[\s;&|)]|$)|\bset\b[^;&|\n]*[$\x60]`)
+
+	// safeRunTime matches a parameter expansion that is a number or a counter the shell sets: its value
+	// cannot hold a substitution.
+	safeRunTime = regexp.MustCompile(`^\$(?:\{(?:LINENO|BASHPID|SECONDS|RANDOM|EPOCHSECONDS|EPOCHREALTIME|SHLVL|HISTCMD|\?|#|\$)\}|LINENO|BASHPID|SECONDS|RANDOM|EPOCHSECONDS|EPOCHREALTIME|SHLVL|HISTCMD|[?#$])$`)
+)
 
 // shellVar reads the value of a variable that a shell runs as a command, and refuses a startup file the
-// guard cannot read. A value with a part built at run time is not read; it is refused when the command
-// spells a pull request to open or a push bypass word, as the value of GIT_EDITOR is, when the text it
-// does hold (the escapes of a prompt decoded) spells one, and, for a prompt, when that text holds a
-// command substitution.
+// guard cannot read. A value with a part built at run time is not read: it is refused when the command
+// can make a shell expand it (promptExpansion), since the part may hold a substitution, however the rest
+// of the command is spelled. A value that is all literal is read as the shell would expand it.
 func (k *walker) shellVar(name, value string, st *state, env *envFx) {
 	switch {
 	case (name == "PROMPT_COMMAND" || promptVars[name]) && value != "":
 		if k.runTime(value) {
-			held := k.literal(value)
-			if promptVars[name] {
-				held = promptBody(held)
-			}
-			if k.spelled() || spellsText(held) || (promptVars[name] && runsCommand(held)) {
-				giveUp("a prompt or command string built at run time, in a command that spells a pull request to open or a push bypass word, or whose text holds a command substitution")
+			if k.a.expandsMentioned {
+				giveUp("a prompt or command string with a part built at run time, in a command that can make a shell expand it (tracing, an interactive shell or ${...@P})")
 			}
 			return
 		}
@@ -281,10 +271,14 @@ func (k *walker) builtinStrings(words []string, env *envFx, st *state) {
 	switch baseName(words[0]) {
 	case "mapfile", "readarray":
 		valued = "dnOsuCc"
+		k.readVars(words, st, env)
 	case "compgen":
 		valued = "oAGWFCXPS"
 	case "printf":
 		k.printfVar(words, st, env)
+		return
+	case "read":
+		k.readVars(words, st, env)
 		return
 	default:
 		return
@@ -308,6 +302,19 @@ func (k *walker) builtinStrings(words []string, env *envFx, st *state) {
 	}
 	for _, list := range values['W'] {
 		k.expanded(k.a.value(list), st, env)
+	}
+}
+
+// readVars reads the variables of shellStringVars that `read`, `mapfile` and `readarray` name as their
+// targets: their value comes from a file or a stream, so it is one built at run time.
+func (k *walker) readVars(words []string, st *state, env *envFx) {
+	for _, word := range words[1:] {
+		if hasDyn(word) || strings.HasPrefix(word, "-") {
+			continue
+		}
+		if base, _, _ := strings.Cut(word, "["); shellStringVars[base] {
+			k.shellVar(base, k.a.addDyn("$READ"), st, env)
+		}
 	}
 }
 
@@ -371,16 +378,9 @@ func (k *walker) printfVar(words []string, st *state, env *envFx) {
 		values = append(values, printfText(values[0], values[1:]))
 	}
 	values = append(values, strings.Join(values, ""), strings.Join(values, " "))
-	rebuilds := len(values) > 0 && printfRebuilds.MatchString(values[0])
-	if runTime || rebuilds {
-		spells, runs := k.spelled(), false
-		for _, value := range values {
-			spells = spells || spellsText(value) || spellsText(promptBody(value))
-			runs = runs || runsCommand(promptBody(value))
-		}
-		if spells || (runTime && runs) {
-			giveUp("a printf -v of a prompt or command string with a part built at run time, or with a format that cuts, picks or decodes its arguments, in a command that spells a pull request to open or a push bypass word, or whose text holds a command substitution")
-		}
+	rebuilds := len(values) > 0 && rebuildsText(values[0])
+	if (runTime || rebuilds) && k.a.expandsMentioned {
+		giveUp("a printf -v of a prompt or command string with a part built at run time, or with a format that cuts, picks, sizes or decodes its arguments, in a command that can make a shell expand it (tracing, an interactive shell or ${...@P})")
 	}
 	for _, name := range names {
 		for _, value := range values {
@@ -391,8 +391,18 @@ func (k *walker) printfVar(words []string, st *state, env *envFx) {
 
 // printfRebuilds matches a `printf` conversion that can write other text than its argument: one with a
 // precision or a `*` (a width or a precision taken from an argument), `%c`, which writes the first
-// character, and `%b`, which decodes the escapes of the argument, with or without a length modifier.
-var printfRebuilds = regexp.MustCompile(`%[-+ #0-9.]*\*|%[-+ #0-9*]*\.|%[-+ #0-9*.]*[hlLjzt]*[bc]`)
+// character, `%b`, which decodes the escapes of the argument, with or without a length modifier, and a
+// time format that is not plain.
+var printfRebuilds = regexp.MustCompile(`%[-+ #0-9.]*\*|%[-+ #0-9*]*\.|%[-+ #0-9*.]*[hlLjzt]*[bc]|%[-+ #0-9.]*[hlLjzt]*\(`)
+
+// plainTime matches `%(...)T` with a format that holds only literal text and plain `strftime` directives:
+// the time it writes cannot hold a `$`, a backquote or a backslash (a precision would cut it).
+var plainTime = regexp.MustCompile(`%[-+ #0-9]*[hlLjzt]*\(((?:[^%$\x60\\()]|%[_\-0^#]*[0-9]*[EO]?[a-zA-Z%])*)\)T`)
+
+// rebuildsText is true for a printf format with a conversion that can write other text than its argument.
+func rebuildsText(format string) bool {
+	return printfRebuilds.MatchString(plainTime.ReplaceAllString(format, "\x01"))
+}
 
 // carry merges into st what a callback run in the copy before changed in the copy after, as for the arms
 // of an `if`, and nothing of what the copy started with from the environment of the builtin. When that
@@ -450,11 +460,27 @@ func printfText(format string, args []string) string {
 				for end < len(format) && strings.IndexByte("-+ #0123456789.*hlLjzt", format[end]) >= 0 {
 					end++
 				}
-				if end < len(format) && next < len(args) {
-					sb.WriteString(args[next])
-					next++
-					used = true
+				var written string
+				switch {
+				case end >= len(format):
+				case format[end] == '(' && strings.Contains(format[end:], ")T"):
+					written = "\x01"
+					if next < len(args) {
+						next++
+						used = true
+					}
+					end += strings.Index(format[end:], ")T") + 1
+				default:
+					if next < len(args) {
+						written = args[next]
+						next++
+						used = true
+					}
+					if strings.IndexByte("diouxXeEfFgGaA", format[end]) >= 0 {
+						written = "0"
+					}
 				}
+				sb.WriteString(padded(written, format[index+1:min(end, len(format))]))
 				index = end
 			}
 		}
@@ -463,6 +489,27 @@ func printfText(format string, args []string) string {
 		}
 	}
 	return sb.String()
+}
+
+// padded is text padded to the width a conversion spec asks for, on the left unless it has a `-`.
+func padded(text, spec string) string {
+	left, position := false, 0
+	for position < len(spec) && strings.IndexByte("-+ #0", spec[position]) >= 0 {
+		left = left || spec[position] == '-'
+		position++
+	}
+	width := 0
+	for position < len(spec) && spec[position] >= '0' && spec[position] <= '9' && width < 64 {
+		width = width*10 + int(spec[position]-'0')
+		position++
+	}
+	if gap := width - len(text); gap > 0 {
+		if left {
+			return text + strings.Repeat(" ", gap)
+		}
+		return strings.Repeat(" ", gap) + text
+	}
+	return text
 }
 
 // optionValues returns the values given to each option letter of a builtin that reads its options as

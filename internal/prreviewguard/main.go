@@ -263,6 +263,7 @@ func (r *runner) analyze(command, sessionCwd string) (entries []entry, reason st
 	a.pushMentioned = pushHint(masked)
 	a.prCreateMentioned = mentionsOpening(masked)
 	a.bypassMentioned = bypassHint.MatchString(masked)
+	a.expandsMentioned = promptExpansion.MatchString(masked)
 	st := state{cwd: sessionCwd, cwdKnown: true}
 	root.stmtList(file.Stmts, &st)
 	return a.entries, "", false

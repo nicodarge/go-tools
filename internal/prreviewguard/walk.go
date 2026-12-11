@@ -91,6 +91,7 @@ type analysis struct {
 	pushMentioned     bool
 	prCreateMentioned bool
 	bypassMentioned   bool
+	expandsMentioned  bool
 	ghRepoMentioned   bool
 	cdpath            bool
 	physical          bool
@@ -462,6 +463,9 @@ func (k *walker) forClause(c *syntax.ForClause, st *state) {
 	k.subs(c.Loop, st)
 	if loop, ok := c.Loop.(*syntax.WordIter); ok && loop.Name != nil && loop.Name.Value == claudeCode {
 		st.clear = true
+	}
+	if loop, ok := c.Loop.(*syntax.WordIter); ok && loop.Name != nil && shellStringVars[loop.Name.Value] {
+		k.shellVar(loop.Name.Value, k.a.addDyn("$FOR"), st, &envFx{})
 	}
 	start := *st
 	body := start
