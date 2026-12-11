@@ -11,30 +11,98 @@ import (
 // A word the shell builds at run time (a parameter, a command or arithmetic expansion, a process
 // substitution, a brace expansion, an ANSI-C string with escapes) is one private-use rune in the
 // string a word resolves to, so a plain string comparison never equals it and hasDyn finds it. The
-// rune indexes the source text of the expansion in analysis.dyn.
+// rune indexes the source text of the expansion in analysis.dyn: the table runs through the private-use
+// area of the basic plane and then through the two private-use planes. Text that holds a private-use
+// rune of its own, in the command or assembled from decoded `$'...'` words, is refused (noMarkers), so
+// it is never taken for one of these.
 const (
-	dynBase = 0xE000
-	dynMax  = 0xF8FF
+	dynBase   = 0xE000
+	dynMax    = 0xF8FF
+	planeA    = 0xF0000
+	planeAMax = 0xFFFFD
+	planeB    = 0x100000
+	planeBMax = 0x10FFFD
+	dynBMP    = dynMax - dynBase + 1
+	dynPlane  = planeAMax - planeA + 1
+	dynLimit  = dynBMP + 2*dynPlane
 )
 
 var braceExpansion = regexp.MustCompile(`\{[^{}]*(?:,|\.\.)[^{}]*\}`)
 
-func isDynRune(r rune) bool { return r >= dynBase && r <= dynMax }
+func isDynRune(r rune) bool {
+	return (r >= dynBase && r <= dynMax) || (r >= planeA && r <= planeAMax) || (r >= planeB && r <= planeBMax)
+}
+
+func dynRune(index int) rune {
+	switch {
+	case index < dynBMP:
+		return rune((dynBase + index) & 0x1fffff)
+	case index < dynBMP+dynPlane:
+		return rune((planeA + index - dynBMP) & 0x1fffff)
+	}
+	return rune((planeB + index - dynBMP - dynPlane) & 0x1fffff)
+}
+
+func dynIndex(r rune) int {
+	switch {
+	case r <= dynMax:
+		return int(r - dynBase)
+	case r <= planeAMax:
+		return int(r-planeA) + dynBMP
+	}
+	return int(r-planeB) + dynBMP + dynPlane
+}
+
+// noMarkers gives up on text that holds a private-use rune, which would read as the marker of a word.
+func noMarkers(text string) {
+	if hasDyn(text) {
+		giveUp("the text holds a private-use character, which the guard uses to mark a word built at run time")
+	}
+}
 
 func hasDyn(s string) bool { return strings.IndexFunc(s, isDynRune) >= 0 }
 
 func (a *analysis) addDyn(raw string) string {
 	index := len(a.dyn)
-	if index > dynMax-dynBase {
-		index = dynMax - dynBase
-	} else {
-		a.dyn = append(a.dyn, raw)
+	if index >= dynLimit {
+		giveUp("more than %d words built at run time", dynLimit)
 	}
-	return string(rune(dynBase + index))
+	a.dyn = append(a.dyn, raw)
+	return string(dynRune(index))
+}
+
+// addANSI is addDyn for a `$'...'` word with an escape in it; value writes back its decoded body.
+func (a *analysis) addANSI(raw, body string) string {
+	index := len(a.dyn)
+	word := a.addDyn(raw)
+	full := ansiFull(body)
+	text := untilNUL(full)
+	if a.ansi == nil {
+		a.ansi = map[int]string{}
+	}
+	a.ansi[index] = text
+	if len(text) != len(full) {
+		if flat := flatHint(full); pushHint(flat) || mentionsOpening(flat) {
+			if a.ansiCut == nil {
+				a.ansiCut = map[int]bool{}
+			}
+			a.ansiCut[index] = true
+		}
+	}
+	return word
 }
 
 // raw is s with every run-time expansion written back as its source text.
 func (a *analysis) raw(s string) string {
+	return a.written(s, false)
+}
+
+// value is raw with each `$'...'` decoded, for a word the shell runs as a script.
+func (a *analysis) value(s string) string {
+	return a.written(s, true)
+}
+
+func (a *analysis) written(s string, decoded bool) string {
 	if !hasDyn(s) {
 		return s
 	}
@@ -44,10 +112,125 @@ func (a *analysis) raw(s string) string {
 			sb.WriteRune(r)
 			continue
 		}
-		if index := int(r - dynBase); index < len(a.dyn) {
+		index := dynIndex(r)
+		if text, ok := a.ansi[index]; ok && decoded {
+			if a.ansiCut[index] {
+				giveUp("a $'...' cut short by a NUL, next to a push or a pull request, which a shell may read otherwise")
+			}
+			sb.WriteString(text)
+		} else if index < len(a.dyn) {
 			sb.WriteString(a.dyn[index])
 		} else {
 			sb.WriteString("$?")
+		}
+	}
+	out := sb.String()
+	noMarkers(out)
+	return out
+}
+
+func untilNUL(text string) string {
+	if nul := strings.IndexByte(text, 0); nul >= 0 {
+		return text[:nul]
+	}
+	return text
+}
+
+// ansiFull is the text bash 5.3 makes of the body of a `$'...'` word, with what follows a NUL kept.
+func ansiFull(body string) string {
+	var sb strings.Builder
+	digits := func(from, most int, base int) (value, count int) {
+		for count < most && from+count < len(body) {
+			digit := strings.IndexByte("0123456789abcdef0123456789ABCDEF", body[from+count])
+			if digit < 0 || digit%16 >= base {
+				break
+			}
+			value = value*base + digit%16
+			count++
+		}
+		return value, count
+	}
+	for index := 0; index < len(body); index++ {
+		if body[index] != '\\' || index+1 >= len(body) {
+			sb.WriteByte(body[index])
+			continue
+		}
+		index++
+		switch escape := body[index]; escape {
+		case 'a':
+			sb.WriteByte('\a')
+		case 'b':
+			sb.WriteByte('\b')
+		case 'e', 'E':
+			sb.WriteByte(0x1b)
+		case 'f':
+			sb.WriteByte('\f')
+		case 'n':
+			sb.WriteByte('\n')
+		case 'r':
+			sb.WriteByte('\r')
+		case 't':
+			sb.WriteByte('\t')
+		case 'v':
+			sb.WriteByte('\v')
+		case '\\', '\'', '"', '?':
+			sb.WriteByte(escape)
+		case '0', '1', '2', '3', '4', '5', '6', '7':
+			value, count := digits(index, 3, 8)
+			sb.WriteByte(byte(value & 0xff))
+			index += count - 1
+		case 'x':
+			from, most := index+1, 2
+			braced := from < len(body) && body[from] == '{'
+			if braced {
+				from, most = from+1, len(body)
+			}
+			value, count := digits(from, most, 16)
+			switch {
+			case braced:
+				index = from + count - 1
+				if from+count < len(body) && body[from+count] == '}' {
+					index++
+				}
+				sb.WriteByte(byte(value & 0xff))
+			case count > 0:
+				sb.WriteByte(byte(value & 0xff))
+				index += count
+			default:
+				sb.WriteString(`\x`)
+			}
+		case 'u', 'U':
+			most := 4
+			if escape == 'U' {
+				most = 8
+			}
+			if value, count := digits(index+1, most, 16); count > 0 {
+				sb.WriteRune(rune(value & 0x7fffffff))
+				index += count
+			} else {
+				sb.WriteByte('\\')
+				sb.WriteByte(escape)
+			}
+		case 'c':
+			if index+1 >= len(body) {
+				sb.WriteString(`\c`)
+				break
+			}
+			index++
+			switch operand := body[index]; operand {
+			case '?':
+				sb.WriteByte(0x7f)
+			case '\\':
+				sb.WriteByte(0x1c)
+				if index+1 < len(body) && body[index+1] == '\\' {
+					index++
+				}
+			default:
+				sb.WriteByte(operand & 0x1f)
+			}
+		default:
+			sb.WriteByte('\\')
+			sb.WriteByte(escape)
 		}
 	}
 	return sb.String()
@@ -126,7 +309,7 @@ func (k *walker) writeParts(sb *strings.Builder, parts []syntax.WordPart, quoted
 			}
 		case *syntax.SglQuoted:
 			if p.Dollar && strings.Contains(p.Value, `\`) {
-				sb.WriteString(k.a.addDyn(k.slice(p)))
+				sb.WriteString(k.a.addANSI(k.slice(p), p.Value))
 			} else {
 				sb.WriteString(p.Value)
 			}

@@ -80,8 +80,28 @@ var wordToken = regexp.MustCompile(`\S+`)
 
 // hintText is the command as the cheap first look reads it: ANSI-C quotes, quotes and backslashes
 // removed, and every brace expansion written out, so `p"u"sh`, `p$'u'sh` and `p{u,u}sh` all show up
-// as push.
+// as push. It is also read with each backslash-newline pair joined and each `$'...'` decoded, as the
+// shell does; the text as written stays too.
 func hintText(command string) string {
+	texts := []string{command}
+	if strings.Contains(command, "$'") && strings.Contains(command, `\`) {
+		texts = append(texts, ansiQuoted.ReplaceAllStringFunc(command, func(word string) string { return ansiFull(word[2 : len(word)-1]) }))
+	}
+	for _, text := range texts {
+		if strings.Contains(text, "\\\n") {
+			texts = append(texts, strings.ReplaceAll(text, "\\\n", ""))
+		}
+	}
+	flats := make([]string, len(texts))
+	for index, text := range texts {
+		flats[index] = flatHint(text)
+	}
+	return strings.Join(flats, "\n")
+}
+
+var ansiQuoted = regexp.MustCompile(`(?s)\$'(?:[^'\\]|\\.)*'`)
+
+func flatHint(command string) string {
 	return wordToken.ReplaceAllStringFunc(quoteChars.Replace(strings.ReplaceAll(command, "$'", "'")), expandBraceToken)
 }
 
