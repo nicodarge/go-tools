@@ -529,6 +529,9 @@ func (k *walker) assignEnv(assigns []*syntax.Assign) *envFx {
 }
 
 func (k *walker) decl(c *syntax.DeclClause, st *state) {
+	for _, as := range c.Assigns {
+		k.subs(as, st)
+	}
 	for _, arg := range c.Args {
 		k.subs(arg, st)
 	}
@@ -569,6 +572,7 @@ func (k *walker) decl(c *syntax.DeclClause, st *state) {
 	case "declare", "typeset", "local":
 		scoped.clear = scoped.clear || names("+x")
 	}
+	fold(k.assignEnv(c.Assigns), st)
 	fold(scoped, st)
 }
 
