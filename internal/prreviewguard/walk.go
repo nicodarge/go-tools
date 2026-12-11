@@ -729,15 +729,16 @@ var globReadBuiltins = setOf("builtin", "command", "read", "mapfile", "readarray
 var declarationBuiltins = setOf("export", "declare", "typeset", "local", "readonly")
 
 // declThroughAWord reads a declaration the parser takes for an ordinary call: its name quoted or escaped,
-// or behind builtin and command (and command's -p). The arguments are read as the declaration they are,
+// or behind builtin and command (and command's -p and --). The arguments are read as the declaration they are,
 // quoted `NAME=value` words included.
 func (k *walker) declThroughAWord(c *syntax.CallExpr, words []string, st *state) {
 	index := 0
 	for index < len(words) && !hasDyn(words[index]) && (words[index] == "builtin" || words[index] == "command") {
-		index++
-		for index < len(words) && (builtinOption(words[index]) || hasDyn(words[index])) {
-			index++
+		start, ran, _ := behindWrapper(words[index:])
+		if !ran {
+			return
 		}
+		index += start
 	}
 	if index+1 >= len(words) || hasDyn(words[index]) || !declarationBuiltins[words[index]] {
 		return

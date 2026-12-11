@@ -23,10 +23,33 @@ func (k *walker) commandVar(name, value string, st *state, env *envFx) {
 	}
 }
 
-// builtinOption is an option word of command that the shell skips on the way to the builtin (-p, repeated
-// as bash accepts it, and --).
-func builtinOption(word string) bool {
-	return word == "--" || (len(word) > 1 && strings.Trim(word, "p") == "-")
+// pathOption is the option of command that looks the program up in the default path: -p, repeated as
+// bash accepts it. builtin takes no such option (`builtin -p cd` is an error and runs nothing).
+func pathOption(word string) bool {
+	return len(word) > 1 && strings.Trim(word, "p") == "-"
+}
+
+// behindWrapper is where the command that builtin or command runs starts in words, whose first word is
+// the wrapper. Only command takes -p, and the first -- ends the options: the word after it is the command
+// name, whatever it looks like. ran is false when no command is known to run: a lookup (`command -v`), an
+// option the wrapper rejects, or nothing. unknown is true when a word built at run time stood where an
+// option or the command name may be, so what runs, and where, is not known.
+func behindWrapper(words []string) (start int, ran, unknown bool) {
+	start = 1
+	for start < len(words) && (hasDyn(words[start]) || (words[0] == "command" && pathOption(words[start]))) {
+		unknown = unknown || hasDyn(words[start])
+		start++
+	}
+	if start < len(words) && words[start] == "--" {
+		start++
+		if start < len(words) && hasDyn(words[start]) {
+			return start, false, true
+		}
+	}
+	if start >= len(words) || strings.HasPrefix(words[start], "-") {
+		return start, false, unknown
+	}
+	return start, true, unknown
 }
 
 // namerefFlag is a declaration option that makes the names after it references to other variables.

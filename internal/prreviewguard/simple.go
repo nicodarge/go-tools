@@ -20,8 +20,7 @@ func (k *walker) simple(words []string, env *envFx, st *state, s *syntax.Stmt) b
 	if text, ok := k.a.aliases[words[0]]; ok && !k.a.expanding[words[0]] {
 		k.expandAlias(words[0], text, words[1:], env, st)
 	}
-	bwords := unwrapBuiltin(words)
-	skipped := skippedRunTime(words, bwords)
+	bwords, skipped := unwrapBuiltin(words)
 	switch baseName(bwords[0]) {
 	case "cd", "pushd":
 		moved := k.changeDir(bwords[1:], st)
@@ -172,32 +171,20 @@ func (k *walker) find(words []string, st *state) {
 	}
 }
 
-// unwrapBuiltin is the command that runs behind builtin and command (and command's -p and --): the
-// builtins the shell handles in place are the same behind them. Any other option, a `-v` or `-V` lookup
-// included, stops the unwrapping, and a word built at run time where an option may be is skipped as one.
-func unwrapBuiltin(words []string) []string {
+// unwrapBuiltin is the command that runs behind builtin and command, as behindWrapper reads their
+// options: the builtins the shell handles in place are the same behind them. A lookup or an option the
+// wrapper rejects stops the unwrapping, since nothing runs. unknown is true when a word built at run time
+// stood where an option or the command name may be, so a directory the builtin changes is not known.
+func unwrapBuiltin(words []string) (rest []string, unknown bool) {
 	for len(words) > 1 && !hasDyn(words[0]) && (words[0] == "builtin" || words[0] == "command") {
-		rest := words[1:]
-		for len(rest) > 0 && (builtinOption(rest[0]) || hasDyn(rest[0])) {
-			rest = rest[1:]
-		}
-		if len(rest) == 0 || strings.HasPrefix(rest[0], "-") {
+		start, ran, dyn := behindWrapper(words)
+		unknown = unknown || dyn
+		if !ran {
 			break
 		}
-		words = rest
+		words = words[start:]
 	}
-	return words
-}
-
-// skippedRunTime is true when unwrapBuiltin dropped a word built at run time: it may have been the option
-// that changes which builtin runs or where, so a directory the builtin changes is not known.
-func skippedRunTime(words, unwrapped []string) bool {
-	for _, w := range words[:len(words)-len(unwrapped)] {
-		if hasDyn(w) {
-			return true
-		}
-	}
-	return false
+	return words, unknown
 }
 
 // setOptions notes the option that makes cd follow symbolic links physically: once it may be on, a
