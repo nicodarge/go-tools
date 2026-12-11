@@ -3,70 +3,304 @@ package prreviewguard
 import "strings"
 
 var (
-	// shellStringVars are the variables whose value a bash runs as a command: PS4 when it traces a
-	// command, PS0, PS1, PS2 and PROMPT_COMMAND when it prints a prompt (an interactive bash, or
-	// `${PS1@P}`), the `$(...)` and backquotes of a prompt string included.
+	// promptVars are the variables whose value a bash expands as a prompt string, which runs the `$(...)`
+	// and backquotes of the string: PS4 for each command it traces, PS0, PS1 and PS2 when it prints a
+	// prompt (an interactive bash, or `${PS1@P}`).
+	promptVars = setOf("PS0", "PS1", "PS2", "PS4")
+
+	// shellStringVars are the promptVars and PROMPT_COMMAND, whose value an interactive bash runs as a
+	// command.
 	shellStringVars = setOf("PS0", "PS1", "PS2", "PS4", "PROMPT_COMMAND")
 
 	// startupVars name the file a shell runs when it starts: BASH_ENV in any bash, ENV in an interactive
 	// shell in POSIX mode.
 	startupVars = setOf("BASH_ENV", "ENV")
+
+	// promptEscapes are the backslash escapes of a prompt string that stand for a value the guard cannot
+	// know (a user, a host, a directory, a time, a counter), the `D{format}` one apart.
+	promptEscapes = "dhHjlstTuvVwW!#@A"
 )
 
-// startupFile refuses a startup file that is a process substitution, whose text the guard cannot read.
-func (k *walker) startupFile(name, value string) {
-	if startupVars[name] && k.procSubstitution(value) {
-		giveUp("%s names a process substitution, a startup file the guard cannot read", name)
+// shellVar reads the value of a variable that a shell runs as a command, and refuses a startup file the
+// guard cannot read.
+func (k *walker) shellVar(name, value string, st *state, env *envFx) {
+	switch {
+	case name == "PROMPT_COMMAND" && value != "":
+		k.script(value, inherit(st, env, false))
+	case promptVars[name] && value != "":
+		k.expanded(promptBody(k.a.value(value)), st, env)
+	case startupVars[name]:
+		k.startupPath(value)
 	}
 }
 
-// rcFile refuses a shell given an `--rcfile` or `--init-file` that is a process substitution.
+// expanded reads text that a shell expands as the inside of a double-quoted string: its `$(...)` and
+// backquotes run.
+func (k *walker) expanded(text string, st *state, env *envFx) {
+	k.script(": \""+quoteInside(text)+"\"", inherit(st, env, false))
+}
+
+// quoteInside writes text as the inside of a double-quoted string that expands to the same text: the
+// `\` and the character after it stay a pair, a `"` that is not part of a pair is escaped.
+func quoteInside(text string) string {
+	var sb strings.Builder
+	for index := 0; index < len(text); index++ {
+		switch c := text[index]; {
+		case c == '\\' && index+1 < len(text):
+			sb.WriteByte(c)
+			index++
+			sb.WriteByte(text[index])
+		case c == '\\':
+			sb.WriteString(`\\`)
+		case c == '"':
+			sb.WriteString(`\"`)
+		default:
+			sb.WriteByte(c)
+		}
+	}
+	return sb.String()
+}
+
+// promptBody is the text a bash expands for a prompt string, with the backslash escapes decoded as bash
+// decodes them: `\nnn` (up to three characters, all octal digits), `\\`, `\e`, `\a`, `\n`, `\r`, `\$`, and `\[` and `\]`
+// (dropped) are known text; a value the guard cannot know (`\u`, `\h`, `\w`, `\D{...}`) becomes the
+// parameter expansion `${PROMPT_VALUE}`; any other escape stays as it is.
+func promptBody(prompt string) string {
+	var sb strings.Builder
+	octal := func(c byte) bool { return c >= '0' && c <= '7' }
+	octalDigits := func(text string) bool {
+		for index := 0; index < len(text) && index < 3; index++ {
+			if !octal(text[index]) {
+				return false
+			}
+		}
+		return true
+	}
+	for index := 0; index < len(prompt); index++ {
+		c := prompt[index]
+		if c != '\\' || index+1 == len(prompt) {
+			sb.WriteByte(c)
+			continue
+		}
+		next := prompt[index+1]
+		switch {
+		case octal(next) && octalDigits(prompt[index+1:]):
+			digits := min(3, len(prompt)-index-1)
+			code := byte(0)
+			for _, digit := range []byte(prompt[index+1 : index+1+digits]) {
+				code = code<<3 | (digit - '0')
+			}
+			if code != 0 {
+				sb.WriteByte(code)
+			}
+			index += digits
+		case next == '\\':
+			sb.WriteByte('\\')
+			index++
+		case next == 'e':
+			sb.WriteByte(0x1b)
+			index++
+		case next == 'a':
+			sb.WriteByte(0x07)
+			index++
+		case next == 'n':
+			sb.WriteByte('\n')
+			index++
+		case next == 'r':
+			sb.WriteByte('\r')
+			index++
+		case next == '$':
+			sb.WriteString(`\$`)
+			index++
+		case next == '[' || next == ']':
+			index++
+		case strings.IndexByte(promptEscapes, next) >= 0:
+			sb.WriteString("${PROMPT_VALUE}")
+			index++
+		case next == 'D' && index+2 < len(prompt) && prompt[index+2] == '{':
+			sb.WriteString("${PROMPT_VALUE}")
+			if end := strings.IndexByte(prompt[index:], '}'); end >= 0 {
+				index += end
+			} else {
+				index = len(prompt)
+			}
+		default:
+			sb.WriteByte(c)
+		}
+	}
+	return sb.String()
+}
+
+// startupPath refuses a startup file that is a process substitution, whose text the guard cannot read,
+// and, in a command that mentions a push or opening a pull request, one that names a stream the command
+// feeds (`/dev/fd/N`, `/dev/stdin`, `/proc/...`).
+func (k *walker) startupPath(path string) {
+	if k.procSubstitution(path) {
+		giveUp("a startup file that is a process substitution, which the guard cannot read")
+	}
+	text := k.a.value(path)
+	stream := text == "/dev/stdin" || strings.HasPrefix(text, "/dev/fd/") || strings.HasPrefix(text, "/proc/")
+	if stream && (k.a.pushMentioned || k.a.prCreateMentioned) {
+		giveUp("a startup file that is a stream the command feeds, in a command that mentions a push or opening a pull request")
+	}
+}
+
+// rcFile reads the startup file given to a shell with `--rcfile` or `--init-file`.
 func (k *walker) rcFile(words []string) {
 	for position := 1; position+1 < len(words); position++ {
-		if (words[position] == "--rcfile" || words[position] == "--init-file") && k.procSubstitution(words[position+1]) {
-			giveUp("a shell that runs a startup file it reads from a process substitution")
+		if words[position] == "--rcfile" || words[position] == "--init-file" {
+			k.startupPath(words[position+1])
 		}
 	}
 }
 
-// builtinStrings reads the string a builtin runs as a command through its -C option: the callback of
-// `mapfile` and `readarray`, which the shell runs in place for every quantum of lines, and the command
-// of `compgen`, read as run in place too, the worse case. (`complete -C` only registers a command for
-// completion, which a shell that reads no terminal never runs.) A `printf -v` that writes one of the
-// shellStringVars is read like the assignment it stands for.
-func (k *walker) builtinStrings(name string, words []string, env *envFx, st *state) {
+// bareBuiltin is words without the `builtin` and `command` (and `command -p`, `--`) in front of the
+// builtin, nil when `command` is given `-v` or `-V`, which runs nothing.
+func bareBuiltin(words []string) []string {
+	for len(words) > 0 && !hasDyn(words[0]) && (baseName(words[0]) == "builtin" || baseName(words[0]) == "command") {
+		words = words[1:]
+		for len(words) > 0 && (words[0] == "-p" || words[0] == "--") {
+			words = words[1:]
+		}
+		if len(words) > 0 && (words[0] == "-v" || words[0] == "-V") {
+			return nil
+		}
+	}
+	return words
+}
+
+// builtinStrings reads the strings a builtin runs as a command: the -C callback of `mapfile` and
+// `readarray` (run in place, for each quantum of lines, so only when a line is read), the -C command of
+// `compgen` (run in a subshell in the bash checked) and its -W word list, which the shell expands as a
+// double-quoted string. A callback may not run, so what it changes in the working directory, the
+// environment and the git and gh settings is merged with what was there, as for the arms of an `if`.
+// (`complete -C` only registers a command for completion, which a shell that reads no terminal never
+// runs.) A `printf -v` that writes a variable of shellStringVars is read like the assignment it stands for.
+func (k *walker) builtinStrings(words []string, env *envFx, st *state) {
+	words = bareBuiltin(words)
+	if len(words) == 0 {
+		return
+	}
 	var valued string
-	switch name {
+	switch baseName(words[0]) {
 	case "mapfile", "readarray":
 		valued = "dnOsuCc"
 	case "compgen":
 		valued = "oAGWFCXPS"
 	case "printf":
-		if len(words) > 3 && words[1] == "-v" && shellStringVars[words[2]] {
-			for _, w := range words[3:] {
-				k.commandVar(words[2], w, st, env)
-			}
-		}
+		k.printfVar(words, st, env)
 		return
 	default:
 		return
 	}
-	commands, opaque := optionValues(words, 'C', valued)
+	values, opaque := optionValues(words, valued)
 	if opaque && (k.a.pushMentioned || k.a.prCreateMentioned) {
-		giveUp("a builtin given an option built at run time, which may be -C, in a command that mentions a push or opening a pull request")
+		giveUp("a builtin given an option built at run time, which may name a command, in a command that mentions a push or opening a pull request")
 	}
-	for _, command := range commands {
+	for _, command := range values['C'] {
 		if command != "" {
-			k.runInShell(command, env, st)
+			inner := inherit(st, env, false)
+			k.runScript(command, &inner)
+			*st = merge(*st, inner)
+		}
+	}
+	for _, list := range values['W'] {
+		k.expanded(k.a.value(list), st, env)
+	}
+}
+
+// printfVar reads `printf -v NAME ...` that writes a variable of shellStringVars (NAME[i] included, a
+// name built at run time being any of them): the format and each argument, with the escapes `printf`
+// decodes, and the words together, are read as the value.
+func (k *walker) printfVar(words []string, st *state, env *envFx) {
+	var names []string
+	position := 1
+	for position < len(words) {
+		word := words[position]
+		if word == "--" {
+			position++
+			break
+		}
+		if !strings.HasPrefix(word, "-v") {
+			break
+		}
+		name := word[2:]
+		if name == "" {
+			position++
+			if position == len(words) {
+				return
+			}
+			name = words[position]
+		}
+		position++
+		names = nil
+		if hasDyn(name) {
+			for each := range shellStringVars {
+				names = append(names, each)
+			}
+		} else if base, _, _ := strings.Cut(name, "["); shellStringVars[base] {
+			names = append(names, base)
+		}
+	}
+	if len(names) == 0 {
+		return
+	}
+	var values []string
+	for _, word := range words[position:] {
+		values = append(values, untilNUL(ansiFull(k.a.value(word))))
+	}
+	if len(values) > 1 {
+		values = append(values, printfText(values[0], values[1:]))
+	}
+	values = append(values, strings.Join(values, ""), strings.Join(values, " "))
+	for _, name := range names {
+		for _, value := range values {
+			k.shellVar(name, value, st, env)
 		}
 	}
 }
 
-// optionValues returns the values given to the option letter among the options of a builtin that read
-// them as getopt does: a cluster of letters, a value attached to the letter that takes one or the next
-// word, the options ending at the first word that is not one or at `--`. valued lists the letters that
-// take a value. opaque is true when an option word is built at run time, which may be any option.
-func optionValues(words []string, letter byte, valued string) (values []string, opaque bool) {
+// printfText is the text `printf format args...` writes when each conversion takes the next argument as
+// its text (the format starts over while arguments are left).
+func printfText(format string, args []string) string {
+	var sb strings.Builder
+	next := 0
+	for cycle := 0; cycle < 16; cycle++ {
+		used := false
+		for index := 0; index < len(format); index++ {
+			c := format[index]
+			switch {
+			case c != '%':
+				sb.WriteByte(c)
+			case index+1 < len(format) && format[index+1] == '%':
+				sb.WriteByte('%')
+				index++
+			default:
+				end := index + 1
+				for end < len(format) && strings.IndexByte("-+ #0123456789.*", format[end]) >= 0 {
+					end++
+				}
+				if end < len(format) && next < len(args) {
+					sb.WriteString(args[next])
+					next++
+					used = true
+				}
+				index = end
+			}
+		}
+		if next >= len(args) || !used {
+			break
+		}
+	}
+	return sb.String()
+}
+
+// optionValues returns the values given to each option letter of a builtin that reads its options as
+// getopt does: a cluster of letters, a value attached to the letter that takes one or the next word, the
+// options ending at the first word that is not one or at `--`. valued lists the letters that take a
+// value. opaque is true when an option word is built at run time, which may be any option.
+func optionValues(words []string, valued string) (values map[byte][]string, opaque bool) {
+	values = map[byte][]string{}
 	for position := 1; position < len(words); position++ {
 		word := words[position]
 		if word == "--" {
@@ -88,9 +322,7 @@ func optionValues(words []string, letter byte, valued string) (values []string, 
 				position++
 				value = words[position]
 			}
-			if word[index] == letter {
-				values = append(values, value)
-			}
+			values[word[index]] = append(values[word[index]], value)
 			break
 		}
 	}
@@ -120,32 +352,80 @@ func (k *walker) xargsAssignment(word, replace string, st *state, env *envFx) {
 	k.commandVar(name, value, st, env)
 }
 
-// xargsReplacement is the replacement string of the xargs that starts words (`-I R`, `-IR`, `-i`, `-iR`,
-// `--replace`, `--replace=R`, and `-J` of BSD), "" when it has none.
+// xargsLong are the long options of xargs; xargsValued take an argument given with `=` or as the next
+// word, and xargsShortArg are the short ones that take one.
+var (
+	xargsLong     = []string{"arg-file", "null", "delimiter", "eof", "replace", "max-lines", "max-args", "interactive", "max-procs", "max-chars", "verbose", "exit", "no-run-if-empty", "open-tty", "process-slot-var", "show-limits", "help", "version"}
+	xargsValued   = setOf("arg-file", "delimiter", "max-args", "max-procs", "max-chars", "process-slot-var")
+	xargsShortArg = "adELnPsSIJ"
+)
+
+// xargsReplacement is the replacement string of the xargs that starts words, read as getopt_long does:
+// `-I R`, `-IR`, `-i`, `-iR` (also in a cluster, `-tI{}`), `-J` of BSD, and `--replace`, `--replace=R`
+// under any unambiguous abbreviation; "" when it has none.
 func xargsReplacement(words []string) string {
-	valued := setOf("-a", "-d", "-E", "-L", "-n", "-P", "-s")
 	replace := ""
 	for position := 1; position < len(words); position++ {
 		word := words[position]
 		switch {
-		case word == "-I" || word == "-J":
-			if position+1 < len(words) {
+		case word == "--":
+			return replace
+		case strings.HasPrefix(word, "--"):
+			name, value, hasValue := strings.Cut(word[2:], "=")
+			option := xargsLongOption(name)
+			switch {
+			case option == "replace" && hasValue:
+				replace = value
+			case option == "replace":
+				replace = "{}"
+			case xargsValued[option] && !hasValue:
 				position++
-				replace = words[position]
 			}
-		case strings.HasPrefix(word, "-I") || strings.HasPrefix(word, "-J"):
-			replace = word[2:]
-		case word == "-i" || word == "--replace":
-			replace = "{}"
-		case strings.HasPrefix(word, "--replace="):
-			replace = strings.TrimPrefix(word, "--replace=")
-		case strings.HasPrefix(word, "-i") && !strings.HasPrefix(word, "--"):
-			replace = word[2:]
-		case valued[word]:
-			position++
-		case !strings.HasPrefix(word, "-"), word == "--":
+		case strings.HasPrefix(word, "-") && len(word) > 1:
+			for index := 1; index < len(word); index++ {
+				letter := word[index]
+				if letter == 'i' || letter == 'e' || letter == 'l' {
+					if letter == 'i' {
+						replace = "{}"
+						if rest := word[index+1:]; rest != "" {
+							replace = rest
+						}
+					}
+					break
+				}
+				if strings.IndexByte(xargsShortArg, letter) < 0 {
+					continue
+				}
+				value := word[index+1:]
+				if value == "" && position+1 < len(words) {
+					position++
+					value = words[position]
+				}
+				if letter == 'I' || letter == 'J' {
+					replace = value
+				}
+				break
+			}
+		default:
 			return replace
 		}
 	}
 	return replace
+}
+
+// xargsLongOption is the long option of xargs that name abbreviates, "" when none or more than one.
+func xargsLongOption(name string) string {
+	found := ""
+	for _, option := range xargsLong {
+		if option == name {
+			return option
+		}
+		if name != "" && strings.HasPrefix(option, name) {
+			if found != "" {
+				return ""
+			}
+			found = option
+		}
+	}
+	return found
 }

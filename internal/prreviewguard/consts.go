@@ -18,10 +18,10 @@ var (
 
 // commandVar reads the value of a variable that git, gh or a shell runs as a command, as the shell string it is.
 func (k *walker) commandVar(name, value string, st *state, env *envFx) {
-	if (commandVars[name] || shellStringVars[name]) && value != "" {
+	if commandVars[name] && value != "" {
 		k.script(value, inherit(st, env, false))
 	}
-	k.startupFile(name, value)
+	k.shellVar(name, value, st, env)
 }
 
 // shellVariables are the names that change how the shell splits a word or runs text between commands.

@@ -20,7 +20,7 @@ func (k *walker) simple(words []string, env *envFx, st *state, s *syntax.Stmt) b
 	if text, ok := k.a.aliases[words[0]]; ok && !k.a.expanding[words[0]] {
 		k.expandAlias(words[0], text, words[1:], env, st)
 	}
-	k.builtinStrings(first, words, env, st)
+	k.builtinStrings(words, env, st)
 	switch first {
 	case "cd", "pushd":
 		return k.changeDir(words[1:], st)
@@ -355,6 +355,7 @@ func (k *walker) procSubstitution(word string) bool {
 }
 
 func (k *walker) shell(words []string, env *envFx, st *state, s *syntax.Stmt) {
+	k.rcFile(words)
 	for position := 1; position < len(words); position++ {
 		if shellCFlag.MatchString(words[position]) {
 			if text, ok := shellCommand(words, position); ok {
@@ -363,7 +364,6 @@ func (k *walker) shell(words []string, env *envFx, st *state, s *syntax.Stmt) {
 			}
 		}
 	}
-	k.rcFile(words)
 	if script, found := shellScript(words); found && k.procSubstitution(script) {
 		giveUp("a shell that runs a script it reads from a process substitution")
 	}
