@@ -638,8 +638,7 @@ func (k *walker) decl(c *syntax.DeclClause, st *state) {
 				scoped.clear = true
 				scoped.cmdVar = true
 			}
-			if c.Variant.Value != "export" && c.Variant.Value != "readonly" &&
-				(namerefFlag.MatchString(word) || (hasDyn(word) && (startsDyn(word) || strings.HasPrefix(word, "-")))) {
+			if hasDyn(word) || (c.Variant.Value != "export" && c.Variant.Value != "readonly" && namerefFlag.MatchString(word)) {
 				scoped.cmdVar = true
 			}
 			words = append(words, word)

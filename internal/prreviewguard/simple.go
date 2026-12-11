@@ -21,9 +21,14 @@ func (k *walker) simple(words []string, env *envFx, st *state, s *syntax.Stmt) b
 		k.expandAlias(words[0], text, words[1:], env, st)
 	}
 	bwords := unwrapBuiltin(words)
+	skipped := skippedRunTime(words, bwords)
 	switch baseName(bwords[0]) {
 	case "cd", "pushd":
-		return k.changeDir(bwords[1:], st)
+		moved := k.changeDir(bwords[1:], st)
+		if skipped {
+			st.cwd, st.cwdKnown = "", false
+		}
+		return moved
 	case "popd":
 		st.cwd, st.cwdKnown = "", false
 		return false
@@ -60,6 +65,9 @@ func (k *walker) simple(words []string, env *envFx, st *state, s *syntax.Stmt) b
 		return true
 	case "eval":
 		k.eval(bwords, env, st)
+		if skipped {
+			st.cwd, st.cwdKnown = "", false
+		}
 		return false
 	case "source", ".":
 		if len(bwords) > 1 && (k.procSubstitution(bwords[1]) || (stdinLike(bwords[1]) && st.piped && !hasStdinRedirect(s))) {
@@ -165,7 +173,8 @@ func (k *walker) find(words []string, st *state) {
 }
 
 // unwrapBuiltin is the command that runs behind builtin and command (and command's -p and --): the
-// builtins the shell handles in place are the same behind them. A lookup (`command -v`) runs nothing.
+// builtins the shell handles in place are the same behind them. Any other option, a `-v` or `-V` lookup
+// included, stops the unwrapping, and a word built at run time where an option may be is skipped as one.
 func unwrapBuiltin(words []string) []string {
 	for len(words) > 1 && !hasDyn(words[0]) && (words[0] == "builtin" || words[0] == "command") {
 		rest := words[1:]
@@ -178,6 +187,17 @@ func unwrapBuiltin(words []string) []string {
 		words = rest
 	}
 	return words
+}
+
+// skippedRunTime is true when unwrapBuiltin dropped a word built at run time: it may have been the option
+// that changes which builtin runs or where, so a directory the builtin changes is not known.
+func skippedRunTime(words, unwrapped []string) bool {
+	for _, w := range words[:len(words)-len(unwrapped)] {
+		if hasDyn(w) {
+			return true
+		}
+	}
+	return false
 }
 
 // setOptions notes the option that makes cd follow symbolic links physically: once it may be on, a
