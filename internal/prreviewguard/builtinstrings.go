@@ -45,15 +45,64 @@ func (k *walker) runTime(word string) bool {
 	return false
 }
 
+// literal is word with each part built at run time replaced by a placeholder and each `$'...'` whose
+// text is known decoded: the text the word holds whatever the run-time parts are.
+func (k *walker) literal(word string) string {
+	var sb strings.Builder
+	for _, r := range word {
+		switch {
+		case !isDynRune(r):
+			sb.WriteRune(r)
+		default:
+			if known, ok := k.a.ansi[dynIndex(r)]; ok {
+				sb.WriteString(known)
+			} else {
+				sb.WriteByte(1)
+			}
+		}
+	}
+	return sb.String()
+}
+
+// spellsText is true for decoded text that spells a pull request to open or a push bypass word.
+func spellsText(decoded string) bool {
+	flat := hintText(decoded)
+	return mentionsOpening(flat) || bypassHint.MatchString(flat)
+}
+
+// runsCommand is true for decoded prompt text that holds a command substitution or a backquote the
+// shell would run: an escaped one (`\$(`) does not run.
+func runsCommand(decoded string) bool {
+	for index := 0; index < len(decoded); index++ {
+		switch decoded[index] {
+		case '\\':
+			index++
+		case '`':
+			return true
+		case '$':
+			if index+1 < len(decoded) && decoded[index+1] == '(' {
+				return true
+			}
+		}
+	}
+	return false
+}
+
 // shellVar reads the value of a variable that a shell runs as a command, and refuses a startup file the
-// guard cannot read. A value with a part built at run time is refused in a command that spells a pull
-// request to open or a push bypass word, as the value of GIT_EDITOR is.
+// guard cannot read. A value with a part built at run time is not read; it is refused when the command
+// spells a pull request to open or a push bypass word, as the value of GIT_EDITOR is, when the text it
+// does hold (the escapes of a prompt decoded) spells one, and, for a prompt, when that text holds a
+// command substitution.
 func (k *walker) shellVar(name, value string, st *state, env *envFx) {
 	switch {
 	case (name == "PROMPT_COMMAND" || promptVars[name]) && value != "":
 		if k.runTime(value) {
-			if k.spelled() {
-				giveUp("a prompt or command string built at run time, in a command that spells a pull request to open or a push bypass word")
+			held := k.literal(value)
+			if promptVars[name] {
+				held = promptBody(held)
+			}
+			if k.spelled() || spellsText(held) || (promptVars[name] && runsCommand(held)) {
+				giveUp("a prompt or command string built at run time, in a command that spells a pull request to open or a push bypass word, or whose text holds a command substitution")
 			}
 			return
 		}
@@ -309,19 +358,30 @@ func (k *walker) printfVar(words []string, st *state, env *envFx) {
 		return
 	}
 	var values []string
+	runTime := false
 	for _, word := range words[position:] {
-		if k.runTime(word) && k.spelled() {
-			giveUp("a printf -v of a prompt or command string built at run time, in a command that spells a pull request to open or a push bypass word")
+		if k.runTime(word) {
+			runTime = true
+			values = append(values, untilNUL(ansiFull(k.literal(word))))
+			continue
 		}
 		values = append(values, untilNUL(ansiFull(k.a.value(word))))
-	}
-	if len(values) > 0 && printfRebuilds.MatchString(values[0]) && k.spelled() {
-		giveUp("a printf -v of a prompt or command string with a format that cuts, picks or decodes its arguments, in a command that spells a pull request to open or a push bypass word")
 	}
 	if len(values) > 1 {
 		values = append(values, printfText(values[0], values[1:]))
 	}
 	values = append(values, strings.Join(values, ""), strings.Join(values, " "))
+	rebuilds := len(values) > 0 && printfRebuilds.MatchString(values[0])
+	if runTime || rebuilds {
+		spells, runs := k.spelled(), false
+		for _, value := range values {
+			spells = spells || spellsText(value) || spellsText(promptBody(value))
+			runs = runs || runsCommand(promptBody(value))
+		}
+		if spells || (runTime && runs) {
+			giveUp("a printf -v of a prompt or command string with a part built at run time, or with a format that cuts, picks or decodes its arguments, in a command that spells a pull request to open or a push bypass word, or whose text holds a command substitution")
+		}
+	}
 	for _, name := range names {
 		for _, value := range values {
 			k.shellVar(name, value, st, env)
@@ -330,8 +390,9 @@ func (k *walker) printfVar(words []string, st *state, env *envFx) {
 }
 
 // printfRebuilds matches a `printf` conversion that can write other text than its argument: one with a
-// precision, `%c`, which writes the first character, and `%b`, which decodes the escapes of the argument.
-var printfRebuilds = regexp.MustCompile(`%[-+ #0-9*]*\.|%[-+ #0-9*.]*[bc]`)
+// precision or a `*` (a width or a precision taken from an argument), `%c`, which writes the first
+// character, and `%b`, which decodes the escapes of the argument, with or without a length modifier.
+var printfRebuilds = regexp.MustCompile(`%[-+ #0-9.]*\*|%[-+ #0-9*]*\.|%[-+ #0-9*.]*[hlLjzt]*[bc]`)
 
 // carry merges into st what a callback run in the copy before changed in the copy after, as for the arms
 // of an `if`, and nothing of what the copy started with from the environment of the builtin. When that
@@ -386,7 +447,7 @@ func printfText(format string, args []string) string {
 				index++
 			default:
 				end := index + 1
-				for end < len(format) && strings.IndexByte("-+ #0123456789.*", format[end]) >= 0 {
+				for end < len(format) && strings.IndexByte("-+ #0123456789.*hlLjzt", format[end]) >= 0 {
 					end++
 				}
 				if end < len(format) && next < len(args) {
