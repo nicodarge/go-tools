@@ -174,7 +174,7 @@ func (r *runner) analyze(command, sessionCwd string) (entries []entry, reason st
 			entries, reason, heredoc = nil, give.reason, give.heredoc
 		}
 	}()
-	command = noPrivateUse(command)
+	noMarkers(command)
 	file := a.parse(command)
 	a.file = file
 	a.shadowed = shadows(file, command)

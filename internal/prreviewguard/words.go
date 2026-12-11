@@ -12,8 +12,9 @@ import (
 // substitution, a brace expansion, an ANSI-C string with escapes) is one private-use rune in the
 // string a word resolves to, so a plain string comparison never equals it and hasDyn finds it. The
 // rune indexes the source text of the expansion in analysis.dyn: the table runs through the private-use
-// area of the basic plane and then through the two private-use planes. A private-use rune the command
-// itself holds is replaced before it is read (noPrivateUse), so it is never taken for one of these.
+// area of the basic plane and then through the two private-use planes. Text that holds a private-use
+// rune of its own, in the command or assembled from decoded `$'...'` words, is refused (noMarkers), so
+// it is never taken for one of these.
 const (
 	dynBase   = 0xE000
 	dynMax    = 0xF8FF
@@ -52,21 +53,11 @@ func dynIndex(r rune) int {
 	return int(r-planeB) + dynBMP + dynPlane
 }
 
-// noPrivateUse is text with each private-use rune replaced by one of the same length in bytes that is
-// not, so the offsets of the parse still match the text.
-func noPrivateUse(text string) string {
-	if !hasDyn(text) {
-		return text
+// noMarkers gives up on text that holds a private-use rune, which would read as the marker of a word.
+func noMarkers(text string) {
+	if hasDyn(text) {
+		giveUp("the text holds a private-use character, which the guard uses to mark a word built at run time")
 	}
-	return strings.Map(func(r rune) rune {
-		switch {
-		case r >= dynBase && r <= dynMax:
-			return '\uFFFD'
-		case isDynRune(r):
-			return '\U0001FFFD'
-		}
-		return r
-	}, text)
 }
 
 func hasDyn(s string) bool { return strings.IndexFunc(s, isDynRune) >= 0 }
@@ -85,7 +76,7 @@ func (a *analysis) addANSI(raw, body string) string {
 	index := len(a.dyn)
 	word := a.addDyn(raw)
 	full := ansiFull(body)
-	text := noPrivateUse(untilNUL(full))
+	text := untilNUL(full)
 	if a.ansi == nil {
 		a.ansi = map[int]string{}
 	}
@@ -133,7 +124,9 @@ func (a *analysis) written(s string, decoded bool) string {
 			sb.WriteString("$?")
 		}
 	}
-	return sb.String()
+	out := sb.String()
+	noMarkers(out)
+	return out
 }
 
 func untilNUL(text string) string {

@@ -543,24 +543,45 @@ func TestAnANSICWordIsResolvedWhereTheShellRunsIt(t *testing.T) {
 	}, "@unreviewed@", refused, "cut short by a NUL")
 }
 
-// TestAPrivateUseRuneInTheCommandIsALiteral pins that a private-use character the command holds is a
-// plain character, never read as the marker of a word built at run time (the markers are private-use
-// runes too): it is not a subcommand, a flag or a branch of its own, and it hides no push.
-func TestAPrivateUseRuneInTheCommandIsALiteral(t *testing.T) {
+// TestAPrivateUseRuneIsRefusedWhereTheGuardWouldReadIt pins that text holding a private-use character,
+// which the guard also uses to mark a word built at run time, is refused as unreadable when it is read:
+// in the command, or assembled from decoded `$'...'` words (`\xee` and `\x80\x80` make one). A command
+// that mentions none of what the guard looks for is not read, and a lookalike character never makes the
+// guard judge another branch or directory.
+func TestAPrivateUseRuneIsRefusedWhereTheGuardWouldReadIt(t *testing.T) {
 	fx := bypassFixture(t)
 	refusedCases, allowedCases := map[string]string{}, map[string]string{}
-	for name, char := range map[string]string{"basic plane": "", "basic plane, last": "", "plane 15": "\U000f0000", "plane 16": "\U0010fffd"} {
-		allowedCases[name+", a branch"] = "git push origin " + char + "; git status *.go"
-		allowedCases[name+", a pull request subcommand"] = "gh pr " + char + " create --fill"
-		allowedCases[name+", behind a flag"] = "git push --no-verify" + char
-		allowedCases[name+", in a here-string"] = "bash <<<$'\\u00e9" + char + " git push --no-verify'"
-		allowedCases[name+", from an escape"] = fmt.Sprintf("bash -c $'gh pr \\U%08x create --fill'", []rune(char)[0])
+	for name, char := range map[string]string{"basic plane": "\ue000", "basic plane, last": "\uf8ff", "plane 15": "\U000f0000", "plane 16": "\U0010fffd"} {
+		refusedCases[name+", a head"] = "gh pr create --head x" + char + " --fill"
+		refusedCases[name+", a head of the API"] = "gh api repos/nicodarge/unreviewed/pulls -f head=x" + char + " -f title=t -f base=production"
+		refusedCases[name+", a pull request made ready"] = "gh pr ready x" + char
+		refusedCases[name+", a directory"] = "cd d" + char + "/c; gh pr create --fill"
+		refusedCases[name+", a branch"] = "git push origin feat" + char + "; git status *.go"
+		refusedCases[name+", a subcommand"] = "gh pr " + char + " create --fill"
+		refusedCases[name+", behind a flag"] = "git push --no-verify" + char
 		refusedCases[name+", beside a substitution"] = "echo $(true) " + char + "; bash -c 'git push --no-verify'"
-		refusedCases[name+", beside an escape"] = "echo $'\\x41' " + char + "; bash -c $'git push\\x20--no-verify'"
-		refusedCases[name+", in the script"] = "bash -c $'echo " + char + "\\x20'; git push --no-verify"
+		refusedCases[name+", from an escape"] = fmt.Sprintf("bash -c $'gh pr \\U%08x create --fill'", []rune(char)[0])
+		allowedCases[name+", echoed"] = "echo " + char
+		allowedCases[name+", a path of a command that is not read"] = "ls " + char + "/x; cat " + char
 	}
-	runCases(t, fx, refusedCases, "@unreviewed@", refused, "skips the pre-push review gate")
+	runCases(t, fx, refusedCases, "@unreviewed@", refused, "private-use character")
 	runCases(t, fx, allowedCases, "@unreviewed@", allowed, "")
+	runCases(t, fx, map[string]string{
+		"two escapes make one rune, in bash -c":          "bash -c $'echo \\xee'$'\\x80\\x80; git push --no-verify'",
+		"two escapes make one rune, in eval":             "eval $'echo \\xee'$'\\x80\\x80; git push --no-verify'",
+		"two escapes make one rune, in an alias":         "alias a=$'echo \\xee'$'\\x80\\x80'; git push --no-verify",
+		"two escapes make one rune, in a here-string":    "bash <<<$'echo \\xee'$'\\x80\\x80; git push --no-verify'",
+		"two escapes make one rune, split inside a word": "bash -c $'echo \\xee\\x80'$'\\x80; git push --no-verify'",
+		"two escapes make one rune of plane 15":          "bash -c $'echo \\xf3\\xb0'$'\\x80\\x80; git push --no-verify'",
+		"one escape makes the rune":                      "bash -c $'echo \\xee\\x80\\x80; git push --no-verify'",
+		"a unicode escape makes the rune":                "bash -c $'echo \\ue000; git push --no-verify'",
+		"the rune shifts the quoting of a script":        "true ${x:-\\'}; bash -c $'bash -c \"echo \\'\\xee'$'\\x80\\x80\\'\\ngit push --no-verify\\necho \\'\"'",
+	}, "@unreviewed@", refused, "private-use character")
+	runCases(t, fx, map[string]string{
+		"an escape that is not a rune of its own": "echo $'\\xee'; git status *.go",
+		"escapes that make no private-use rune":   "bash -c $'echo \\xc3'$'\\xa9; git status *.go'",
+		"an escape for a rune outside the ranges": "bash -c $'echo \\ud7ff\\uffe0; git status *.go'",
+	}, "@unreviewed@", allowed, "")
 }
 
 // TestMoreWordsBuiltAtRunTimeThanTheTableHoldsAreRefused pins that a command with more words built at run
