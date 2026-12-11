@@ -23,6 +23,12 @@ func (k *walker) commandVar(name, value string, st *state, env *envFx) {
 	}
 }
 
+// builtinOption is an option word of command that the shell skips on the way to the builtin (-p, repeated
+// as bash accepts it, and --).
+func builtinOption(word string) bool {
+	return word == "--" || (len(word) > 1 && strings.Trim(word, "p") == "-")
+}
+
 // namerefFlag is a declaration option that makes the names after it references to other variables.
 var namerefFlag = regexp.MustCompile(`^-[A-Za-z]*n[A-Za-z]*$`)
 
@@ -60,7 +66,8 @@ func writesCommandVar(name string, st *state) {
 // writtenNames are the words a builtin that writes variables by name writes, as bash parses its options:
 // bundled flags (`-rp`), a value glued to its flag (`-pPROMPT`) or in the next word, which for read -a is
 // an array name and otherwise no name. A word built at run time where an option may be is a name too,
-// since it may spell an option that eats the next word.
+// since it may spell an option that eats the next word; a printf format built at run time may spell -v, so
+// it and the word after it are names.
 func writtenNames(builtin string, args []string) []string {
 	switch builtin {
 	case "getopts":
@@ -80,8 +87,8 @@ func writtenNames(builtin string, args []string) []string {
 			}
 		case strings.HasPrefix(args[0], "-v"):
 			return []string{args[0][2:]}
-		case startsDyn(args[0]) && len(args) > 1 && (args[1] == claudeCode || commandVars[args[1]]):
-			return args[1:2]
+		case hasDyn(args[0]):
+			return args[:min(2, len(args))]
 		}
 		return nil
 	}

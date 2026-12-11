@@ -169,7 +169,7 @@ func (k *walker) find(words []string, st *state) {
 func unwrapBuiltin(words []string) []string {
 	for len(words) > 1 && !hasDyn(words[0]) && (words[0] == "builtin" || words[0] == "command") {
 		rest := words[1:]
-		for len(rest) > 0 && (rest[0] == "-p" || rest[0] == "--") {
+		for len(rest) > 0 && builtinOption(rest[0]) {
 			rest = rest[1:]
 		}
 		if len(rest) == 0 || strings.HasPrefix(rest[0], "-") {
@@ -224,6 +224,7 @@ func (k *walker) expandAlias(name, text string, args []string, env *envFx, st *s
 }
 
 // trap reads the action of `trap action signal...`, which the shell runs later.
+// A `--` or `-p` anywhere is dropped, an action spelled that way included.
 func (k *walker) trap(args []string, env *envFx, st *state) {
 	var words []string
 	for _, w := range args {
@@ -232,27 +233,40 @@ func (k *walker) trap(args []string, env *envFx, st *state) {
 		}
 	}
 	if len(words) > 1 && words[0] != "" && words[0] != "-" {
-		if runsInPlace(words[1:]) {
-			k.runInShell(words[0], env, st)
+		if exitOnly(words[1:]) {
+			k.script(words[0], inherit(st, env, false))
 			return
 		}
-		k.script(words[0], inherit(st, env, false))
+		k.a.traps = append(k.a.traps, words[0])
+		k.runInShell(words[0], env, st)
 	}
 }
 
-// runsInPlace is true for the signals whose trap action runs in the shell the program runs in, between its
-// commands (DEBUG, ERR, RETURN), and for one named at run time, which may be one of them.
-func runsInPlace(signals []string) bool {
-	for _, signal := range signals {
-		switch strings.TrimPrefix(strings.ToUpper(signal), "SIG") {
-		case "DEBUG", "ERR", "RETURN":
-			return true
-		}
-		if hasDyn(signal) {
-			return true
+// rerunTraps reads again the trap actions that name a function defined only now: the trap was installed
+// before the function existed and runs it when its signal comes.
+func (k *walker) rerunTraps(name string, st *state) {
+	if k.a.rerunning {
+		return
+	}
+	k.a.rerunning = true
+	defer func() { k.a.rerunning = false }()
+	for _, action := range k.a.traps {
+		if strings.Contains(action, name) {
+			k.runInShell(action, &envFx{}, st)
 		}
 	}
-	return false
+}
+
+// exitOnly is true for signals that are all EXIT (or 0): its action runs when the shell ends, after every
+// command. Any other signal can be sent to the shell with kill, so its action runs in the shell between
+// commands.
+func exitOnly(signals []string) bool {
+	for _, signal := range signals {
+		if hasDyn(signal) || (signal != "0" && strings.ToUpper(signal) != "EXIT") {
+			return false
+		}
+	}
+	return true
 }
 
 func (k *walker) eval(words []string, env *envFx, st *state) {

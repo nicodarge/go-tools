@@ -86,6 +86,8 @@ type analysis struct {
 	entries           []entry
 	keys              map[string]bool
 	funcs             map[string]funcDef
+	traps             []string
+	rerunning         bool
 	aliases           map[string]string
 	expanding         map[string]bool
 	file              *syntax.File
@@ -503,6 +505,7 @@ func (k *walker) funcDecl(c *syntax.FuncDecl, st *state) {
 	k.a.funcs[name] = funcDef{body: c.Body, src: k.src}
 	inner := *st
 	k.stmt(c.Body, &inner)
+	k.rerunTraps(name, st)
 }
 
 func (k *walker) callFunc(def funcDef, st *state) {
@@ -715,7 +718,7 @@ func (k *walker) declThroughAWord(c *syntax.CallExpr, words []string, st *state)
 	index := 0
 	for index < len(words) && !hasDyn(words[index]) && (words[index] == "builtin" || words[index] == "command") {
 		index++
-		for index < len(words) && (words[index] == "-p" || words[index] == "--") {
+		for index < len(words) && builtinOption(words[index]) {
 			index++
 		}
 	}
