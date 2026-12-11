@@ -218,7 +218,7 @@ func oneQuotedWord(w *syntax.Word) bool {
 		switch p := part.(type) {
 		case *syntax.Lit, *syntax.CmdSubst, *syntax.ArithmExp:
 		case *syntax.ParamExp:
-			if p.Param == nil || p.Param.Value == "@" || p.Param.Value == "*" || p.Index != nil {
+			if p.Param == nil || p.Excl || p.Names != 0 || p.Param.Value == "@" || p.Param.Value == "*" || p.Index != nil {
 				return false
 			}
 		default:
@@ -263,6 +263,9 @@ func (k *walker) configWrites(words []string, st *state, env *envFx) {
 	case "mapfile", "readarray":
 		k.configOperands(rest, mapfileValueOptions, st, env)
 	case "getopts":
+		if len(rest) > 0 && rest[0] == "--" {
+			rest = rest[1:]
+		}
 		if len(rest) > 1 {
 			k.configNamed(rest[1], st, env)
 		}
@@ -287,6 +290,10 @@ func (k *walker) configOperands(rest []string, valueOptions string, st *state, e
 			continue
 		}
 		for pos := 1; pos < len(word); pos++ {
+			if word[pos] == 'a' && valueOptions == readValueOptions && pos < len(word)-1 {
+				k.configNamed(word[pos+1:], st, env)
+				break
+			}
 			if strings.IndexByte(valueOptions, word[pos]) < 0 {
 				continue
 			}
@@ -327,6 +334,13 @@ func (k *walker) configNamed(name string, st *state, env *envFx) {
 
 func (k *walker) mentionsPushOrPR() bool {
 	return k.a.pushMentioned || k.a.prCreateMentioned
+}
+
+// dynDeclaredName is true for a declaration operand that may name any variable: a word built at run time
+// with no `=` in it, or one whose name starts at run time (a name with a literal start, such as the index
+// of GIT_CONFIG_KEY_<n>, is read as before).
+func (k *walker) dynDeclaredName(word string) bool {
+	return hasDyn(word) && (startsDyn(word) || !strings.Contains(k.a.raw(word), "="))
 }
 
 // dynNamedAssignment reads the value of a declaration word `name=value` whose name is built at run time:

@@ -469,6 +469,9 @@ func (k *walker) wrapper(words []string, env *envFx, st *state) {
 				if startsDyn(word) || ((strings.HasPrefix(word, "-u") || strings.HasPrefix(word, "--unset=")) && hasDyn(word)) {
 					env.clear = true
 				}
+				if k.a.globText[word] && k.mentionsPushOrPR() {
+					giveUp("a word with a glob among the assignments of env, which may expand to NAME=value")
+				}
 				env.noteWord(word)
 				if name, value, ok := splitAssignment(word); ok {
 					k.commandVar(name, value, st, env)

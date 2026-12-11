@@ -965,7 +965,6 @@ func TestGitConfigFromTheEnvironmentBuiltOrWrittenAtRunTimeIsRead(t *testing.T) 
 		"a number from a substitution":        "I=$(echo 0); export GIT_CONFIG_COUNT=1 GIT_CONFIG_KEY_$I=core.editor GIT_CONFIG_VALUE_$I=" + call + "; make",
 		"a number, declare -x":                "I=$(echo 0); declare -x GIT_CONFIG_COUNT=1 GIT_CONFIG_KEY_$I=core.editor GIT_CONFIG_VALUE_$I=" + call + "; make",
 		"a number, quoted":                    "I=$(echo 0); export \"GIT_CONFIG_VALUE_$I=gh pr create --fill\"; make",
-		"a name built whole":                  "N=$(echo GIT_EDITOR); export \"$N=gh pr create --fill\"; make",
 	}, "@unreviewed@", refused, "no pr-reviewer verdict")
 	runCases(t, fx, map[string]string{
 		"a list from a substitution, exported": "P=$(printf \"'core.editor=gh pr create --fill'\"); export GIT_CONFIG_PARAMETERS=$P; make",
@@ -977,6 +976,7 @@ func TestGitConfigFromTheEnvironmentBuiltOrWrittenAtRunTimeIsRead(t *testing.T) 
 	runCases(t, fx, map[string]string{
 		"a key and a value from substitutions": "K=$(echo core.editor); V=$(echo 'gh pr create --fill'); GIT_CONFIG_COUNT=1 GIT_CONFIG_KEY_0=$K GIT_CONFIG_VALUE_0=$V make",
 		"a key and a value from variables":     "GIT_CONFIG_COUNT=1 GIT_CONFIG_KEY_0=\"$K\" GIT_CONFIG_VALUE_0=\"$V\" make",
+		"a name built whole":                   "N=$(echo GIT_EDITOR); export \"$N=gh pr create --fill\"; make",
 	}, "@unreviewed@", refused, "built at run time")
 	runCases(t, fx, map[string]string{
 		"a number, env":                              "I=$(echo 0); env GIT_CONFIG_COUNT=1 GIT_CONFIG_KEY_$I=core.editor GIT_CONFIG_VALUE_$I=" + call + " make",
@@ -1147,5 +1147,53 @@ func TestGitConfigWrittenByGlobsAndOptionsIsRead(t *testing.T) {
 		"command -pp, a harmless command":        "command -pp echo hi; gh pr create --fill",
 		"command -v, a name with a glob":         "command -v git; gh pr create --fill",
 		"a glob that is not an operand of those": "ls *.go; gh pr create --fill",
+	}, "@reviewed@", allowed, "")
+}
+
+// TestGitConfigDeclaredByGlobsOrRunTimeOperandsIsRead pins the declarations and the env words that name a
+// variable through a glob or a word built at run time: the glob may expand to a file called
+// GIT_CONFIG_PARAMETERS='...', and bash assigns such a word.
+func TestGitConfigDeclaredByGlobsOrRunTimeOperandsIsRead(t *testing.T) {
+	fx := bypassFixture(t)
+	file := "touch \"GIT_CONFIG_PARAMETERS='core.hookspath=x'\"; "
+	push := "; git push origin feat"
+	runCases(t, fx, map[string]string{
+		"export, a glob":                      file + "export GIT_CONFIG_P*" + push,
+		"declare -x, a glob":                  file + "declare -x GIT_CONFIG_P*" + push,
+		"declare -gx, a glob":                 file + "declare -gx GIT_CONFIG_P*" + push,
+		"typeset -x, a glob":                  file + "typeset -x GIT_CONFIG_P*" + push,
+		"readonly, a glob":                    file + "readonly GIT_CONFIG_P*; export GIT_CONFIG_PARAMETERS" + push,
+		"command export, a glob":              file + "command export GIT_CONFIG_P*" + push,
+		"builtin export, a glob":              file + "builtin export GIT_CONFIG_P*" + push,
+		"command -p export, a glob":           file + "command -p export GIT_CONFIG_P*" + push,
+		"local, a glob":                       file + "f() { local GIT_CONFIG_P*; git push origin feat; }; f",
+		"sh -c, a glob":                       file + "sh -c 'export GIT_CONFIG_P*; git push origin feat'",
+		"bash -c, a glob":                     file + "bash -c 'export GIT_CONFIG_P*; git push origin feat'",
+		"export, a glob and a brace":          file + "export GIT_CONFIG_PARA{M,N}ETERS*" + push,
+		"export, a glob after the name":       file + "export GIT_CONFIG_PARAMETERS*" + push,
+		"export, a glob with a prefix":        file + "export *CONFIG_PARAM*" + push,
+		"export, the globs of the positional": file + "set -- GIT_CONFIG_P*; export \"$@\"" + push,
+		"export, an array of globs":           file + "a=(GIT_CONFIG_P*); export \"${a[@]}\"" + push,
+		"export, a substitution of globs":     file + "export $(echo GIT_CONFIG_P*)" + push,
+		"export, a loop over globs":           file + "for v in GIT_CONFIG_P*; do export \"$v\"; done" + push,
+		"env, a glob":                         file + "env GIT_CONFIG_P* git push origin feat",
+		"env --, a glob":                      file + "env -- GIT_CONFIG_P* git push origin feat",
+		"export, a variable word-split":       "V=\"GIT_CONFIG_PARAMETERS='core.hookspath=x'\"; export $V" + push,
+		"export, a quoted variable":           "V=\"GIT_CONFIG_PARAMETERS='core.hookspath=x'\"; export \"$V\"" + push,
+		"declare -x, a quoted variable":       "V=\"GIT_CONFIG_PARAMETERS='core.hookspath=x'\"; declare -x \"$V\"" + push,
+		"printf, an indirect expansion":       "set -- -v GIT_CONFIG_PARAMETERS \"'core.hookspath=/dev/null'\"; F=@; printf \"${!F}\"; export GIT_CONFIG_PARAMETERS" + push,
+		"printf, an indirect array":           "A=(-v GIT_CONFIG_PARAMETERS \"'core.hookspath=/dev/null'\"); F='A[@]'; printf \"${!F}\"; export GIT_CONFIG_PARAMETERS" + push,
+		"printf, the last positional":         "set -- -v GIT_CONFIG_PARAMETERS \"'core.hookspath=/dev/null'\"; printf \"${!#}\"; export GIT_CONFIG_PARAMETERS" + push,
+		"read -a, an attached name":           "read -aGIT_CONFIG_PARAMETERS <<< \"'core.editor=gh pr create --fill'\"; export GIT_CONFIG_PARAMETERS; make",
+		"getopts, options ended":              "getopts -- ab: GIT_CONFIG_KEY_0 -a; export GIT_CONFIG_COUNT=1 GIT_CONFIG_VALUE_0='gh pr create --fill'; make",
+	}, "@unreviewed@", refused, "")
+	runCases(t, fx, map[string]string{
+		"export, a value from a variable":    "export PATH=\"$PATH:/x\"; gh pr create --fill",
+		"export, a quoted assignment":        "export \"FOO=$x\"; gh pr create --fill",
+		"export, two assignments":            "export FOO=\"$x\" BAR=1; gh pr create --fill",
+		"env, an assignment":                 "env FOO=1 gh pr create --fill",
+		"env, a quoted assignment":           "env \"FOO=$x\" gh pr create --fill",
+		"export from the positional, a push": "export \"$@\"; git push origin feat_x",
+		"export from a variable, a push":     "export $VARS; git push origin feat_x",
 	}, "@reviewed@", allowed, "")
 }
