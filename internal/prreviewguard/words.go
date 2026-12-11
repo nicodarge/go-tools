@@ -88,9 +88,6 @@ func (a *analysis) written(s string, decoded bool) string {
 	return sb.String()
 }
 
-// ansiC is the text bash 5.3 makes of the body of a `$'...'` word, a NUL ending it.
-func ansiC(body string) string { return untilNUL(ansiFull(body)) }
-
 func untilNUL(text string) string {
 	if nul := strings.IndexByte(text, 0); nul >= 0 {
 		return text[:nul]
@@ -98,7 +95,7 @@ func untilNUL(text string) string {
 	return text
 }
 
-// ansiFull is ansiC with what follows a NUL kept.
+// ansiFull is the text bash 5.3 makes of the body of a `$'...'` word, with what follows a NUL kept.
 func ansiFull(body string) string {
 	var sb strings.Builder
 	digits := func(from, most int, base int) (value, count int) {
