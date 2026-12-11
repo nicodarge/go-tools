@@ -778,6 +778,23 @@ func TestACommandVariableWrittenAtRunTimeIsRefused(t *testing.T) {
 		"a trap that calls a function":                              "f() { export \"$N=vim\"; }; trap f USR1; kill -USR1 $$; NEXT",
 		"a trap that calls a function defined after it":             "trap f USR1; f() { export \"$N=vim\"; }; kill -USR1 $$; NEXT",
 		"a trap that reads a command variable, on USR1":             "trap 'read GIT_EDITOR' USR1; kill -USR1 $$; NEXT",
+		"a trap that names a function that names another":           "trap g USR1; g() { f; }; f() { export \"$N=vim\"; }; NEXT",
+		"a trap, a chain of three functions":                        "trap g USR1; g() { h; }; h() { f; }; f() { export \"$N=vim\"; }; NEXT",
+		"a trap, a function redefined after it":                     "f() { :; }; g() { f; }; trap g USR1; f() { export \"$N=vim\"; }; NEXT",
+		"a trap, a function defined by eval":                        "trap g USR1; eval 'g() { export \"$N=vim\"; }'; NEXT",
+		"a trap, a chain defined by eval":                           "trap g USR1; eval 'g() { f; }; f() { export \"$N=vim\"; }'; NEXT",
+		"a trap, a function defined in a function":                  "f() { trap g USR1; }; f; g() { export \"$N=vim\"; }; NEXT",
+		"a trap, a function with the keyword":                       "trap g USR1; function g { export \"$N=vim\"; }; NEXT",
+		"a trap, a function after a list":                           "trap 'echo hi; g' USR1; g() { export \"$N=vim\"; }; NEXT",
+		"a trap on DEBUG, a chain":                                  "trap g DEBUG; g() { f; }; f() { export \"$N=vim\"; }; NEXT",
+		"a trap on ERR, a chain":                                    "trap g ERR; g() { f; }; f() { export \"$N=vim\"; }; NEXT",
+		"a trap on RETURN, a chain":                                 "trap g RETURN; g() { f; }; f() { export \"$N=vim\"; }; NEXT",
+		"a trap that sets a trap":                                   "trap 'trap g USR1' USR2; g() { export \"$N=vim\"; }; NEXT",
+		"a trap that sets a trap, a chain":                          "trap 'trap \"g\" USR1' USR2; g() { f; }; f() { export \"$N=vim\"; }; NEXT",
+		"a trap, an alias defined after it":                         "shopt -s expand_aliases; trap g USR1; alias g=f; f() { export \"$N=vim\"; }; NEXT",
+		"a trap, an alias defined before it":                        "shopt -s expand_aliases; alias g=f; trap g USR1; f() { export \"$N=vim\"; }; NEXT",
+		"a trap, a function that reads a command variable":          "g() { f; }; trap g USR1; f() { read GIT_EDITOR; }; NEXT",
+		"a trap, a function that sets a nameref":                    "g() { f; }; trap g USR1; f() { declare -n r=GIT_EDITOR; }; NEXT",
 	}
 	extras := map[string]string{
 		"env":                                 "env \"$N=vim\" git commit",
@@ -819,6 +836,16 @@ func TestACommandVariableWrittenAtRunTimeIsRefused(t *testing.T) {
 		"typeset -n":                   "typeset -n r=NAME; r=x; git commit",
 		"local -n, in a function":      "f() { local -n r=NAME; r=x; git commit; }; f",
 	}
+	skips := map[string]string{
+		"a trap on INT":             "trap 'cd /' INT; git push --no-verify origin feat",
+		"a trap on USR1":            "trap 'cd /tmp' USR1; git push --no-verify origin feat",
+		"a trap on several signals": "trap 'cd /tmp' INT TERM EXIT; git push --no-verify origin feat",
+		"a trap on DEBUG":           "trap 'cd /' DEBUG; git push --no-verify origin feat",
+		"a trap on ERR":             "trap 'cd /' ERR; git push --no-verify origin feat",
+		"a trap on RETURN":          "trap 'cd /' RETURN; git push --no-verify origin feat",
+		"a trap on EXIT":            "trap 'cd /tmp' EXIT; git push --no-verify origin feat",
+		"a trap through a function": "g() { cd /; }; trap g INT; git push --no-verify origin feat",
+	}
 	programs := map[string]string{
 		"a default that is a pull request":                 ": ${GIT_EDITOR:=gh pr create --fill}; git commit",
 		"a default that is a pull request, in an argument": "echo \"${EDITOR:=gh pr create --fill}\"; git commit",
@@ -827,6 +854,9 @@ func TestACommandVariableWrittenAtRunTimeIsRefused(t *testing.T) {
 		"command -p -p export":                             "command -p -p export GIT_EDITOR='gh pr create --fill'; git commit",
 		"command -pp -- export":                            "command -pp -- export GIT_EDITOR='gh pr create --fill'; git commit",
 		"builtin command -pp export":                       "builtin command -pp export GIT_EDITOR='gh pr create --fill'; git commit",
+		"a trap on INT that changes the directory":         "trap 'cd /' INT; gh pr create --fill",
+		"a trap on USR1 that changes the directory":        "trap 'cd /tmp' USR1; gh pr create --fill",
+		"a trap on DEBUG that changes the directory":       "trap 'cd /' DEBUG; gh pr create --fill",
 		"command -pp export, a quoted assignment":          "command -pp export \"GIT_EDITOR=gh pr create --fill\"; git commit",
 	}
 	cleared := map[string]string{
@@ -937,10 +967,19 @@ func TestACommandVariableWrittenAtRunTimeIsRefused(t *testing.T) {
 	}
 	runCases(t, fx, open, "@unreviewed@", refused, "a variable that")
 	runCases(t, fx, gate, "@unreviewed@", refused, "CLAUDECODE is cleared")
-	runCases(t, fx, programs, "@unreviewed@", refused, "no pr-reviewer verdict")
+	runCases(t, fx, prefixed(mention, skips), "@unreviewed@", refused, "skips the pre-push review gate")
+	runCases(t, fx, prefixed(mention, programs), "@unreviewed@", refused, "no pr-reviewer verdict")
 	runCases(t, fx, ok, "@unreviewed@", allowed, "")
 }
 
+// prefixed returns the commands with prefix put in front of each.
+func prefixed(prefix string, commands map[string]string) map[string]string {
+	out := make(map[string]string, len(commands))
+	for form, command := range commands {
+		out[form] = prefix + command
+	}
+	return out
+}
 func TestGitConfigHoles(t *testing.T) {
 	fx := bypassFixture(t)
 	runCases(t, fx, map[string]string{

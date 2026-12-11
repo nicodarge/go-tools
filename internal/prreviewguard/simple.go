@@ -238,22 +238,32 @@ func (k *walker) trap(args []string, env *envFx, st *state) {
 			return
 		}
 		k.a.traps = append(k.a.traps, words[0])
-		k.runInShell(words[0], env, st)
+		k.runTrap(words[0], env, st)
 	}
 }
 
-// rerunTraps reads again the trap actions that name a function defined only now: the trap was installed
-// before the function existed and runs it when its signal comes.
-func (k *walker) rerunTraps(name string, st *state) {
+// runTrap reads a trap action that may have run: what it may have set stays set, and a directory or a
+// repository it changed is not carried, since the signal may never come.
+func (k *walker) runTrap(text string, env *envFx, st *state) {
+	inner := inherit(st, env, false)
+	k.runScript(text, &inner)
+	st.clear = st.clear || inner.clear
+	st.gitCfg = st.gitCfg || inner.gitCfg
+	st.gitAlias = st.gitAlias || inner.gitAlias
+	st.gitDir = st.gitDir || inner.gitDir
+	st.cmdVar = st.cmdVar || inner.cmdVar
+}
+
+// rerunTraps reads again every trap installed so far, at each function definition and before each git or
+// gh call: the function, alias or variable an action names may have changed since it was installed.
+func (k *walker) rerunTraps(st *state) {
 	if k.a.rerunning {
 		return
 	}
 	k.a.rerunning = true
 	defer func() { k.a.rerunning = false }()
 	for _, action := range k.a.traps {
-		if strings.Contains(action, name) {
-			k.runInShell(action, &envFx{}, st)
-		}
+		k.runTrap(action, &envFx{}, st)
 	}
 }
 
@@ -623,6 +633,7 @@ func (k *walker) emitHub(args []string, st *state, env *envFx) {
 }
 
 func (k *walker) emit(args []string, st *state, env *envFx, tool string) {
+	k.rerunTraps(st)
 	if (st.cmdVar || env.cmdVar) && (k.a.pushMentioned || k.a.prCreateMentioned) {
 		giveUp("a variable that %s runs as a command is set from a name or a value built at run time", tool)
 	}

@@ -505,7 +505,7 @@ func (k *walker) funcDecl(c *syntax.FuncDecl, st *state) {
 	k.a.funcs[name] = funcDef{body: c.Body, src: k.src}
 	inner := *st
 	k.stmt(c.Body, &inner)
-	k.rerunTraps(name, st)
+	k.rerunTraps(st)
 }
 
 func (k *walker) callFunc(def funcDef, st *state) {
