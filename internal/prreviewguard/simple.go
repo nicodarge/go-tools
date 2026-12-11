@@ -65,14 +65,17 @@ func (k *walker) simple(words []string, env *envFx, st *state, s *syntax.Stmt) b
 		k.trap(words[1:], env, st)
 		return true
 	case "eval":
+		k.hiddenCall(st, env)
 		k.eval(words, env, st)
 		return false
 	case "source", ".":
+		k.hiddenCall(st, env)
 		if len(words) > 1 && (k.procSubstitution(words[1]) || (stdinLike(words[1]) && st.piped && !hasStdinRedirect(s))) {
 			giveUp("source of a script it reads from a pipe or a process substitution")
 		}
 		return false
 	case "find":
+		k.hiddenCall(st, env)
 		k.find(words, st)
 		return false
 	case ":", "true":

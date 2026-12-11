@@ -265,8 +265,10 @@ func (r *runner) analyze(command, sessionCwd string) (entries []entry, reason st
 	spelled := hintText(command)
 	a.callMentioned = wordPush.MatchString(spelled) || wordSendPack.MatchString(spelled) || mentionsOpening(spelled)
 	a.ourMentioned = a.ghRepoMentioned || strings.Contains(strings.ToLower(spelled), "nicodarge")
+	a.trapMentioned = trapWord.MatchString(spelled)
 	st := state{cwd: sessionCwd, cwdKnown: true}
 	root.stmtList(file.Stmts, &st)
+	root.trapped()
 	return a.entries, "", false
 }
 

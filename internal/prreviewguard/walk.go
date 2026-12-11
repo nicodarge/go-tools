@@ -96,6 +96,8 @@ type analysis struct {
 	prCreateMentioned bool
 	ghRepoMentioned   bool
 	callMentioned     bool
+	trapMentioned     bool
+	hiddenReason      string
 	ourMentioned      bool
 	cdpath            bool
 	physical          bool
@@ -313,6 +315,12 @@ func (k *walker) subs(node syntax.Node, st *state) {
 			inner.piped = false
 			k.stmtList(x.Stmts, &inner)
 			return false
+		case *syntax.ParamExp:
+			if x.Param != nil && x.Exp != nil && (x.Exp.Op == syntax.AssignUnset || x.Exp.Op == syntax.AssignUnsetOrNull) {
+				k.homeUnseen(x.Param.Value, st, nil)
+			}
+		case *syntax.ArithmExp, *syntax.ArithmCmd, *syntax.LetClause, *syntax.CStyleLoop:
+			k.arithmeticHome(n, st)
 		case *syntax.Stmt:
 			return false
 		}
@@ -616,7 +624,7 @@ func (k *walker) decl(c *syntax.DeclClause, st *state) {
 			value := k.word(as.Value)
 			k.commandVar(as.Name.Value, value, st, env)
 			k.hiddenAssign(as.Name.Value, as.Append, value, as.Value, st, env)
-		} else if as.Name != nil && as.Array == nil {
+		} else if as.Name != nil {
 			k.hiddenAssign(as.Name.Value, as.Append, "", nil, st, env)
 		}
 	}
@@ -677,6 +685,7 @@ func (k *walker) decl(c *syntax.DeclClause, st *state) {
 		scoped.clear = scoped.clear || names("-n")
 		unexport("-n")
 	case "declare", "typeset", "local":
+		k.namerefHome(words, st, scoped)
 		scoped.clear = scoped.clear || names("+x")
 		unexport("+x")
 	}
@@ -708,7 +717,7 @@ func (k *walker) call(c *syntax.CallExpr, s *syntax.Stmt, st *state) bool {
 			value := k.word(as.Value)
 			k.commandVar(as.Name.Value, value, st, env)
 			k.hiddenAssign(as.Name.Value, as.Append, value, as.Value, st, env)
-		} else if as.Name != nil && as.Array == nil {
+		} else if as.Name != nil {
 			k.hiddenAssign(as.Name.Value, as.Append, "", nil, st, env)
 		}
 	}

@@ -87,7 +87,12 @@ func referencePatterns() map[string]*regexp.Regexp {
 // selfReferencing is true for a text in which a command variable is given a value and read somewhere
 // (the value may hold the old one, `GIT_EDITOR="$GIT_EDITOR create"`).
 func selfReferencing(flat string) bool {
+	tried := map[string]bool{}
 	for _, match := range assignedCommandVar.FindAllStringSubmatch(flat, -1) {
+		if tried[match[1]] {
+			continue
+		}
+		tried[match[1]] = true
 		if referencedCommandVar[match[1]].MatchString(flat) {
 			return true
 		}
@@ -140,7 +145,8 @@ func (k *walker) holdsOwn(name, value string) bool {
 
 // hide records that what git or gh runs is hidden from this hook; every command that runs afterwards, in the
 // directory it runs in, is judged for it. A nil env is the shell's own (the state).
-func hide(reason string, st *state, env *envFx) {
+func (k *walker) hide(reason string, st *state, env *envFx) {
+	k.a.hiddenReason = reason
 	if env != nil {
 		if env.hidden == "" {
 			env.hidden = reason
@@ -168,8 +174,11 @@ func (k *walker) hiddenCall(st *state, env *envFx) {
 // push or the opening of a pull request: the variable is removed or given a value the guard does not read
 // (`unset`, `env -u`, `read`, `printf -v`, a `for` loop).
 func (k *walker) homeUnseen(name string, st *state, env *envFx) {
-	if k.a.callMentioned && homeVars[name] {
-		hide(name+" is removed or given a value this hook does not read, which hides the global git configuration (and the hooks it sets) of the push", st, env)
+	if index := strings.IndexByte(name, '['); index > 0 {
+		name = name[:index]
+	}
+	if k.a.callMentioned && (homeVars[name] || hasDyn(name)) {
+		k.hide(k.a.raw(name)+" is removed or given a value this hook does not read, which hides the global git configuration (and the hooks it sets) of the push", st, env)
 	}
 }
 
@@ -182,9 +191,9 @@ func (k *walker) homeUnseen(name string, st *state, env *envFx) {
 func (k *walker) hiddenAssign(name string, appended bool, value string, w *syntax.Word, st *state, env *envFx) {
 	switch {
 	case (appended || (commandVars[name] && k.holdsOwn(name, value))) && (commandVars[name] || configPairVar.MatchString(name)):
-		hide("an append to "+name+" (or a value that holds its old one), which git or gh runs as a command or reads a setting from, hides what it runs from this hook; assign it once, whole", st, env)
-	case k.a.callMentioned && configFileVars[name] && !k.itself(name, value, w) && (homeVars[name] || k.a.raw(value) != "/dev/null"):
-		hide(name+" moves the git configuration to a place the command may have written, or to none, which hides what git runs and the hooks it uses from this hook; do not set it in this command", st, env)
+		k.hide("an append to "+name+" (or a value that holds its old one), which git or gh runs as a command or reads a setting from, hides what it runs from this hook; assign it once, whole", st, env)
+	case k.a.callMentioned && configFileVars[name] && !(!appended && k.itself(name, value, w)) && (homeVars[name] || k.a.raw(value) != "/dev/null"):
+		k.hide(name+" moves the git configuration to a place the command may have written, or to none, which hides what git runs and the hooks it uses from this hook; do not set it in this command", st, env)
 	}
 }
 
@@ -213,4 +222,50 @@ func (k *walker) configCommand(key, value string, st *state, env *envFx) {
 		}
 	}()
 	k.script(text, inherit(st, env, false))
+}
+
+var trapWord = regexp.MustCompile(`\b(?:trap|PROMPT_COMMAND)\b`)
+
+// trapped adds, at the end of the command, the hit of a hidden state a trap or PROMPT_COMMAND may run
+// under: the commands they hold run after the assignment, in a directory the hook does not follow.
+func (k *walker) trapped() {
+	if k.a.trapMentioned && k.a.hiddenReason != "" {
+		k.a.add(&hit{action: actionBypass, argv: []string{"hidden", "trap"}, ours: k.a.ourMentioned, reason: k.a.hiddenReason}, "", false)
+	}
+}
+
+// arithmeticHome hides the hooks of a push when an arithmetic expression names HOME or XDG_CONFIG_HOME
+// (`((HOME=1))`, `let HOME=1`, `for ((HOME=0; ...))`, `$((HOME++))`): a bare name in one is a variable the
+// expression may assign. A `$HOME` read inside it is not.
+func (k *walker) arithmeticHome(node syntax.Node, st *state) {
+	syntax.Walk(node, func(n syntax.Node) bool {
+		switch x := n.(type) {
+		case *syntax.ParamExp:
+			return false
+		case *syntax.Lit:
+			name := x.Value
+			if index := strings.IndexByte(name, '['); index > 0 {
+				name = name[:index]
+			}
+			k.homeUnseen(name, st, nil)
+		}
+		return true
+	})
+}
+
+// namerefHome hides the hooks of a push when `declare -n r=HOME` makes a name of the variable that a later
+// assignment may write.
+func (k *walker) namerefHome(words []string, st *state, env *envFx) {
+	flagged := false
+	for _, w := range words {
+		flagged = flagged || (len(w) > 1 && w[0] == '-' && w[1] != '-' && strings.Contains(w, "n"))
+	}
+	if !flagged {
+		return
+	}
+	for _, w := range words {
+		if _, value, ok := strings.Cut(w, "="); ok {
+			k.homeUnseen(value, st, env)
+		}
+	}
 }

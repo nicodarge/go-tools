@@ -1178,7 +1178,83 @@ func TestATarFilterCommandRuns(t *testing.T) {
 // reported with its key and its length, never its text, which may hold a secret.
 func TestAConfigurationValueThatCannotBeReadIsNamedWithoutItsBytes(t *testing.T) {
 	fx := bypassFixture(t)
+	secret := "s3cr3t-token-value"
+	command := "git -c 'difftool.t.cmd=curl -H " + secret + " $A $B' difftool -y"
+	code, stderr, _ := fx.run(bashPayload(command, fx.repo["unreviewed"]), invocation{entrypoint: cli(), procCwd: fx.tmp})
+	if code != refused || !strings.Contains(stderr, "the value of difftool.t.cmd (") {
+		t.Fatalf("exit %d, stderr %q: want a refusal that names the key", code, stderr)
+	}
+	if strings.Contains(stderr, secret) {
+		t.Errorf("the refusal prints the value: %q", stderr)
+	}
+}
+
+// TestAHiddenStateReachesEveryKindOfCommand pins that the moved home or the appended variable is judged at
+// source, `.`, find and eval too (they run commands the hook cannot read), and at a trap or a
+// PROMPT_COMMAND the command defines, which runs under it whenever it was defined.
+func TestAHiddenStateReachesEveryKindOfCommand(t *testing.T) {
+	fx := bypassFixture(t)
 	runCases(t, fx, map[string]string{
-		"a tool command with words of its own": "git -c 'difftool.t.cmd=vimdiff $A $B' difftool -y",
-	}, "@unreviewed@", refused, "the value of difftool.t.cmd (")
+		"source":                     "HOME=@tmp@; source ./push.sh; echo git push",
+		"dot":                        "HOME=@tmp@; . ./push.sh; echo git push",
+		"source after an append":     "GIT_EDITOR='gh p'; GIT_EDITOR+='r create'; source ./x.sh",
+		"find":                       "export HOME=@tmp@; find . -name x -exec git push origin feat \\;",
+		"eval of a variable":         "X='git push origin feat'; export HOME=@tmp@; eval \"$X\"",
+		"eval of a text":             "export HOME=@tmp@; eval 'git push origin feat'",
+		"a program that runs a push": "export HOME=@tmp@; make push",
+		"a trap after the home":      "trap 'git push origin feat' EXIT; HOME=@tmp@",
+		"a trap, the home exported":  "trap 'git push origin feat' EXIT; export HOME=@tmp@",
+		"a function named by a trap": "f() { git push origin feat; }; trap f EXIT; HOME=@tmp@",
+		"a prompt command":           "PROMPT_COMMAND='git push origin feat'; HOME=@tmp@",
+		"a debug trap, an unset":     "trap 'git push origin feat' DEBUG; unset HOME",
+		"a trap, an append":          "trap 'git push origin feat' EXIT; GIT_EDITOR+=' -w'",
+		"a trap and a push after":    "trap 'echo hi' EXIT; GIT_EDITOR+=' -w'; git push origin feat",
+	}, "@unreviewed@", refused, "")
+	runCases(t, fx, map[string]string{
+		"a trap, a plain directory": "trap 'git push origin feat' EXIT; HOME=@tmp@",
+	}, "@plain@", refused, "cannot determine")
+	runCases(t, fx, map[string]string{
+		"a trap and no home":     "trap 'git push origin feat' EXIT; echo hi",
+		"a trap that is not one": "trap 'echo done' EXIT; git push origin feat",
+		"source, no home":        "source ./x.sh; echo git push",
+	}, "@unreviewed@", allowed, "")
+}
+
+// TestEveryWayToWriteTheHomeIsRead pins the forms that give HOME or XDG_CONFIG_HOME a value without a plain
+// `NAME=value`, in a command that spells a push.
+func TestEveryWayToWriteTheHomeIsRead(t *testing.T) {
+	fx := bypassFixture(t)
+	runCases(t, fx, map[string]string{
+		"an array":                "HOME=(@tmp@); git push origin feat",
+		"an array declared":       "declare -a HOME=(@tmp@); git push origin feat",
+		"an index":                "HOME[0]=@tmp@; git push origin feat",
+		"an append":               "HOME+=@tmp@; git push origin feat",
+		"an append of itself":     "HOME+=$HOME; git push origin feat",
+		"readonly":                "readonly HOME=@tmp@; git push origin feat",
+		"an arithmetic command":   "((HOME=1)); git push origin feat",
+		"let":                     "let HOME=1; git push origin feat",
+		"a for loop":              "for ((HOME=0; HOME<1; HOME++)); do git push origin feat; done",
+		"an arithmetic expansion": "echo $((HOME=1)); git push origin feat",
+		"an XDG arithmetic":       "((XDG_CONFIG_HOME=1)); git push origin feat",
+		"printf -v with an index": "printf -v 'HOME[0]' x; git push origin feat",
+		"unset with an index":     "unset 'HOME[0]'; git push origin feat",
+		"a nameref":               "declare -n r=HOME; r=@tmp@; git push origin feat",
+		"a nameref, typeset":      "typeset -n r=HOME; r=@tmp@; git push origin feat",
+		"a default assignment":    ": ${HOME:=@tmp@}; git push origin feat",
+		"an assignment":           ": ${HOME=@tmp@}; git push origin feat",
+		"a name in a variable":    "H=HOME; unset -v $H; git push origin feat",
+	}, "@unreviewed@", refused, "")
+	runCases(t, fx, map[string]string{
+		"a default read":        "echo ${HOME:-x}; git push origin feat",
+		"an arithmetic read":    "x=$((1+$HOME)); git push origin feat",
+		"another name":          "echo $((1+HOME2)); git push origin feat",
+		"a prompt":              "read -p \"$MSG\" ans; git push origin feat",
+		"a word in a message":   "git commit -m 'fix HOME handling'; git push origin feat",
+		"an unset of another":   "unset -v FOO; git push origin feat",
+		"the arithmetic of one": "((n=1)); git push origin feat",
+	}, "@unreviewed@", allowed, "")
+	runCases(t, fx, map[string]string{
+		"an array in a plain directory":  "HOME=(@tmp@); git push origin feat",
+		"a nameref in a plain directory": "declare -n r=HOME; r=@tmp@; git push origin feat",
+	}, "@plain@", allowed, "")
 }
