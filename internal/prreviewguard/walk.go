@@ -101,7 +101,6 @@ type analysis struct {
 	prose             int
 	dataBody          bool
 	shadowed          bool
-	cmdVarExpansion   bool
 	constVars         map[string]string
 	known             map[string]string
 	parents           map[syntax.Node]syntax.Node
@@ -254,7 +253,6 @@ func (a *analysis) parse(text string) *syntax.File {
 	if err != nil {
 		giveUp("the command does not parse (%v)", err)
 	}
-	a.cmdVarExpansion = a.cmdVarExpansion || assignsCommandVarByDefault(file)
 	return file
 }
 
@@ -301,6 +299,8 @@ func (k *walker) subs(node syntax.Node, st *state) {
 	}
 	syntax.Walk(node, func(n syntax.Node) bool {
 		switch x := n.(type) {
+		case *syntax.ParamExp:
+			k.assignsByDefault(x, st)
 		case *syntax.CmdSubst:
 			inner := *st
 			inner.piped = false
@@ -628,7 +628,8 @@ func (k *walker) decl(c *syntax.DeclClause, st *state) {
 				scoped.clear = true
 				scoped.cmdVar = true
 			}
-			if namerefFlag.MatchString(word) && c.Variant.Value != "export" && c.Variant.Value != "readonly" {
+			if c.Variant.Value != "export" && c.Variant.Value != "readonly" &&
+				(namerefFlag.MatchString(word) || (hasDyn(word) && (startsDyn(word) || strings.HasPrefix(word, "-")))) {
 				scoped.cmdVar = true
 			}
 			words = append(words, word)

@@ -20,56 +20,54 @@ func (k *walker) simple(words []string, env *envFx, st *state, s *syntax.Stmt) b
 	if text, ok := k.a.aliases[words[0]]; ok && !k.a.expanding[words[0]] {
 		k.expandAlias(words[0], text, words[1:], env, st)
 	}
-	switch first {
+	bwords := unwrapBuiltin(words)
+	switch baseName(bwords[0]) {
 	case "cd", "pushd":
-		return k.changeDir(words[1:], st)
+		return k.changeDir(bwords[1:], st)
 	case "popd":
 		st.cwd, st.cwdKnown = "", false
 		return false
 	case "unset":
-		for _, w := range words[1:] {
+		for _, w := range bwords[1:] {
 			if w == claudeCode || hasDyn(w) {
 				st.clear = true
 			}
 		}
 		return true
-	case "read", "mapfile", "readarray", "getopts":
-		readInto(words[1:], st)
-		return false
-	case "printf":
-		if len(words) > 2 && words[1] == "-v" {
-			if words[2] == claudeCode || hasDyn(words[2]) {
+	case "read", "mapfile", "readarray", "getopts", "printf":
+		for _, name := range writtenNames(baseName(bwords[0]), bwords[1:]) {
+			if base, _, _ := strings.Cut(name, "["); base == claudeCode || hasDyn(name) {
 				st.clear = true
 			}
-			writesCommandVar(words[2], st)
+			writesCommandVar(name, st)
 		}
 		return false
 	case "set":
-		k.setOptions(words[1:], st)
+		k.setOptions(bwords[1:], st)
 		return true
 	case "shopt":
-		for _, w := range words[1:] {
+		for _, w := range bwords[1:] {
 			if strings.Contains(w, "lastpipe") {
 				giveUp("shopt %s changes how the shell runs the next commands", w)
 			}
 		}
 		return true
 	case "alias":
-		k.defineAliases(words[1:], env, st)
+		k.defineAliases(bwords[1:], env, st)
 		return true
 	case "trap":
-		k.trap(words[1:], env, st)
+		k.trap(bwords[1:], env, st)
 		return true
 	case "eval":
-		k.eval(words, env, st)
+		k.eval(bwords, env, st)
 		return false
 	case "source", ".":
-		if len(words) > 1 && (k.procSubstitution(words[1]) || (stdinLike(words[1]) && st.piped && !hasStdinRedirect(s))) {
+		if len(bwords) > 1 && (k.procSubstitution(bwords[1]) || (stdinLike(bwords[1]) && st.piped && !hasStdinRedirect(s))) {
 			giveUp("source of a script it reads from a pipe or a process substitution")
 		}
 		return false
 	case "find":
-		k.find(words, st)
+		k.find(bwords, st)
 		return false
 	case ":", "true":
 		return true
@@ -166,17 +164,20 @@ func (k *walker) find(words []string, st *state) {
 	}
 }
 
-// readInto notes the variables read, mapfile, readarray and getopts write: their values come from input.
-func readInto(args []string, st *state) {
-	valueFlags := setOf("-p", "-d", "-n", "-N", "-t", "-u", "-i", "-C", "-c", "-s")
-	for index, w := range args {
-		if w == claudeCode || (hasDyn(w) && (index == 0 || !valueFlags[args[index-1]])) {
-			st.clear = true
+// unwrapBuiltin is the command that runs behind builtin and command (and command's -p and --): the
+// builtins the shell handles in place are the same behind them. A lookup (`command -v`) runs nothing.
+func unwrapBuiltin(words []string) []string {
+	for len(words) > 1 && !hasDyn(words[0]) && (words[0] == "builtin" || words[0] == "command") {
+		rest := words[1:]
+		for len(rest) > 0 && (rest[0] == "-p" || rest[0] == "--") {
+			rest = rest[1:]
 		}
-		if index == 0 || (args[index-1] != "-p" && args[index-1] != "-i") {
-			writesCommandVar(w, st)
+		if len(rest) == 0 || strings.HasPrefix(rest[0], "-") {
+			break
 		}
+		words = rest
 	}
+	return words
 }
 
 // setOptions notes the option that makes cd follow symbolic links physically: once it may be on, a
@@ -231,8 +232,27 @@ func (k *walker) trap(args []string, env *envFx, st *state) {
 		}
 	}
 	if len(words) > 1 && words[0] != "" && words[0] != "-" {
+		if runsInPlace(words[1:]) {
+			k.runInShell(words[0], env, st)
+			return
+		}
 		k.script(words[0], inherit(st, env, false))
 	}
+}
+
+// runsInPlace is true for the signals whose trap action runs in the shell the program runs in, between its
+// commands (DEBUG, ERR, RETURN), and for one named at run time, which may be one of them.
+func runsInPlace(signals []string) bool {
+	for _, signal := range signals {
+		switch strings.TrimPrefix(strings.ToUpper(signal), "SIG") {
+		case "DEBUG", "ERR", "RETURN":
+			return true
+		}
+		if hasDyn(signal) {
+			return true
+		}
+	}
+	return false
 }
 
 func (k *walker) eval(words []string, env *envFx, st *state) {
@@ -475,10 +495,12 @@ func (k *walker) wrapper(words []string, env *envFx, st *state) {
 			case "-u" + claudeCode, "--unset=" + claudeCode:
 				env.clear = true
 			default:
-				if startsDyn(word) || ((strings.HasPrefix(word, "-u") || strings.HasPrefix(word, "--unset=")) && hasDyn(word)) {
+				_, _, assigns := splitAssignment(word)
+				dynName := startsDyn(word) || (hasDyn(word) && !assigns && strings.Contains(k.a.raw(word), "="))
+				if dynName || ((strings.HasPrefix(word, "-u") || strings.HasPrefix(word, "--unset=")) && hasDyn(word)) {
 					env.clear = true
 				}
-				env.cmdVar = env.cmdVar || startsDyn(word)
+				env.cmdVar = env.cmdVar || dynName
 				env.noteWord(word)
 				if name, value, ok := splitAssignment(word); ok {
 					k.commandVar(name, value, st, env)
@@ -587,7 +609,7 @@ func (k *walker) emitHub(args []string, st *state, env *envFx) {
 }
 
 func (k *walker) emit(args []string, st *state, env *envFx, tool string) {
-	if (st.cmdVar || env.cmdVar || k.a.cmdVarExpansion) && (k.a.pushMentioned || k.a.prCreateMentioned) {
+	if (st.cmdVar || env.cmdVar) && (k.a.pushMentioned || k.a.prCreateMentioned) {
 		giveUp("a variable that %s runs as a command is set from a name or a value built at run time", tool)
 	}
 	if tool == "gh" {

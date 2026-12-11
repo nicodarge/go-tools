@@ -26,27 +26,100 @@ func (k *walker) commandVar(name, value string, st *state, env *envFx) {
 // namerefFlag is a declaration option that makes the names after it references to other variables.
 var namerefFlag = regexp.MustCompile(`^-[A-Za-z]*n[A-Za-z]*$`)
 
-// assignsCommandVarByDefault is true when the file holds a `${NAME:=word}` or `${NAME=word}` that assigns a
-// variable that git or gh runs as a command.
-func assignsCommandVarByDefault(file *syntax.File) bool {
-	found := false
-	syntax.Walk(file, func(n syntax.Node) bool {
-		if p, ok := n.(*syntax.ParamExp); ok && p.Param != nil && p.Exp != nil && commandVars[p.Param.Value] &&
-			(p.Exp.Op == syntax.AssignUnset || p.Exp.Op == syntax.AssignUnsetOrNull) {
-			found = true
-		}
-		return !found
-	})
-	return found
+// assignsByDefault notes a `${NAME:=word}` or `${NAME=word}` that the shell expands here: it assigns
+// NAME, a variable git or gh runs as a command, or one named at run time (`${!N:=word}`). A literal word
+// is read as the program NAME then holds; one built at run time is not known.
+func (k *walker) assignsByDefault(p *syntax.ParamExp, st *state) {
+	if p.Param == nil || p.Exp == nil || (p.Exp.Op != syntax.AssignUnset && p.Exp.Op != syntax.AssignUnsetOrNull) {
+		return
+	}
+	if p.Excl {
+		st.cmdVar = true
+		return
+	}
+	if !commandVars[p.Param.Value] {
+		return
+	}
+	value := k.word(p.Exp.Word)
+	if hasDyn(value) {
+		st.cmdVar = true
+		return
+	}
+	k.commandVar(p.Param.Value, value, st, &envFx{})
 }
 
-// writesCommandVar notes a variable written from input or by name (read, printf -v): a name that is a
-// variable git or gh runs as a command, or one built at run time, which could spell one.
+// writesCommandVar notes a variable written by name (read, printf -v): one that is a variable git or gh
+// runs as a command, or one built at run time, which could spell one.
 func writesCommandVar(name string, st *state) {
 	base, _, _ := strings.Cut(name, "[")
 	if commandVars[base] || hasDyn(name) {
 		st.cmdVar = true
 	}
+}
+
+// writtenNames are the words a builtin that writes variables by name writes, as bash parses its options:
+// bundled flags (`-rp`), a value glued to its flag (`-pPROMPT`) or in the next word, which for read -a is
+// an array name and otherwise no name. A word built at run time where an option may be is a name too,
+// since it may spell an option that eats the next word.
+func writtenNames(builtin string, args []string) []string {
+	switch builtin {
+	case "getopts":
+		if len(args) > 0 && args[0] == "--" {
+			args = args[1:]
+		}
+		if len(args) > 1 {
+			return args[1:2]
+		}
+		return nil
+	case "printf":
+		switch {
+		case len(args) == 0:
+		case args[0] == "-v":
+			if len(args) > 1 {
+				return args[1:2]
+			}
+		case strings.HasPrefix(args[0], "-v"):
+			return []string{args[0][2:]}
+		case startsDyn(args[0]) && len(args) > 1 && (args[1] == claudeCode || commandVars[args[1]]):
+			return args[1:2]
+		}
+		return nil
+	}
+	valueFlags := "dnOsuCc"
+	if builtin == "read" {
+		valueFlags = "adinNptu"
+	}
+	var names []string
+	index := 0
+	for ; index < len(args); index++ {
+		word := args[index]
+		if word == "--" {
+			index++
+			break
+		}
+		if hasDyn(word) {
+			names = append(names, word)
+			continue
+		}
+		if len(word) < 2 || word[0] != '-' {
+			break
+		}
+		for at := 1; at < len(word); at++ {
+			if !strings.ContainsRune(valueFlags, rune(word[at])) {
+				continue
+			}
+			value := word[at+1:]
+			if value == "" && index+1 < len(args) {
+				index++
+				value = args[index]
+			}
+			if builtin == "read" && word[at] == 'a' {
+				names = append(names, value)
+			}
+			break
+		}
+	}
+	return append(names, args[min(index, len(args)):]...)
 }
 
 // shellVariables are the names that change how the shell splits a word or runs text between commands.
