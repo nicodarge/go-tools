@@ -32,7 +32,7 @@ var (
 	bypassHint   = regexp.MustCompile(`(?:^|[^\w-])--no-v(?:e(?:r(?:i(?:fy?)?)?)?)?(?:[^\w-]|$)` +
 		`|(?i:\bhookspath\b)` +
 		`|\bGIT_CONFIG_(?:COUNT|KEY_\d+|VALUE_\d+|PARAMETERS|GLOBAL|SYSTEM|NOSYSTEM)\b` +
-		`|\bGIT_CONFIG_\w*[*?\[{]` +
+		"|\\bGIT_CONFIG_\\w*[*?\\[{$`]" +
 		`|\bCLAUDECODE\b` +
 		`|alias\.\w+\s*=` +
 		`|\bconfig\s+(?:--\S+\s+)*alias\.`)

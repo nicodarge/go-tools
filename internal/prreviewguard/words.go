@@ -317,7 +317,14 @@ func (k *walker) writeParts(sb *strings.Builder, parts []syntax.WordPart, quoted
 			k.writeParts(sb, p.Parts, true)
 		case *syntax.ParamExp:
 			if p.Param != nil && p.Exp != nil && (p.Exp.Op == syntax.AssignUnset || p.Exp.Op == syntax.AssignUnsetOrNull) {
-				k.configWritten(p.Param.Value, nil, nil)
+				if p.Excl {
+					k.a.configExpanded = true
+					if k.mentionsPushOrPR() {
+						giveUp("${!name:=word} assigns the variable that name holds, which may be a GIT_CONFIG_* variable")
+					}
+				} else {
+					k.configWritten(p.Param.Value, nil, nil)
+				}
 			}
 			if value, ok := k.knownValue(p); ok {
 				sb.WriteString(value)

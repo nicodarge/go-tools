@@ -507,6 +507,19 @@ func (k *walker) funcDecl(c *syntax.FuncDecl, st *state) {
 	k.stmt(c.Body, &inner)
 }
 
+// callFuncWith calls a function with the assignments in front of the call in effect: they last for the
+// call. The flags they set stay on the state afterwards, since they cannot be told from what the function
+// set itself; that can refuse a later push the assignment never reached.
+func (k *walker) callFuncWith(def funcDef, env *envFx, st *state) {
+	before := *st
+	fold(env, st)
+	folded := *st
+	k.callFunc(def, st)
+	if st.ghRepo == folded.ghRepo && st.ghRepoSet == folded.ghRepoSet {
+		st.ghRepo, st.ghRepoSet = before.ghRepo, before.ghRepoSet
+	}
+}
+
 func (k *walker) callFunc(def funcDef, st *state) {
 	k.a.depth++
 	defer func() { k.a.depth-- }()

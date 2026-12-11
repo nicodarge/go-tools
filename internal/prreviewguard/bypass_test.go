@@ -1197,3 +1197,38 @@ func TestGitConfigDeclaredByGlobsOrRunTimeOperandsIsRead(t *testing.T) {
 		"export from a variable, a push":     "export $VARS; git push origin feat_x",
 	}, "@reviewed@", allowed, "")
 }
+
+func TestGitConfigNamesBuiltOrCalledAroundACommandAreRead(t *testing.T) {
+	fx := bypassFixture(t)
+	file := "touch \"GIT_CONFIG_PARAMETERS='core.hookspath=x'\"; "
+	push := "; git push origin feat"
+	hooks := "\"'core.hooks$P=x'\""
+	runCases(t, fx, map[string]string{
+		"export, a name ended by a variable":        "X=PARAMETERS; P=Path; export GIT_CONFIG_$X=" + hooks + push,
+		"export, a name ended by a braced variable": "X=PARAMETERS; P=Path; export GIT_CONFIG_${X}=" + hooks + push,
+		"declare -x, a name ended by a variable":    "X=PARAMETERS; P=Path; declare -x GIT_CONFIG_$X=" + hooks + push,
+		"eval, a name ended by a variable":          "X=PARAMETERS; P=Path; eval \"export GIT_CONFIG_$X=\\\"'core.hooks$P=x'\\\"\"" + push,
+		"export, a name held by a variable":         "X=PARAMETERS; P=Path; N=GIT_CONFIG_$X; export $N=" + hooks + push,
+		"export, a name ended by a substitution":    "P=Path; export GIT_CONFIG_PARAMETER$(echo S)=" + hooks + push,
+		"export, a name ended by a backquote":       "P=Path; export GIT_CONFIG_PARAMETER`echo S`=" + hooks + push,
+		"a count, key and value named by variables": "C=COUNT; I=0; P=Path; export GIT_CONFIG_$C=1 GIT_CONFIG_KEY_$I=core.hooks$P GIT_CONFIG_VALUE_$I=x" + push,
+		"an alias of export, a glob":                file + "shopt -s expand_aliases; alias e=export; e GIT_CONFIG_P*" + push,
+		"an alias of command export, a glob":        file + "shopt -s expand_aliases; alias e='command export'; e GIT_CONFIG_P*" + push,
+		"an alias of declare -x, a glob":            file + "shopt -s expand_aliases; alias e='declare -x'; e GIT_CONFIG_P*" + push,
+		"an alias of export, a glob with a mark":    file + "shopt -s expand_aliases; alias e=export; e GIT_CONFIG_PARAMETER?" + push,
+		"an indirect assignment of the name":        "n=GIT_CONFIG_PARAMETERS; : \"${!n:='core.hookspath=x'}\"; export GIT_CONFIG_PARAMETERS" + push,
+		"an indirect assignment without a colon":    "n=GIT_CONFIG_PARAMETERS; : \"${!n='core.hookspath=x'}\"; export GIT_CONFIG_PARAMETERS" + push,
+		"an indirect assignment, a built value":     "n=GIT_CONFIG_PARAMETERS; P=Path; : \"${!n:='core.hooks$P=x'}\"; export GIT_CONFIG_PARAMETERS" + push,
+		"a function called with the parameters":     "f() { git push origin feat; }; GIT_CONFIG_PARAMETERS=\"'core.hookspath=x'\" f",
+		"a function called with a count and a key":  "f() { git push origin feat; }; GIT_CONFIG_COUNT=1 GIT_CONFIG_KEY_0=core.hooksPath GIT_CONFIG_VALUE_0=x f",
+		"a function called with CLAUDECODE emptied": "f() { git push origin feat; }; CLAUDECODE= f",
+		"find -exec with the parameters":            "GIT_CONFIG_PARAMETERS=\"'core.hookspath=x'\" find . -maxdepth 0 -exec git push origin feat \\;",
+		"find -exec with CLAUDECODE emptied":        "CLAUDECODE= find . -maxdepth 0 -exec git push origin feat \\;",
+	}, "@unreviewed@", refused, "")
+	runCases(t, fx, map[string]string{
+		"an unrelated variable before a function": "f() { echo hi; }; FOO=1 f; gh pr create --fill",
+		"GIT_DIR before a function":               "f() { echo hi; }; GIT_DIR=.git f; git push origin feat_x",
+		"a variable before find -exec":            "GIT_DIR=.git find . -maxdepth 0 -exec echo hi ';'; git push origin feat_x",
+		"an alias of export, a plain name":        "shopt -s expand_aliases; alias e=export; e FOO=1; gh pr create --fill",
+	}, "@reviewed@", allowed, "")
+}

@@ -1,6 +1,7 @@
 package prreviewguard
 
 import (
+	"regexp"
 	"strings"
 	"unicode/utf8"
 
@@ -16,7 +17,7 @@ func (k *walker) simple(words []string, env *envFx, st *state, s *syntax.Stmt) b
 	k.configWrites(words, st, env)
 	first := baseName(words[0])
 	if def, ok := k.a.funcs[words[0]]; ok {
-		k.callFunc(def, st)
+		k.callFuncWith(def, env, st)
 	}
 	if text, ok := k.a.aliases[words[0]]; ok && !k.a.expanding[words[0]] {
 		k.expandAlias(words[0], text, words[1:], env, st)
@@ -67,7 +68,7 @@ func (k *walker) simple(words []string, env *envFx, st *state, s *syntax.Stmt) b
 		}
 		return false
 	case "find":
-		k.find(words, st)
+		k.find(words, env, st)
 		return false
 	case ":", "true":
 		return true
@@ -147,7 +148,7 @@ func (k *walker) shellEscape(words []string, st *state, env *envFx) {
 }
 
 // find reads the commands that find runs through -exec, -execdir, -ok and -okdir.
-func (k *walker) find(words []string, st *state) {
+func (k *walker) find(words []string, env *envFx, st *state) {
 	for position := 1; position < len(words); position++ {
 		switch words[position] {
 		case "-exec", "-execdir", "-ok", "-okdir":
@@ -156,7 +157,7 @@ func (k *walker) find(words []string, st *state) {
 				end++
 			}
 			if end > position+1 {
-				inner := *st
+				inner := inherit(st, env, false)
 				k.simple(words[position+1:end], &envFx{}, &inner, nil)
 			}
 			position = end
@@ -184,6 +185,8 @@ func (k *walker) setOptions(args []string, st *state) {
 	}
 }
 
+var globSafe = regexp.MustCompile(`^[A-Za-z0-9_./:@%+,=*?\[\]-]+$`)
+
 func shellQuote(word string) string {
 	return "'" + strings.ReplaceAll(word, "'", `'\''`) + "'"
 }
@@ -207,6 +210,10 @@ func (k *walker) expandAlias(name, text string, args []string, env *envFx, st *s
 		sb.WriteByte(' ')
 		if hasDyn(w) {
 			sb.WriteString(k.a.raw(w))
+		} else if k.a.globText[w] && globSafe.MatchString(w) {
+			sb.WriteString(w)
+		} else if k.a.globText[w] && k.mentionsPushOrPR() {
+			giveUp("an alias is called with a glob word it cannot hand over unquoted")
 		} else {
 			sb.WriteString(shellQuote(w))
 		}

@@ -226,6 +226,9 @@ func TestARunTimeNameOrFormatBesideAPullRequestIsRefused(t *testing.T) {
 		"local, a name built at run time":            "local \"$v\"; gh pr create --fill",
 		"readonly, a name built at run time":         "readonly \"$v\"; gh pr create --fill",
 		"export, a glob":                             "export *.env; gh pr create --fill",
+		"export, a glob beside a bare push word":     "export *.env; git push origin HEAD",
+		"export, a glob beside an echoed push word":  "export *.env; echo push",
+		"export, a substitution":                     "export $(cat .env | xargs); gh pr create --fill",
 		"export, an assignment named at run time":    "export \"$name=$value\"; gh pr create --fill",
 		"env, a glob":                                "env *.x gh pr create --fill",
 	}, "@reviewed@", refused, "cannot be read reliably")
