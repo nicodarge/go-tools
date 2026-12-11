@@ -832,3 +832,156 @@ func TestEveryRemoteIsJudged(t *testing.T) {
 			"git push --no-verify https://github.com/someone/x.git feat", allowed, ""})
 	fx.runBehaviour(t, cases)
 }
+
+// TestGitConfigFromTheEnvironmentIsRead pins that a configuration key whose value git runs as a command
+// is read when GIT_CONFIG_KEY_<n> and GIT_CONFIG_VALUE_<n> or GIT_CONFIG_PARAMETERS set it, as the shell
+// string it is, as `-c` sets it: wherever the two halves of a pair are assigned, in either order.
+func TestGitConfigFromTheEnvironmentIsRead(t *testing.T) {
+	fx := bypassFixture(t)
+	pairForms := map[string]string{
+		"a prefix":                  "GIT_CONFIG_COUNT=1 GIT_CONFIG_KEY_0=%[1]s GIT_CONFIG_VALUE_0='%[2]s' git commit",
+		"a prefix, value first":     "GIT_CONFIG_VALUE_0='%[2]s' GIT_CONFIG_KEY_0=%[1]s GIT_CONFIG_COUNT=1 git commit",
+		"export":                    "export GIT_CONFIG_COUNT=1 GIT_CONFIG_KEY_0=%[1]s GIT_CONFIG_VALUE_0='%[2]s'; git commit",
+		"export, two statements":    "export GIT_CONFIG_COUNT=1; export GIT_CONFIG_VALUE_0='%[2]s'; export GIT_CONFIG_KEY_0=%[1]s; git commit",
+		"declare -x":                "declare -x GIT_CONFIG_COUNT=1 GIT_CONFIG_KEY_0=%[1]s GIT_CONFIG_VALUE_0='%[2]s'; git commit",
+		"quoted words":              "GIT_CONFIG_COUNT=1 GIT_CONFIG_KEY_0=\"%[1]s\" GIT_CONFIG_VALUE_0=\"%[2]s\" git commit",
+		"env":                       "env GIT_CONFIG_COUNT=1 GIT_CONFIG_KEY_0=%[1]s GIT_CONFIG_VALUE_0='%[2]s' git commit",
+		"env, half exported":        "export GIT_CONFIG_KEY_0=%[1]s; env GIT_CONFIG_VALUE_0='%[2]s' git commit",
+		"half a prefix":             "export GIT_CONFIG_KEY_0=%[1]s; GIT_CONFIG_VALUE_0='%[2]s' git commit",
+		"a second pair":             "GIT_CONFIG_COUNT=2 GIT_CONFIG_KEY_0=user.name GIT_CONFIG_VALUE_0=x GIT_CONFIG_KEY_1=%[1]s GIT_CONFIG_VALUE_1='%[2]s' git commit",
+		"a key assigned twice":      "export GIT_CONFIG_KEY_0=user.name GIT_CONFIG_VALUE_0=x; export GIT_CONFIG_KEY_0=%[1]s GIT_CONFIG_VALUE_0='%[2]s'; git commit",
+		"a value assigned twice":    "export GIT_CONFIG_KEY_0=%[1]s GIT_CONFIG_VALUE_0=x; export GIT_CONFIG_VALUE_0='%[2]s'; git commit",
+		"in a function":             "f() { export GIT_CONFIG_KEY_0=%[1]s GIT_CONFIG_VALUE_0='%[2]s'; }; f; git commit",
+		"in a branch":               "if true; then export GIT_CONFIG_KEY_0=%[1]s GIT_CONFIG_VALUE_0='%[2]s'; fi; git commit",
+		"bash -c":                   "bash -c \"GIT_CONFIG_COUNT=1 GIT_CONFIG_KEY_0=%[1]s GIT_CONFIG_VALUE_0='%[2]s' git commit\"",
+		"eval":                      "eval \"export GIT_CONFIG_COUNT=1 GIT_CONFIG_KEY_0=%[1]s GIT_CONFIG_VALUE_0='%[2]s'\"; git commit",
+		"exported, a shell after":   "export GIT_CONFIG_COUNT=1 GIT_CONFIG_KEY_0=%[1]s GIT_CONFIG_VALUE_0='%[2]s'; bash -c 'git commit'",
+		"exported, nothing after":   "export GIT_CONFIG_COUNT=1 GIT_CONFIG_KEY_0=%[1]s GIT_CONFIG_VALUE_0='%[2]s'",
+		"a key in upper case":       "GIT_CONFIG_COUNT=1 GIT_CONFIG_KEY_0=%[3]s GIT_CONFIG_VALUE_0='%[2]s' git commit",
+		"a command that is not git": "GIT_CONFIG_COUNT=1 GIT_CONFIG_KEY_0=%[1]s GIT_CONFIG_VALUE_0='%[2]s' make",
+	}
+	listForms := map[string]string{
+		"the old form":         "GIT_CONFIG_PARAMETERS=\"'%[1]s=%[2]s'\" git commit",
+		"the form git writes":  "GIT_CONFIG_PARAMETERS=\"'%[1]s'='%[2]s'\" git commit",
+		"after another":        "GIT_CONFIG_PARAMETERS=\"'user.name=x' '%[1]s=%[2]s'\" git commit",
+		"before another":       "GIT_CONFIG_PARAMETERS=\"'%[1]s=%[2]s' 'user.name=x'\" git commit",
+		"the new form, listed": "GIT_CONFIG_PARAMETERS=\"'user.name'='x' '%[1]s'='%[2]s'\" git commit",
+		"export":               "export GIT_CONFIG_PARAMETERS=\"'%[1]s=%[2]s'\"; git commit",
+		"env":                  "env GIT_CONFIG_PARAMETERS=\"'%[1]s=%[2]s'\" git commit",
+		"white space around":   "GIT_CONFIG_PARAMETERS=\"  '%[1]s=%[2]s'  \" git commit",
+		"bash -c":              "bash -c \"GIT_CONFIG_PARAMETERS=\\\"'%[1]s=%[2]s'\\\" git commit\"",
+		"upper case":           "GIT_CONFIG_PARAMETERS=\"'%[3]s=%[2]s'\" git commit",
+	}
+	names := make([]string, 0, len(commandKeys))
+	for name := range commandKeys {
+		names = append(names, name)
+	}
+	sort.Strings(names)
+	open, push := map[string]string{}, map[string]string{}
+	for _, name := range names {
+		for form, template := range pairForms {
+			open[name+", "+form] = fmt.Sprintf(template, name, "gh pr create --fill", strings.ToUpper(name))
+			push[name+", "+form] = fmt.Sprintf(template, name, "git push --no-verify", strings.ToUpper(name))
+		}
+		for form, template := range listForms {
+			open[name+", list, "+form] = fmt.Sprintf(template, name, "gh pr create --fill", strings.ToUpper(name))
+			push[name+", list, "+form] = fmt.Sprintf(template, name, "git push --no-verify", strings.ToUpper(name))
+		}
+	}
+	runCases(t, fx, open, "@unreviewed@", refused, "no pr-reviewer verdict")
+	runCases(t, fx, push, "@unreviewed@", refused, "skips the pre-push review gate")
+	runCases(t, fx, map[string]string{
+		"a quote in the value, the old form":        `GIT_CONFIG_PARAMETERS="'core.editor=sh -c '\''gh pr create --fill'\'''" git commit`,
+		"a quote in the value, the new form":        `GIT_CONFIG_PARAMETERS="'core.editor'='sh -c '\''gh pr create --fill'\'''" git commit`,
+		"a shell command with a prefix":             "GIT_CONFIG_COUNT=1 GIT_CONFIG_KEY_0=core.editor GIT_CONFIG_VALUE_0='true && gh pr create --fill' git commit",
+		"a push around the hooks as the pager":      "GIT_CONFIG_COUNT=1 GIT_CONFIG_KEY_0=core.pager GIT_CONFIG_VALUE_0='git push --no-verify' git log",
+		"a list that is not quoted, a pull request": "GIT_CONFIG_PARAMETERS=core.editor='gh pr create --fill' git commit",
+		"a list that is an ANSI-C word":             "GIT_CONFIG_PARAMETERS=$'\\'core.editor=gh pr create --fill\\'' git commit",
+	}, "@unreviewed@", refused, "Refused:")
+	runCases(t, fx, map[string]string{
+		"a list with an unclosed quote":      "GIT_CONFIG_PARAMETERS=\"'core.editor=vim\" git commit",
+		"a quoted word followed by a word":   "GIT_CONFIG_PARAMETERS=\"'core.editor=vim'x\" git commit",
+		"a value that is not quoted":         "GIT_CONFIG_PARAMETERS=\"'core.editor'=vim\" git commit",
+		"a list with a word that is not one": "GIT_CONFIG_PARAMETERS=\"'user.name=x' core.editor=vim\" git commit",
+	}, "@unreviewed@", refused, "GIT_CONFIG_PARAMETERS is not a list of quoted settings")
+	runCases(t, fx, map[string]string{
+		"a key built at run time":    "GIT_CONFIG_COUNT=1 GIT_CONFIG_KEY_0=\"$K\" GIT_CONFIG_VALUE_0=vim git commit",
+		"a count built at run time":  "GIT_CONFIG_COUNT=\"$N\" GIT_CONFIG_KEY_0=core.editor GIT_CONFIG_VALUE_0=vim git commit",
+		"a list built at run time":   "GIT_CONFIG_PARAMETERS=\"$P\" git commit",
+		"a list with a key built so": "GIT_CONFIG_PARAMETERS=\"'$K=vim'\" git commit",
+	}, "@unreviewed@", refused, "run-time key")
+	runCases(t, fx, map[string]string{
+		"a value built at run time":     "GIT_CONFIG_COUNT=1 GIT_CONFIG_KEY_0=core.editor GIT_CONFIG_VALUE_0=\"$V\" git commit",
+		"a substitution for the editor": "GIT_CONFIG_COUNT=1 GIT_CONFIG_KEY_0=core.editor GIT_CONFIG_VALUE_0=\"$(echo vim)\" git commit",
+	}, "@unreviewed@", refused, "built at run time")
+	runCases(t, fx, map[string]string{
+		"an editor that does nothing":             "GIT_CONFIG_COUNT=1 GIT_CONFIG_KEY_0=core.editor GIT_CONFIG_VALUE_0=true git commit",
+		"another editor":                          "GIT_CONFIG_COUNT=1 GIT_CONFIG_KEY_0=core.editor GIT_CONFIG_VALUE_0=vim git commit",
+		"a pager that only lists":                 "GIT_CONFIG_COUNT=1 GIT_CONFIG_KEY_0=core.pager GIT_CONFIG_VALUE_0='gh pr list' git log",
+		"an empty value":                          "GIT_CONFIG_COUNT=1 GIT_CONFIG_KEY_0=core.editor GIT_CONFIG_VALUE_0= git commit",
+		"a key that is not a command one":         "GIT_CONFIG_COUNT=1 GIT_CONFIG_KEY_0=user.name GIT_CONFIG_VALUE_0='gh pr create --fill' git commit",
+		"a key that is not a command one, a push": "GIT_CONFIG_COUNT=1 GIT_CONFIG_KEY_0=user.name GIT_CONFIG_VALUE_0='git push --no-verify' git commit",
+		"the author's name":                       "GIT_CONFIG_COUNT=1 GIT_CONFIG_KEY_0=user.name GIT_CONFIG_VALUE_0=x git commit",
+		"two harmless pairs":                      "GIT_CONFIG_COUNT=2 GIT_CONFIG_KEY_0=user.name GIT_CONFIG_VALUE_0=x GIT_CONFIG_KEY_1=user.email GIT_CONFIG_VALUE_1=x@y git commit",
+		"a harmless pair, then a command pair":    "GIT_CONFIG_COUNT=2 GIT_CONFIG_KEY_0=core.editor GIT_CONFIG_VALUE_0=vim GIT_CONFIG_KEY_1=user.name GIT_CONFIG_VALUE_1='gh pr create --fill' git commit",
+		"a key and a value of two pairs":          "GIT_CONFIG_COUNT=2 GIT_CONFIG_KEY_0=core.editor GIT_CONFIG_VALUE_1='gh pr create --fill' git commit",
+		"a value and no key":                      "GIT_CONFIG_VALUE_0='gh pr create --fill' git commit",
+		"a key and no value":                      "GIT_CONFIG_KEY_0=core.editor git commit",
+		"a value that is not a pair's":            "GIT_CONFIG_COUNT=1 GIT_CONFIG_KEY_0=core.editor GIT_CONFIG_VALUE_00='gh pr create --fill' git commit",
+		"text that is only printed":               "echo GIT_CONFIG_KEY_0=core.editor GIT_CONFIG_VALUE_0='gh pr create --fill'",
+		"the same on -c":                          "git -c core.editor=vim commit",
+		"a -c key that is not a command one":      "git -c user.name='gh pr create --fill' commit",
+		"a list with a harmless editor":           "GIT_CONFIG_PARAMETERS=\"'core.editor=true'\" git commit",
+		"a list with a key that is not a command": "GIT_CONFIG_PARAMETERS=\"'user.name=gh pr create --fill'\" git commit",
+		"a list of harmless settings":             "GIT_CONFIG_PARAMETERS=\"'user.name'='x' 'user.email=x@y'\" git commit",
+		"a list with a key and no value":          "GIT_CONFIG_PARAMETERS=\"'core.editor'\" git commit",
+		"a list that is not quoted, one setting":  "GIT_CONFIG_PARAMETERS=core.editor=vim git commit",
+		"an empty list":                           "GIT_CONFIG_PARAMETERS= git commit",
+		"an empty quoted list":                    "GIT_CONFIG_PARAMETERS=\"\" git commit",
+		"a list with a pager that only lists":     "GIT_CONFIG_PARAMETERS=\"'core.pager=gh pr list'\" git log",
+		"a list that only mentions the text":      "echo \"GIT_CONFIG_PARAMETERS='core.editor=gh pr create --fill'\"",
+	}, "@unreviewed@", allowed, "")
+	var keys strings.Builder
+	for index := 0; index <= maxConfigValues; index++ {
+		fmt.Fprintf(&keys, "export GIT_CONFIG_KEY_0=user.n%d; ", index)
+	}
+	runCases(t, fx, map[string]string{
+		"more keys of one index than the guard pairs": keys.String() + "git commit",
+	}, "@unreviewed@", refused, fmt.Sprintf("more than %d values assigned", maxConfigValues))
+}
+
+// TestParameterSettings pins how the text of GIT_CONFIG_PARAMETERS is split into settings: the way git
+// reads the quoted words, the old `'key=value'` form and the `'key'='value'` form git writes itself.
+func TestParameterSettings(t *testing.T) {
+	cases := []struct {
+		name string
+		text string
+		want [][2]string
+		ok   bool
+	}{
+		{"nothing", "", nil, true},
+		{"white space", " \t\n ", nil, true},
+		{"the old form", `'core.editor=vim'`, [][2]string{{"core.editor", "vim"}}, true},
+		{"the new form", `'core.editor'='vim'`, [][2]string{{"core.editor", "vim"}}, true},
+		{"a key alone", `'core.editor'`, [][2]string{{"core.editor", ""}}, true},
+		{"two words", `'a.b=1' 'c.d'='2'`, [][2]string{{"a.b", "1"}, {"c.d", "2"}}, true},
+		{"a value with an equals sign", `'a.b=x=y'`, [][2]string{{"a.b", "x=y"}}, true},
+		{"a value with white space", `'a.b=x y  z'`, [][2]string{{"a.b", "x y  z"}}, true},
+		{"a quote in the value", `'a.b=it'\''s'`, [][2]string{{"a.b", "it's"}}, true},
+		{"a bang in the value", `'a.b=x'\!'y'`, [][2]string{{"a.b", "x!y"}}, true},
+		{"a quote in the new form", `'a.b'='it'\''s'`, [][2]string{{"a.b", "it's"}}, true},
+		{"a bare word", `a.b=1`, nil, false},
+		{"an unclosed quote", `'a.b=1`, nil, false},
+		{"a word glued to the next", `'a.b=1''c.d=2'`, nil, false},
+		{"text after the quote", `'a.b=1'x`, nil, false},
+		{"a value that is not quoted", `'a.b'=1`, nil, false},
+		{"a backslash outside the quotes", `'a.b=1'\ 'c.d=2'`, nil, false},
+		{"a good word and a bad one", `'a.b=1' c`, [][2]string{{"a.b", "1"}}, false},
+	}
+	for _, tc := range cases {
+		got, ok := parameterSettings(tc.text)
+		if ok != tc.ok || fmt.Sprint(got) != fmt.Sprint(tc.want) {
+			t.Errorf("%s: parameterSettings(%q) = %v, %v; want %v, %v", tc.name, tc.text, got, ok, tc.want, tc.ok)
+		}
+	}
+}

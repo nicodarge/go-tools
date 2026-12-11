@@ -103,6 +103,7 @@ type analysis struct {
 	known             map[string]string
 	parents           map[syntax.Node]syntax.Node
 	census            *census
+	configPairs       map[string]*configPair
 }
 
 func entryKey(h *hit, cwd string, known bool) string {

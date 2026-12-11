@@ -16,8 +16,10 @@ var (
 		"GH_BROWSER", "BROWSER")
 )
 
-// commandVar reads the value of a variable that git or gh runs as a command, as the shell string it is.
+// commandVar reads the value of a variable that git or gh runs as a command, as the shell string it is, and
+// the git configuration that GIT_CONFIG_* sets.
 func (k *walker) commandVar(name, value string, st *state, env *envFx) {
+	k.configEnv(name, value, st, env)
 	if commandVars[name] && value != "" {
 		k.script(value, inherit(st, env, false))
 	}

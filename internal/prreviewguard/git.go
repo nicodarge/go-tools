@@ -68,9 +68,7 @@ func optionLike(arg string) bool {
 // config`, makes the push or the hooks the guard protects unreadable. from names how it was given.
 func (k *walker) settingReasons(key, value, from string, st *state, env *envFx) []string {
 	lower := strings.ToLower(key)
-	if commandKeys[lower] && value != "" {
-		k.script(strings.TrimPrefix(value, "!"), inherit(st, env, false))
-	}
+	k.settingRuns(key, value, st, env)
 	switch {
 	case hasDyn(key):
 		return []string{"a git configuration key built at run time may set core.hooksPath or an alias that pushes"}
