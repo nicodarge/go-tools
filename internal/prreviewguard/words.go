@@ -160,9 +160,7 @@ func globbed(w *syntax.Word) bool {
 	return false
 }
 
-// heredocText is the text a here-document hands to its command: literal when the delimiter is quoted. A
-// body the parser ends at the end of the command, not at a delimiter line, lacks the newline bash adds
-// to it, and a trailing backslash joins that newline.
+// heredocText is the text a here-document hands to its command: literal when the delimiter is quoted.
 func (k *walker) heredocText(r *syntax.Redirect) string {
 	if r.Hdoc == nil {
 		return ""
@@ -176,12 +174,9 @@ func (k *walker) heredocText(r *syntax.Redirect) string {
 				sb.WriteString(k.a.addDyn(k.slice(part)))
 			}
 		}
-	} else {
-		k.writeParts(&sb, r.Hdoc.Parts, true)
+		return sb.String()
 	}
-	if text := sb.String(); text != "" && !strings.HasSuffix(text, "\n") {
-		return text + "\n"
-	}
+	k.writeParts(&sb, r.Hdoc.Parts, true)
 	return sb.String()
 }
 

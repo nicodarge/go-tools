@@ -279,25 +279,34 @@ func TestAPrefixAssignmentOnADeclarationIsKeptForTheRestOfTheCommand(t *testing.
 	}, "@unreviewed@", refused, "GIT_CONFIG_* replaces the git configuration")
 }
 
-func TestAHereDocumentThatIsNeverClosedEndsAtTheEndOfTheCommand(t *testing.T) {
+// TestAnUnclosedHereDocumentIsRefused pins that a here-document with no closing line is unreadable: the
+// parser ends it at the end of the text, but bash joins a backslash and the newline after it before it
+// matches the delimiter, so a delimiter split over two lines closes it for bash and not for the parser.
+func TestAnUnclosedHereDocumentIsRefused(t *testing.T) {
 	fx := bypassFixture(t)
 	runCases(t, fx, map[string]string{
-		"a call that takes it":   "gh pr create --fill <<EOF\nnever closed",
-		"a call on a later line": "echo hi\ngh pr create --fill <<EOF\nnever closed",
-	}, "@unreviewed@", refused, "no pr-reviewer verdict")
+		"a call that takes it":                  "gh pr create --fill <<EOF\nnever closed",
+		"a call on a later line":                "echo hi\ngh pr create --fill <<EOF\nnever closed",
+		"a push that takes it":                  "git push --no-verify <<EOF\nnever closed",
+		"a push in a text it holds":             "bash <<EOF\nnever closed\ngit push --no-verify",
+		"a call in a text cat prints":           "cat <<EOF\nnever closed\ngh pr create --fill",
+		"a program that holds a call":           "python3 <<EOF\nimport os\nos.system('gh pr create --fill')",
+		"two backslashes at the end":            "bash <<EOF\ngit push --no-verify\\\\",
+		"one backslash, quoted":                 "bash <<'EOF'\ngit push --no-verify\\",
+		"a delimiter split after its first":     "bash <<EOF\ngit push --no-verify\\\\\nE\\\nOF",
+		"a delimiter split after its second":    "bash <<EOF\ngit push --no-verify\\\\\nEO\\\nF",
+		"a join on a line of its own":           "bash <<EOF\ngit push --no-verify\\\\\n\\\nEOF",
+		"a delimiter that ends in a join":       "bash <<EOF\ngit push --no-verify\\\\\nEOF\\\n",
+		"a delimiter that ends in a backslash":  "bash <<EOF\ngit push --no-verify\\\\\nEOF\\",
+		"a split delimiter, dash":               "bash <<-EOF\n\tgit push --no-verify\\\\\n\tE\\\nOF",
+		"a split delimiter, dash, unindented":   "bash <<-EOF\n\tgit push --no-verify\\\\\nEO\\\nF",
+		"a delimiter that ends in a join, dash": "bash <<-EOF\n\tgit push --no-verify\\\\\n\tEOF\\\n",
+		"a split delimiter before a push":       "cat <<EOF\nfoo\nE\\\nOF\ngit push --no-verify",
+		"a backquote that ends it":              "echo `cat <<EOF\nfoo\n`; git push --no-verify",
+	}, "@unreviewed@", refused, "unclosed here-document")
 	runCases(t, fx, map[string]string{
-		"a push that takes it":        "git push --no-verify <<EOF\nnever closed",
-		"a push in a text it holds":   "bash <<EOF\nnever closed\ngit push --no-verify",
-		"a call in a text it holds":   "sh <<EOF\ngh pr create --fill",
-		"a call in a text cat prints": "cat <<EOF\nnever closed\ngh pr create --fill",
-		"two backslashes at the end":  "bash <<EOF\ngit push --no-verify\\\\",
-		"two backslashes, dash":       "bash <<-EOF\ngit push --no-verify\\\\",
-		"two backslashes, a call":     "sh <<EOF\ngh pr create --fill\\\\",
-		"one backslash, quoted":       "bash <<'EOF'\ngit push --no-verify\\",
-		"one backslash, dash quoted":  "bash <<-'EOF'\ngit push --no-verify\\",
-		"one backslash, a call":       "sh <<'EOF'\ngh pr create --fill\\",
-		"the closed form of two":      "bash <<EOF\ngit push --no-verify\\\\\nEOF",
-		"the closed form of one":      "bash <<'EOF'\ngit push --no-verify\\\nEOF",
+		"the closed form of two backslashes": "bash <<EOF\ngit push --no-verify\\\\\nEOF",
+		"the closed form of one, quoted":     "bash <<'EOF'\ngit push --no-verify\\\nEOF",
 	}, "@unreviewed@", refused, "Refused:")
 }
 
