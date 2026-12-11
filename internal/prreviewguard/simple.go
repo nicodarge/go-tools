@@ -34,11 +34,14 @@ func (k *walker) simple(words []string, env *envFx, st *state, s *syntax.Stmt) b
 		}
 		return true
 	case "read", "mapfile", "readarray", "getopts":
-		assignsClaudeCode(words[1:], st)
+		readInto(words[1:], st)
 		return false
 	case "printf":
-		if len(words) > 2 && words[1] == "-v" && (words[2] == claudeCode || hasDyn(words[2])) {
-			st.clear = true
+		if len(words) > 2 && words[1] == "-v" {
+			if words[2] == claudeCode || hasDyn(words[2]) {
+				st.clear = true
+			}
+			writesCommandVar(words[2], st)
 		}
 		return false
 	case "set":
@@ -163,11 +166,15 @@ func (k *walker) find(words []string, st *state) {
 	}
 }
 
-func assignsClaudeCode(args []string, st *state) {
+// readInto notes the variables read, mapfile, readarray and getopts write: their values come from input.
+func readInto(args []string, st *state) {
 	valueFlags := setOf("-p", "-d", "-n", "-N", "-t", "-u", "-i", "-C", "-c", "-s")
 	for index, w := range args {
 		if w == claudeCode || (hasDyn(w) && (index == 0 || !valueFlags[args[index-1]])) {
 			st.clear = true
+		}
+		if index == 0 || (args[index-1] != "-p" && args[index-1] != "-i") {
+			writesCommandVar(w, st)
 		}
 	}
 }
@@ -258,6 +265,9 @@ func carryBack(before, inner state, st *state) {
 	}
 	if inner.gitDir != before.gitDir {
 		st.gitDir = inner.gitDir
+	}
+	if inner.cmdVar != before.cmdVar {
+		st.cmdVar = inner.cmdVar
 	}
 	if inner.ghRepo != before.ghRepo || inner.ghRepoSet != before.ghRepoSet {
 		st.ghRepo, st.ghRepoSet = inner.ghRepo, inner.ghRepoSet
@@ -468,6 +478,7 @@ func (k *walker) wrapper(words []string, env *envFx, st *state) {
 				if startsDyn(word) || ((strings.HasPrefix(word, "-u") || strings.HasPrefix(word, "--unset=")) && hasDyn(word)) {
 					env.clear = true
 				}
+				env.cmdVar = env.cmdVar || startsDyn(word)
 				env.noteWord(word)
 				if name, value, ok := splitAssignment(word); ok {
 					k.commandVar(name, value, st, env)
@@ -576,6 +587,9 @@ func (k *walker) emitHub(args []string, st *state, env *envFx) {
 }
 
 func (k *walker) emit(args []string, st *state, env *envFx, tool string) {
+	if (st.cmdVar || env.cmdVar || k.a.cmdVarExpansion) && (k.a.pushMentioned || k.a.prCreateMentioned) {
+		giveUp("a variable that %s runs as a command is set from a name or a value built at run time", tool)
+	}
 	if tool == "gh" {
 		h := k.ghHit(args)
 		if h == nil {

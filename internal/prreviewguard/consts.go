@@ -23,6 +23,32 @@ func (k *walker) commandVar(name, value string, st *state, env *envFx) {
 	}
 }
 
+// namerefFlag is a declaration option that makes the names after it references to other variables.
+var namerefFlag = regexp.MustCompile(`^-[A-Za-z]*n[A-Za-z]*$`)
+
+// assignsCommandVarByDefault is true when the file holds a `${NAME:=word}` or `${NAME=word}` that assigns a
+// variable that git or gh runs as a command.
+func assignsCommandVarByDefault(file *syntax.File) bool {
+	found := false
+	syntax.Walk(file, func(n syntax.Node) bool {
+		if p, ok := n.(*syntax.ParamExp); ok && p.Param != nil && p.Exp != nil && commandVars[p.Param.Value] &&
+			(p.Exp.Op == syntax.AssignUnset || p.Exp.Op == syntax.AssignUnsetOrNull) {
+			found = true
+		}
+		return !found
+	})
+	return found
+}
+
+// writesCommandVar notes a variable written from input or by name (read, printf -v): a name that is a
+// variable git or gh runs as a command, or one built at run time, which could spell one.
+func writesCommandVar(name string, st *state) {
+	base, _, _ := strings.Cut(name, "[")
+	if commandVars[base] || hasDyn(name) {
+		st.cmdVar = true
+	}
+}
+
 // shellVariables are the names that change how the shell splits a word or runs text between commands.
 var (
 	shellVariables = regexp.MustCompile(`\b(?:IFS|PROMPT_COMMAND)\b`)
