@@ -354,7 +354,7 @@ func mayRedirectShell(words []string) bool {
 // and the words that glob or expand (the file a here-document writes is excused).
 type census struct {
 	hard   bool
-	unsafe []*syntax.CallExpr
+	unsafe []syntax.Command
 	loose  []*syntax.Word
 	// rewired is true when a command could send what another prints, or reads, somewhere a shell is: a
 	// descriptor above 2 or in a variable, a read-write redirect, a command that may redirect the shell.
@@ -380,6 +380,10 @@ func (k *walker) census() *census {
 			}
 			c.rewired = c.rewired || !k.keepsToStdDescriptors(x)
 		case *syntax.DeclClause:
+			if len(x.Assigns) > 0 {
+				c.unsafe = append(c.unsafe, x)
+				c.rewired = true
+			}
 			for _, arg := range x.Args {
 				if arg.Naked && arg.Value != nil {
 					option := k.staticWords([]*syntax.Word{arg.Value})[0]

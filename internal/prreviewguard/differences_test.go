@@ -13,6 +13,9 @@ func init() {
 			"the same body fed to a shell is refused"
 		message = "refused as before, with the message of what the command does instead of the heredoc ambiguity: " +
 			"the parser knows where the commands are"
+		endsAtEOF = "refused as before, with the message of what the here-document holds: the parser ends a " +
+			"here-document that is never closed at the end of the command, as bash does, so its text is read as a " +
+			"script like a closed one instead of the command failing to parse"
 	)
 	for name, why := range map[string]string{
 		"REFUSE shift in an array subscript, then a call":                                              parsedNotGuessed,
@@ -29,15 +32,19 @@ func init() {
 		intentional[name] = difference{want: 0, why: why}
 	}
 	for name, substr := range map[string]string{
-		"a here-document that is never closed makes the command unreadable, not a heredoc to compare: a push around the hooks": "does not parse",
-		"a here-document that is never closed makes the command unreadable, not a heredoc to compare: a call":                  "does not parse",
-		"REFUSE a swallowed cd to the unreviewed clone, then a call":                                                           "no pr-reviewer verdict",
-		"REFUSE a swallowed cd in a parameter expansion, then a call":                                                          "no pr-reviewer verdict",
-		"REFUSE a here-string and a swallowed cd to the unreviewed clone":                                                      "no pr-reviewer verdict",
-		"REFUSE a swallowed GH_REPO, then a call":                                                                              "run it from the clone",
-		"REFUSE a swallowed variable holding a push around the hooks":                                                          "cannot be read reliably",
-		"REFUSE gh api head cannot be read: head in the query string from a variable":                                          "does not exist",
+		"REFUSE a swallowed cd to the unreviewed clone, then a call":                  "no pr-reviewer verdict",
+		"REFUSE a swallowed cd in a parameter expansion, then a call":                 "no pr-reviewer verdict",
+		"REFUSE a here-string and a swallowed cd to the unreviewed clone":             "no pr-reviewer verdict",
+		"REFUSE a swallowed GH_REPO, then a call":                                     "run it from the clone",
+		"REFUSE a swallowed variable holding a push around the hooks":                 "cannot be read reliably",
+		"REFUSE gh api head cannot be read: head in the query string from a variable": "does not exist",
 	} {
 		intentional[name] = difference{want: 2, substr: substr, why: message}
+	}
+	for _, name := range []string{
+		"a here-document that is never closed makes the command unreadable, not a heredoc to compare: a push around the hooks",
+		"a here-document that is never closed makes the command unreadable, not a heredoc to compare: a call",
+	} {
+		intentional[name] = difference{want: 2, substr: "holds a pull request or a push around the hooks", why: endsAtEOF}
 	}
 }

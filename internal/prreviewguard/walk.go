@@ -535,6 +535,12 @@ func (k *walker) decl(c *syntax.DeclClause, st *state) {
 	for _, arg := range c.Args {
 		k.subs(arg, st)
 	}
+	env := k.assignEnv(c.Assigns)
+	for _, as := range c.Assigns {
+		if as.Name != nil && as.Value != nil && as.Array == nil {
+			k.commandVar(as.Name.Value, k.word(as.Value), st, env)
+		}
+	}
 	scoped := &envFx{}
 	var words []string
 	for _, arg := range c.Args {
@@ -572,7 +578,7 @@ func (k *walker) decl(c *syntax.DeclClause, st *state) {
 	case "declare", "typeset", "local":
 		scoped.clear = scoped.clear || names("+x")
 	}
-	fold(k.assignEnv(c.Assigns), st)
+	fold(env, st)
 	fold(scoped, st)
 }
 
