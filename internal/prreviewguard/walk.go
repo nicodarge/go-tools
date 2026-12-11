@@ -92,6 +92,7 @@ type analysis struct {
 	prCreateMentioned bool
 	ghRepoMentioned   bool
 	callMentioned     bool
+	ourMentioned      bool
 	cdpath            bool
 	physical          bool
 	home              string
@@ -604,6 +605,8 @@ func (k *walker) decl(c *syntax.DeclClause, st *state) {
 			value := k.word(as.Value)
 			k.commandVar(as.Name.Value, value, st, env)
 			k.hiddenAssign(as.Name.Value, as.Append, value, st)
+		} else if as.Name != nil && as.Array == nil {
+			k.hiddenAssign(as.Name.Value, as.Append, "", st)
 		}
 	}
 	scoped := &envFx{}
@@ -681,6 +684,8 @@ func (k *walker) call(c *syntax.CallExpr, s *syntax.Stmt, st *state) bool {
 			value := k.word(as.Value)
 			k.commandVar(as.Name.Value, value, st, env)
 			k.hiddenAssign(as.Name.Value, as.Append, value, st)
+		} else if as.Name != nil && as.Array == nil {
+			k.hiddenAssign(as.Name.Value, as.Append, "", st)
 		}
 	}
 	if len(c.Args) == 0 {

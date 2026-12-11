@@ -69,7 +69,7 @@ func optionLike(arg string) bool {
 func (k *walker) settingReasons(key, value, from string, st *state, env *envFx) []string {
 	lower := strings.ToLower(key)
 	if isCommandKey(lower) && value != "" {
-		k.script(strings.TrimPrefix(value, "!"), inherit(st, env, false))
+		k.configCommand(lower, value, st, env)
 	}
 	switch {
 	case hasDyn(key):

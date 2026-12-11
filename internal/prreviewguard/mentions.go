@@ -143,7 +143,7 @@ func mentionsPullRequest(flat string) bool {
 // a parser fault never blocks an ordinary Bash call; a command that parses is read only when it is true.
 func mentions(command string) bool {
 	flat := hintText(command)
-	if appendedCommandVar.MatchString(flat) {
+	if appendedCommandVar.MatchString(flat) || configHomeMoved(flat) {
 		return true
 	}
 	if mentionsPullRequest(flat) || wordSendPack.MatchString(flat) || (wordHub.MatchString(flat) && wordPullReq.MatchString(flat)) {

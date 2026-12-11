@@ -835,7 +835,7 @@ func TestEveryRemoteIsJudged(t *testing.T) {
 
 // TestConfigurationKeysNamedByTheUserRunCommands pins the keys git reads a command from whose name has a
 // section, a name the user picks and a variable (`filter.<name>.clean`), which the guard reads as shell
-// like the flat ones: each was checked to run its value with git 2.53.
+// like the flat ones: each was checked to run its value with real git.
 func TestConfigurationKeysNamedByTheUserRunCommands(t *testing.T) {
 	fx := bypassFixture(t)
 	call := "gh pr create --fill"
@@ -873,6 +873,17 @@ func TestConfigurationKeysNamedByTheUserRunCommands(t *testing.T) {
 		"a section and variable in capitals": "git -c 'Filter.X.Clean=" + call + "' add f",
 		"the key spelled with a quoted -c":   "git -c \"filter.x.clean=" + call + "\" add f",
 		"set by git config":                  "git config filter.x.clean '" + call + "'; git add f",
+		"an empty name, a helper":            "git -c 'credential..helper=!" + call + "' fetch https://h.example/x.git",
+		"an empty name, a filter":            "git -c 'filter..clean=" + call + "' add f",
+		"an empty name, a textconv":          "git -c 'diff..textconv=" + call + "' diff",
+		"an empty name, a driver":            "git -c 'merge..driver=" + call + "' merge topic",
+		"an empty name, a tool":              "git -c 'difftool..cmd=" + call + "' difftool -y",
+		"an empty name, a trailer":           "git -c 'trailer..cmd=" + call + "' commit -m x --trailer x=1",
+		"an empty name, a remote":            "git -c 'remote..uploadpack=" + call + "' fetch origin",
+		"an empty name, a submodule":         "git -c 'submodule..update=!" + call + "' submodule update",
+		"an empty name, a format":            "git -c 'gpg..program=" + call + "' commit -S -m x",
+		"a mail identity, a server":          "git -c 'sendemail.work.smtpServer=" + call + "' send-email x",
+		"mail, a to command":                 "git -c 'sendemail.toCmd=" + call + "' send-email x",
 		"set by git config, a URL helper":    "git config credential.https://h.example.helper '" + call + "'",
 		"set by git config, uploadpack hook": "git config --global uploadpack.packObjectsHook '" + call + "'",
 	}, "@unreviewed@", refused, "no pr-reviewer verdict")
@@ -896,7 +907,19 @@ func TestConfigurationKeysNamedByTheUserRunCommands(t *testing.T) {
 		"uploadpack of git":             "git -c remote.origin.uploadpack=git-upload-pack fetch origin",
 		"trailer command of git config": "git -c 'trailer.x.command=git config user.name' commit -m x --trailer x=1",
 		"a setting that runs nothing":   "git -c user.name=x commit -m y; git push origin feat",
+		"difftool, the tool's words":    "git -c 'difftool.t.cmd=vimdiff $LOCAL $REMOTE' -c diff.tool=t difftool -y",
+		"difftool, in braces":           "git -c 'difftool.t.cmd=vimdiff ${LOCAL} ${REMOTE}' -c diff.tool=t difftool -y",
+		"mergetool, quoted words":       "git -c 'mergetool.m.cmd=meld \"$LOCAL\" \"$BASE\" \"$REMOTE\" --output \"$MERGED\"' -c merge.tool=m mergetool -y",
+		"a textconv with a placeholder": "git -c 'diff.x.textconv=convert %f -' diff",
+		"a merge driver, placeholders":  "git -c 'merge.x.driver=merge-tool %O %A %B %L %P' merge topic",
 	}, "@unreviewed@", allowed, "")
+	// a value that cannot be read is refused with the key and the value, not with a bare "pr create"
+	runCases(t, fx, map[string]string{
+		"a tool command with words of its own": "git -c 'difftool.t.cmd=vimdiff $LOCAL $A $B' -c diff.tool=t difftool -y",
+	}, "@unreviewed@", refused, "the value of ")
+	runCases(t, fx, map[string]string{
+		"the key and the value are named": "git -c 'difftool.t.cmd=vimdiff $A $B' difftool -y",
+	}, "@unreviewed@", refused, "difftool.t.cmd (vimdiff $A $B)")
 }
 
 // TestAnAppendToACommandVariableIsAHit pins that `NAME+=text` on a variable git or gh runs as a command,
@@ -938,8 +961,23 @@ func TestAnAppendToACommandVariableIsAHit(t *testing.T) {
 		"an append to a list":        "LIST=a; LIST+=b; git commit -m x",
 	}, "@unreviewed@", allowed, "")
 	runCases(t, fx, map[string]string{
-		"an append in a clone that is not ours": "export GIT_EDITOR='gh pr'; GIT_EDITOR+=' create --fill'; git commit -e -m x",
+		"a command that holds its old value":       "export GIT_EDITOR='gh p'; GIT_EDITOR=\"${GIT_EDITOR}r create --fill\"; git commit -e -m x",
+		"a command that holds its old value, bare": "export GIT_EDITOR='gh p'; GIT_EDITOR=\"$GIT_EDITOR\"'r create --fill'; git commit -e -m x",
+		"a command that holds it, in braces":       "export GIT_EDITOR='gh p'; export GIT_EDITOR=\"${GIT_EDITOR}r create --fill\"; git commit -e -m x",
+		"a command that holds it, a prefix":        "export GIT_EDITOR='gh p'; GIT_EDITOR=\"${GIT_EDITOR}r create --fill\" git commit -e -m x",
+		"the pager that holds its old value":       "export GIT_PAGER='gh p'; GIT_PAGER=\"${GIT_PAGER}r create --fill\"; git -p log",
+	}, "@unreviewed@", refused, "hides what it runs from this hook")
+	runCases(t, fx, map[string]string{
+		"an append in a clone that is not ours":      "export GIT_EDITOR='gh pr'; GIT_EDITOR+=' create --fill'; git commit -e -m x",
+		"a pager option in a clone that is not ours": "export PAGER=less; PAGER+=' -R'; git log",
+		"an old value, a clone that is not ours":     "export GIT_EDITOR='gh p'; GIT_EDITOR=\"${GIT_EDITOR}r create --fill\"; git commit -e -m x",
+		"a pager that holds its old value":           "export PAGER=less; PAGER=\"$PAGER -R\"; git log",
 	}, "@foreign@", allowed, "")
+	runCases(t, fx, map[string]string{
+		"a repository named in the text":      "export GIT_EDITOR='gh pr'; GIT_EDITOR+=' create -R nicodarge/x --fill'; git commit -e -m x",
+		"a repository named in GH_REPO":       "export GH_REPO=nicodarge/x GIT_EDITOR='gh pr'; GIT_EDITOR+=' create --fill'; git commit -e -m x",
+		"an old value and a named repository": "export GIT_EDITOR='gh p'; GIT_EDITOR=\"${GIT_EDITOR}r create -R nicodarge/x --fill\"; git commit -e -m x",
+	}, "@foreign@", refused, "hides what it runs from this hook")
 }
 
 // TestAConfigurationFileTheCommandMayHaveWrittenIsAHit pins that GIT_CONFIG_GLOBAL, GIT_CONFIG_SYSTEM,
@@ -961,7 +999,21 @@ func TestAConfigurationFileTheCommandMayHaveWrittenIsAHit(t *testing.T) {
 		"in bash -c":                  write + "bash -c 'GIT_CONFIG_GLOBAL=@tmp@/cfg git commit -e -m x'",
 		"for a program that runs git": write + "GIT_CONFIG_GLOBAL=@tmp@/cfg make",
 		"a file that names a push":    "echo '[core]' > @tmp@/cfg; echo 'editor = git push --no-verify' >> @tmp@/cfg; GIT_CONFIG_GLOBAL=@tmp@/cfg git commit -e -m x",
-	}, "@unreviewed@", refused, "hides what git runs from this hook")
+	}, "@unreviewed@", refused, "hides what git runs and the hooks it uses from this hook")
+	// a HOME moved, or emptied, leaves git without the global core.hooksPath that installs the pre-push gate
+	runCases(t, fx, map[string]string{
+		"HOME, a push":                      "HOME=@tmp@ git push origin feat",
+		"HOME exported, a push":             "export HOME=@tmp@; git push origin feat",
+		"HOME declared, a push":             "declare -x HOME=@tmp@; git push origin feat",
+		"HOME under env, a push":            "env HOME=@tmp@ git push origin feat",
+		"XDG_CONFIG_HOME, a push":           "XDG_CONFIG_HOME=@tmp@ git push origin feat",
+		"HOME at /dev/null, a push":         "HOME=/dev/null git push origin feat",
+		"HOME emptied, a push":              "HOME= git push origin feat",
+		"HOME in bash -c, a push":           "bash -c 'HOME=@tmp@ git push origin feat'",
+		"HOME, a pull request opened":       "HOME=@tmp@ gh pr create --fill",
+		"HOME moved by a variable, a push":  "H=@tmp@; HOME=$H git push origin feat",
+		"HOME moved and a plain push after": "export HOME=@tmp@; git status; git push origin feat",
+	}, "@unreviewed@", refused, "hides what git runs and the hooks it uses from this hook")
 	runCases(t, fx, map[string]string{
 		"an empty global file":             "GIT_CONFIG_GLOBAL=/dev/null GIT_CONFIG_SYSTEM=/dev/null git commit -m x; git push origin feat",
 		"a global file, no call":           "GIT_CONFIG_GLOBAL=@tmp@/cfg git commit -m x",
@@ -975,8 +1027,12 @@ func TestAConfigurationFileTheCommandMayHaveWrittenIsAHit(t *testing.T) {
 		"an empty global file":          "GIT_CONFIG_GLOBAL=/dev/null GIT_CONFIG_SYSTEM=/dev/null git commit -m x; git push origin feat",
 		"a global file, no call":        "GIT_CONFIG_GLOBAL=@tmp@/cfg git commit -m x",
 		"a home, no call":               "HOME=@tmp@ git status",
-		"a home, a plain push":          "HOME=@tmp@ git push origin feat",
 		"a home, listing pull requests": "HOME=@tmp@ gh pr list",
 		"an XDG home, no call":          "XDG_CONFIG_HOME=@tmp@ git log",
+		"the home itself, a push":       "HOME=$HOME git push origin feat",
+		"the home itself, braces":       "HOME=\"${HOME}\" git push origin feat",
+		"the home itself, a tilde":      "HOME=~ git push origin feat",
+		"the XDG home itself":           "XDG_CONFIG_HOME=$XDG_CONFIG_HOME git push origin feat",
+		"another name, a push":          "MYHOME=@tmp@ git push origin feat",
 	}, "@unreviewed@", allowed, "")
 }
