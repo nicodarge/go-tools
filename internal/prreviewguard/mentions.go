@@ -85,7 +85,7 @@ var wordToken = regexp.MustCompile(`\S+`)
 func hintText(command string) string {
 	texts := []string{command}
 	if strings.Contains(command, "$'") && strings.Contains(command, `\`) {
-		texts = append(texts, ansiQuoted.ReplaceAllStringFunc(command, func(word string) string { return ansiC(word[2 : len(word)-1]) }))
+		texts = append(texts, ansiQuoted.ReplaceAllStringFunc(command, func(word string) string { return ansiFull(word[2 : len(word)-1]) }))
 	}
 	for _, text := range texts {
 		if strings.Contains(text, "\\\n") {

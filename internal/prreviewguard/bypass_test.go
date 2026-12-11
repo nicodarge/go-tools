@@ -490,7 +490,6 @@ func TestAnANSICWordIsResolvedWhereTheShellRunsIt(t *testing.T) {
 		"bash -c, a braced hex escape":                               "bash -c $'git pu\\x{73}h --no-verify'",
 		"bash -c, a braced escape in the flag":                       "bash -c $'git push --no-\\x{76}erify'",
 		"bash -c, a braced escape that is never closed":              "bash -c $'git \\x{70'$'ush --no-verify'",
-		"bash -c, a braced escape with no digit":                     "bash -c $'git push --no-verify\\x{}'",
 		"bash -c, a newline as a braced escape":                      "bash -c $'git push --no-verify\\x{0a}echo'",
 		"bash -c, a braced escape of four digits":                    "bash -c $'git \\x{0070}ush --no-verify'",
 		"eval, a braced hex escape":                                  "eval $'git push --no-\\x{76}erify'",
@@ -526,13 +525,52 @@ func TestAnANSICWordIsResolvedWhereTheShellRunsIt(t *testing.T) {
 		"bash -c with echoed braced escapes":         "bash -c $'echo \\x{70}ush --no-verify'",
 		"bash -c with a plain braced push":           "bash -c $'git pu\\x{73}h origin feat'; git status *.go",
 		"bash -c with a quote made by an escape":     "bash -c $'echo \\x{27}; git push --no-verify; echo \\x{27}'",
-		"bash -c cut at a NUL":                       "bash -c $'echo hi\\0git push --no-verify'",
-		"bash -c cut at a braced NUL":                "bash -c $'echo hi\\x{0}git push --no-verify'",
 		"bash -c with a control escape of a flag":    "bash -c $'git push --no-verify\\cA'",
 		"bash -c with an incomplete hex escape":      "bash -c $'git push --no-verify\\x'",
 		"bash -c with a backslash made by an escape": "bash -c $'echo \\c\\\\\\\\n git push --no-verify'",
+		"bash -c cut at a NUL, no push after it":     "bash -c $'echo hi\\0there'; git status *.go",
+		"bash -c cut at a NUL, a status after it":    "bash -c $'echo hi\\0git status'; git status *.go",
 		"a commit message":                           "git commit -m $'fix\\n\\nbody'; git status *.go",
 	}, "@unreviewed@", allowed, "")
+	runCases(t, fx, map[string]string{
+		"bash -c cut at a NUL":                   "bash -c $'echo hi\\0git push --no-verify'",
+		"bash -c cut at a braced NUL":            "bash -c $'echo hi\\x{0}git push --no-verify'",
+		"bash -c cut at a NUL of four digits":    "bash -c $'echo hi\\x{0000}git push --no-verify'",
+		"a here-string cut at a NUL":             "bash <<<$'x\\0\\ngit push --no-verify'",
+		"bash -c, a braced escape with no digit": "bash -c $'git push --no-verify\\x{}'",
+		"eval cut at a NUL, a pull request":      "eval $'echo hi\\u0000gh pr create --fill'",
+		"bash -c cut at a NUL, a plain push":     "bash -c $'echo hi\\0git push origin feat'",
+	}, "@unreviewed@", refused, "cut short by a NUL")
+}
+
+// TestMoreWordsBuiltAtRunTimeThanTheTableHoldsAreRefused pins that a command with more words built at run
+// time than the table of them holds is refused as unreadable when it mentions a push or a pull request,
+// where its later `$'...'` words were once read as the text of an earlier one.
+func TestMoreWordsBuiltAtRunTimeThanTheTableHoldsAreRefused(t *testing.T) {
+	fx := bypassFixture(t)
+	limit := dynMax - dynBase
+	words := func(count int) string { return strings.Repeat("$'\\x41' ", count) }
+	over, under := map[string]string{}, map[string]string{}
+	for name, tail := range map[string]string{
+		"bash -c":               "bash -c $'git push\\x20--no-verify'",
+		"a here-string":         "bash <<<$'git push\\x20--no-verify'",
+		"eval":                  "eval $'git push\\x20--no-verify'",
+		"eval, a pull request":  "eval $'gh pr\\x20create --fill'",
+		"bash -c, braced hex":   "bash -c $'git push --no-\\x{2d}verify'",
+		"bash -c, plain escape": "bash -c $'git push --no-\\x76erify'",
+	} {
+		over[name+", past the table"] = "echo " + words(limit+2) + "; " + tail
+		over[name+", at the table's end"] = "echo " + words(limit+1) + "; " + tail
+	}
+	under["bash -c that only echoes, the table full"] = "echo " + words(limit) + "; bash -c $'echo git\\x20push --no-verify'"
+	under["a plain push, the table full"] = "echo " + words(limit) + "; bash -c $'git push origin feat'"
+	runCases(t, fx, over, "@unreviewed@", refused, "more than")
+	runCases(t, fx, under, "@unreviewed@", allowed, "")
+	refusedAtTheEnd := map[string]string{
+		"bash -c, the table full": "echo " + words(limit) + "; bash -c $'git push\\x20--no-verify'",
+		"eval, the table full":    "echo " + words(limit) + "; eval $'gh pr\\x20create --fill'",
+	}
+	runCases(t, fx, refusedAtTheEnd, "@unreviewed@", refused, "Refused:")
 }
 
 // TestADeclarationBehindBuiltinOrAQuotedNameIsRead pins that `builtin export`, `command -p declare`,

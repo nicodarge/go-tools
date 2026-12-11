@@ -80,6 +80,7 @@ type funcDef struct {
 type analysis struct {
 	dyn               []string
 	ansi              map[int]string
+	ansiCut           map[int]bool
 	entries           []entry
 	keys              map[string]bool
 	funcs             map[string]funcDef

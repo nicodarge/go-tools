@@ -26,10 +26,9 @@ func hasDyn(s string) bool { return strings.IndexFunc(s, isDynRune) >= 0 }
 func (a *analysis) addDyn(raw string) string {
 	index := len(a.dyn)
 	if index > dynMax-dynBase {
-		index = dynMax - dynBase
-	} else {
-		a.dyn = append(a.dyn, raw)
+		giveUp("more than %d words built at run time", dynMax-dynBase+1)
 	}
+	a.dyn = append(a.dyn, raw)
 	return string(rune(dynBase + index))
 }
 
@@ -37,11 +36,19 @@ func (a *analysis) addDyn(raw string) string {
 func (a *analysis) addANSI(raw, body string) string {
 	index := len(a.dyn)
 	word := a.addDyn(raw)
-	if index <= dynMax-dynBase {
-		if a.ansi == nil {
-			a.ansi = map[int]string{}
+	full := ansiFull(body)
+	text := untilNUL(full)
+	if a.ansi == nil {
+		a.ansi = map[int]string{}
+	}
+	a.ansi[index] = text
+	if len(text) != len(full) {
+		if flat := flatHint(full); pushHint(flat) || mentionsOpening(flat) {
+			if a.ansiCut == nil {
+				a.ansiCut = map[int]bool{}
+			}
+			a.ansiCut[index] = true
 		}
-		a.ansi[index] = ansiC(body)
 	}
 	return word
 }
@@ -68,6 +75,9 @@ func (a *analysis) written(s string, decoded bool) string {
 		}
 		index := int(r - dynBase)
 		if text, ok := a.ansi[index]; ok && decoded {
+			if a.ansiCut[index] {
+				giveUp("a $'...' cut short by a NUL, next to a push or a pull request, which a shell may read otherwise")
+			}
 			sb.WriteString(text)
 		} else if index < len(a.dyn) {
 			sb.WriteString(a.dyn[index])
@@ -79,7 +89,17 @@ func (a *analysis) written(s string, decoded bool) string {
 }
 
 // ansiC is the text bash 5.3 makes of the body of a `$'...'` word, a NUL ending it.
-func ansiC(body string) string {
+func ansiC(body string) string { return untilNUL(ansiFull(body)) }
+
+func untilNUL(text string) string {
+	if nul := strings.IndexByte(text, 0); nul >= 0 {
+		return text[:nul]
+	}
+	return text
+}
+
+// ansiFull is ansiC with what follows a NUL kept.
+func ansiFull(body string) string {
 	var sb strings.Builder
 	digits := func(from, most int, base int) (value, count int) {
 		for count < most && from+count < len(body) {
@@ -175,11 +195,7 @@ func ansiC(body string) string {
 			sb.WriteByte(escape)
 		}
 	}
-	text := sb.String()
-	if nul := strings.IndexByte(text, 0); nul >= 0 {
-		text = text[:nul]
-	}
-	return text
+	return sb.String()
 }
 
 func unescapeBare(s string) string {
