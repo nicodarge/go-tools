@@ -738,6 +738,77 @@ func TestAliasAndTrapBodiesAreRead(t *testing.T) {
 	}, "@unreviewed@", allowed, "")
 }
 
+// TestAliasEndingInABlankExpandsTheNextWord pins what bash does with an alias whose value ends in a
+// space or a tab: the word after it is expanded as an alias too, so `c g push --no-verify` with
+// `alias c='command '` and `alias g=git` is the push.
+func TestAliasEndingInABlankExpandsTheNextWord(t *testing.T) {
+	fx := bypassFixture(t)
+	const on = "shopt -s expand_aliases\n"
+	runCases(t, fx, map[string]string{
+		"command":                           on + "alias c='command '\nalias g=git\nc g push --no-verify origin feat",
+		"env":                               on + "alias c='env '\nalias g=git\nc g push --no-verify origin feat",
+		"nice":                              on + "alias c='nice '\nalias g=git\nc g push --no-verify origin feat",
+		"exec":                              on + "alias c='exec '\nalias g=git\nc g push --no-verify origin feat",
+		"nohup":                             on + "alias c='nohup '\nalias g=git\nc g push --no-verify origin feat",
+		"timeout":                           on + "alias c='timeout 5 '\nalias g=git\nc g push --no-verify origin feat",
+		"a tab":                             on + "alias c='command\t'\nalias g=git\nc g push --no-verify origin feat",
+		"words that end in a blank":         on + "alias x='env FOO=1 '\nalias g=git\nx g push --no-verify origin feat",
+		"a command before the blank":        on + "alias c='echo hi; command '\nalias g=git\nc g push --no-verify origin feat",
+		"an alias that holds the push":      on + "alias c='command '\nalias g='git push --no-verify origin feat'\nc g",
+		"an alias that holds the git word":  on + "alias c='command '\nalias g='git push'\nc g --no-verify origin feat",
+		"an alias that ends in a blank":     on + "alias c='command '\nalias g='git '\nc g push --no-verify origin feat",
+		"an alias that is an alias":         on + "alias c='command '\nalias w=g\nalias g=git\nc w push --no-verify origin feat",
+		"three aliases deep":                on + "alias c='command '\nalias g=git\nalias h=g\nalias i=h\nalias j=i\nc j push --no-verify origin feat",
+		"two blanks in a row":               on + "alias c='command '\nalias g=git\nc c g push --no-verify origin feat",
+		"four blanks in a row":              on + "alias c='command '\nalias g=git\nc c c c g push --no-verify origin feat",
+		"a chain of aliases that end so":    on + "alias c='command '\nalias d='c '\nalias e='d '\nalias g=git\ne g push --no-verify origin feat",
+		"an outer alias that ends so":       on + "alias c='command'\nalias d='c '\nalias g=git\nd g push --no-verify origin feat",
+		"an inner alias that ends so":       on + "alias c='command '\nalias d='c'\nalias g=git\nd g push --no-verify origin feat",
+		"an outer blank over an inner one":  on + "alias c='command'\nalias d='c x '\nalias x=echo\nalias g=git\nd g push --no-verify origin feat",
+		"an alias of an alias that ends so": on + "alias c='command '\nalias w='g '\nalias v=w\nalias g=git\nc v push --no-verify origin feat",
+		"the flag after the alias":          on + "alias c='command '\nalias g=git\nc g push origin feat --no-verify",
+		"an abbreviation of the flag":       on + "alias c='command '\nalias g=git\nc g push --no-verif origin feat",
+		"words that run the push":           on + "alias c='command '\nalias g=git\necho hi && c g push --no-verify origin feat",
+		"in a subshell":                     on + "alias c='command '\nalias g=git\n(c g push --no-verify origin feat)",
+		"in a function":                     on + "alias c='command '\nalias g=git\nf() { c g push --no-verify origin feat; }; f",
+		"in an eval":                        on + "alias c='command '\nalias g=git\neval 'c g push --no-verify origin feat'",
+		"in a pipeline":                     on + "alias c='command '\nalias g=git\nc g push --no-verify origin feat | cat",
+		"a second alias word after it":      on + "alias c='command '\nalias gp='git push '\nalias nv=--no-verify\nc gp nv origin feat",
+		"a hooks path":                      on + "alias c='command '\nalias g=git\nc g -c core.hooksPath=/dev/null push origin feat",
+		"CLAUDECODE cleared by env":         on + "alias x='env -u CLAUDECODE '\nalias g=git\nx g push origin feat",
+		"CLAUDECODE emptied by env":         on + "alias x='env CLAUDECODE= '\nalias g=git\nx g push origin feat",
+		"a configuration from env":          on + "alias x='env GIT_CONFIG_COUNT=1 GIT_CONFIG_KEY_0=core.hooksPath GIT_CONFIG_VALUE_0=/dev/null '\nalias g=git\nx g push origin feat",
+		"exporting after a blank":           on + "alias c='command '\nalias e=export\nc e CLAUDECODE=\ngit push origin feat",
+		"gh pr ready behind a blank":        on + "alias c='command '\nalias g='gh pr'\nc g ready 3",
+	}, "@unreviewed@", refused, "Refused:")
+	runCases(t, fx, map[string]string{
+		"gh pr create behind a blank":      on + "alias c='command '\nalias g=gh\nc g pr create --fill",
+		"an alias that holds gh pr create": on + "alias c='command '\nalias g='gh pr create'\nc g --fill",
+		"gh pr create behind two blanks":   on + "alias c='command '\nalias d='c '\nalias g=gh\nd g pr create --fill",
+	}, "@unreviewed@", refused, "no pr-reviewer verdict")
+	runCases(t, fx, map[string]string{
+		"gh pr create behind a blank, reviewed":      on + "alias c='command '\nalias g=gh\nc g pr create --fill",
+		"an alias that holds gh pr create, reviewed": on + "alias c='command '\nalias g='gh pr create'\nc g --fill",
+	}, "@reviewed@", allowed, "")
+	runCases(t, fx, map[string]string{
+		"an everyday alias":                         on + "alias ll='ls -l'\nll; git push origin feat",
+		"an everyday alias that nests":              on + "alias ll='ls -l'\nalias la='ll -a'\nla; git push origin feat",
+		"a blank then an everyday alias":            on + "alias c='command '\nalias ll='ls -l'\nc ll -a; git push origin feat",
+		"echo prints the push":                      on + "alias e='echo '\nalias g=git\ne g push --no-verify",
+		"echo prints the alias of the push":         on + "alias e='echo '\nalias gp='git push'\ne gp --no-verify",
+		"a plain push behind a blank":               on + "alias c='command '\nalias g=git\nc g push origin feat",
+		"a status behind a blank":                   on + "alias c='command '\nalias g=git\nc g status",
+		"an alias that holds a status":              on + "alias c='command '\nalias gs='git status'\nc gs",
+		"a flag that is an alias name":              on + "alias c='command '\nalias g=git\nalias nv=--no-verify\nc g push nv origin feat",
+		"an alias after a plain word":               on + "alias c='command '\nalias g=git\nc FOO=1 g push --no-verify origin feat",
+		"an alias that ends a word without a blank": on + "alias c='command'\nalias g=git\nc g push origin feat",
+		"an alias that comments out the rest":       on + "alias c='command '\nalias g='git #'\nc g push --no-verify origin feat",
+		"an alias that was redefined":               on + "alias c='command '\nalias g=git\nalias g=echo\nc g push --no-verify origin feat",
+		"gh pr view behind a blank":                 on + "alias c='command '\nalias g=gh\nc g pr view 3",
+		"a self-referring alias":                    on + "alias a='a '\na a",
+	}, "@unreviewed@", allowed, "")
+}
+
 func TestLeadersAndWrappers(t *testing.T) {
 	fx := bypassFixture(t)
 	runCases(t, fx, map[string]string{
