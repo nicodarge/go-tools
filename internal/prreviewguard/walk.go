@@ -311,6 +311,8 @@ func (k *walker) subs(node syntax.Node, st *state) {
 			inner.piped = false
 			k.stmtList(x.Stmts, &inner)
 			return false
+		case *syntax.ParamExp:
+			k.paramAssigns(x)
 		case *syntax.Stmt:
 			return false
 		}
@@ -509,13 +511,13 @@ func (k *walker) funcDecl(c *syntax.FuncDecl, st *state) {
 
 // callFuncWith calls a function with the assignments in front of the call in effect: they last for the
 // call. The flags they set stay on the state afterwards, since they cannot be told from what the function
-// set itself; that can refuse a later push the assignment never reached.
+// set itself; that can refuse a later push the assignment never reached. GH_REPO is restored to its value
+// before the call, as bash restores a variable the prefix set whatever the function did to it.
 func (k *walker) callFuncWith(def funcDef, env *envFx, st *state) {
 	before := *st
 	fold(env, st)
-	folded := *st
 	k.callFunc(def, st)
-	if st.ghRepo == folded.ghRepo && st.ghRepoSet == folded.ghRepoSet {
+	if env.ghRepoSet {
 		st.ghRepo, st.ghRepoSet = before.ghRepo, before.ghRepoSet
 	}
 }

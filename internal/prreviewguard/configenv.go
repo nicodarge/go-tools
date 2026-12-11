@@ -157,6 +157,24 @@ func quotedWord(text string, index int) (word string, next int, ok bool) {
 	return "", index, false
 }
 
+// paramAssigns notes a ${name:=word} or ${name=word} expansion, wherever the word sits (a command word, a
+// test, a case word or pattern, a loop list, a redirect target, an array, a nested expansion). ${!name:=word}
+// assigns the variable that name holds, so it counts as built at run time and is refused as unreadable in a
+// command that mentions a push around the hooks or a pull request.
+func (k *walker) paramAssigns(p *syntax.ParamExp) {
+	if p.Param == nil || p.Exp == nil || (p.Exp.Op != syntax.AssignUnset && p.Exp.Op != syntax.AssignUnsetOrNull) {
+		return
+	}
+	if !p.Excl {
+		k.configWritten(p.Param.Value, nil, nil)
+		return
+	}
+	k.a.configExpanded = true
+	if k.mentionsPushOrPR() {
+		giveUp("${!name:=word} assigns the variable that name holds, which may be a GIT_CONFIG_* variable")
+	}
+}
+
 // configWritten notes a GIT_CONFIG_* variable that a command writes from input or by name (read, mapfile,
 // printf -v, a for loop, ${name:=word}). Its value is unknown, so it is read as one built at run time, and
 // the git configuration is replaced for the pushes after it. st is nil where the state is not at hand (an

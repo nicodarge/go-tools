@@ -233,3 +233,16 @@ func TestARunTimeNameOrFormatBesideAPullRequestIsRefused(t *testing.T) {
 		"env, a glob":                                "env *.x gh pr create --fill",
 	}, "@reviewed@", refused, "cannot be read reliably")
 }
+
+// TestAGitConfigNameOrFunctionPrefixBesideAPushIsRefused pins what is refused though the real command does no
+// harm: a name with a variable in it that starts GIT_CONFIG_, and a prefix assignment that stays on the state
+// after a function call.
+func TestAGitConfigNameOrFunctionPrefixBesideAPushIsRefused(t *testing.T) {
+	fx := behaviourFixture(t)
+	runCases(t, fx, map[string]string{
+		"a prefix of GIT_CONFIG_COUNT before a function, then a push":      "f() { :; }; GIT_CONFIG_COUNT=0 f; git push origin feat_x",
+		"a for variable that starts GIT_CONFIG_":                           "for GIT_CONFIG_$X in a; do :; done; git push origin feat_x",
+		"a quoted declaration that starts GIT_CONFIG_":                     "export \"GIT_CONFIG_$X=1\"; git push origin feat_x",
+		"a prefix of GIT_WORK_TREE before a function, then a pull request": "f() { echo; }; GIT_WORK_TREE=. f; gh pr create --fill",
+	}, "@reviewed@", refused, "")
+}

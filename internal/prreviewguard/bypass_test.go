@@ -1232,3 +1232,71 @@ func TestGitConfigNamesBuiltOrCalledAroundACommandAreRead(t *testing.T) {
 		"an alias of export, a plain name":        "shopt -s expand_aliases; alias e=export; e FOO=1; gh pr create --fill",
 	}, "@reviewed@", allowed, "")
 }
+
+func TestGitConfigAssignedByAnExpansionInAnyPositionIsRead(t *testing.T) {
+	fx := bypassFixture(t)
+	prelude := "n=GIT_CONFIG_PARAMETERS; "
+	push := "; export GIT_CONFIG_PARAMETERS; git push origin feat"
+	positions := map[string]string{
+		"a test":            "[[ -n %s ]]",
+		"a test pattern":    "[[ a == %s ]]",
+		"a case word":       "case %s in a) ;; esac",
+		"a case pattern":    "case a in %s) ;; esac",
+		"a loop list":       "for w in %s; do :; done",
+		"a redirect target": ": > \"%s\"",
+		"an array":          "a=(%s)",
+		"a nested default":  ": \"${x:-%s}\"",
+		"a command word":    ": %s",
+	}
+	cases := map[string]string{}
+	for name, format := range positions {
+		cases["indirect, "+name] = prelude + fmt.Sprintf(format, "${!n:='core.hookspath=x'}") + push
+		cases["indirect without a colon, "+name] = prelude + fmt.Sprintf(format, "${!n='core.hookspath=x'}") + push
+		cases["direct, "+name] = fmt.Sprintf(format, "${GIT_CONFIG_PARAMETERS:='core.hookspath=x'}") + push
+		cases["direct without a colon, "+name] = fmt.Sprintf(format, "${GIT_CONFIG_PARAMETERS='core.hookspath=x'}") + push
+	}
+	runCases(t, fx, cases, "@unreviewed@", refused, "")
+	runCases(t, fx, map[string]string{
+		"a default that does not assign, a test":   "n=FOO; [[ -n ${!n:-x} ]]; gh pr create --fill",
+		"an assignment to another name, a test":    "[[ -n ${FOO:=x} ]]; gh pr create --fill",
+		"an indirect expansion that does not set":  "n=FOO; : ${!n}; gh pr create --fill",
+		"an assignment to another name, a command": ": ${FOO:=x}; gh pr create --fill",
+	}, "@reviewed@", allowed, "")
+}
+
+func TestAnAliasCalledWithAGlobIsRefusedOnlyWhenItMayDeclare(t *testing.T) {
+	fx := bypassFixture(t)
+	runCases(t, fx, map[string]string{
+		"an alias of ls, a home glob":       "shopt -s expand_aliases\nalias ll='ls -l'\nll ~/*.md\ngh pr create --fill",
+		"an alias of git, a home glob":      "shopt -s expand_aliases\nalias g=git\ng add ~/x*\ngit push origin feat_x",
+		"an alias of cat, a glob":           "shopt -s expand_aliases\nalias c=cat\nc *.md\ngh pr create --fill",
+		"an alias of export, a plain word":  "shopt -s expand_aliases\nalias e=export\ne FOO=1\ngh pr create --fill",
+		"an alias of grep, a glob and push": "shopt -s expand_aliases\nalias g='grep -n'\ng x *.go\ngit push origin feat_x",
+	}, "@reviewed@", allowed, "")
+	runCases(t, fx, map[string]string{
+		"an alias of export, a home glob":         "shopt -s expand_aliases\nalias e=export\ne ~/*.env\ngh pr create --fill",
+		"an alias of env, a glob":                 "shopt -s expand_aliases\nalias e='env'\ne *.x gh pr create --fill",
+		"an alias of command export, a glob":      "shopt -s expand_aliases\nalias e='command export'\ne *.env\ngh pr create --fill",
+		"an alias of sudo env, a glob":            "shopt -s expand_aliases\nalias e='sudo env'\ne *.x gh pr create --fill",
+		"an alias of an assignment then export":   "shopt -s expand_aliases\nalias e='FOO=1 export'\ne *.env\ngh pr create --fill",
+		"an alias of a list ending in a declarer": "shopt -s expand_aliases\nalias e='true; export'\ne *.env\ngh pr create --fill",
+	}, "@reviewed@", refused, "cannot be read reliably")
+}
+
+func TestAPrefixAssignmentOfGHRepoBeforeAFunctionIsRestored(t *testing.T) {
+	fx := bypassFixture(t)
+	runCases(t, fx, map[string]string{
+		"the function sets another repository, the prefix a third":     "export GH_REPO=nicodarge/reviewed; f() { export GH_REPO=nicodarge/unreviewed; }; GH_REPO=nicodarge/zzz f; gh pr create --fill",
+		"the function sets nothing, the prefix a third":                "export GH_REPO=nicodarge/reviewed; f() { echo; }; GH_REPO=nicodarge/zzz f; gh pr create --fill",
+		"no earlier repository, the prefix a third":                    "f() { echo; }; GH_REPO=nicodarge/zzz f; gh pr create --fill",
+		"the function sets nothing, the prefix is the clone's own":     "export GH_REPO=nicodarge/reviewed; f() { echo; }; GH_REPO=nicodarge/reviewed f; gh pr create --fill",
+		"the function sets the earlier value back, the prefix a third": "export GH_REPO=nicodarge/reviewed; f() { export GH_REPO=nicodarge/reviewed; }; GH_REPO=nicodarge/zzz f; gh pr create --fill",
+	}, "@reviewed@", allowed, "")
+	runCases(t, fx, map[string]string{
+		"the function sets the clone's own, the earlier is another": "export GH_REPO=nicodarge/other; f() { export GH_REPO=nicodarge/reviewed; }; GH_REPO=nicodarge/zzz f; gh pr create --fill",
+		"the prefix is the clone's own, the earlier is another":     "export GH_REPO=nicodarge/other; f() { echo; }; GH_REPO=nicodarge/reviewed f; gh pr create --fill",
+	}, "@reviewed@", refused, "runs in the clone of")
+	runCases(t, fx, map[string]string{
+		"the function sets another, the prefix and the earlier are the clone's own": "export GH_REPO=nicodarge/reviewed; f() { export GH_REPO=nicodarge/other; }; GH_REPO=nicodarge/reviewed f; gh pr create --fill",
+	}, "@reviewed@", allowed, "")
+}

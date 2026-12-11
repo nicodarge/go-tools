@@ -185,6 +185,9 @@ func (k *walker) setOptions(args []string, st *state) {
 	}
 }
 
+// aliasMayDeclare matches an alias body with a word that can assign a variable named by an argument.
+var aliasMayDeclare = regexp.MustCompile(`(?:^|[\s;&|(){}])(?:export|declare|typeset|local|readonly|env|eval|read|mapfile|readarray|printf|getopts|source|\.|sudo|xargs|sh|bash|command|builtin)(?:$|[\s;&|(){}])`)
+
 var globSafe = regexp.MustCompile(`^[A-Za-z0-9_./:@%+,=*?\[\]-]+$`)
 
 func shellQuote(word string) string {
@@ -212,7 +215,7 @@ func (k *walker) expandAlias(name, text string, args []string, env *envFx, st *s
 			sb.WriteString(k.a.raw(w))
 		} else if k.a.globText[w] && globSafe.MatchString(w) {
 			sb.WriteString(w)
-		} else if k.a.globText[w] && k.mentionsPushOrPR() {
+		} else if k.a.globText[w] && k.mentionsPushOrPR() && aliasMayDeclare.MatchString(text) {
 			giveUp("an alias is called with a glob word it cannot hand over unquoted")
 		} else {
 			sb.WriteString(shellQuote(w))
