@@ -79,6 +79,7 @@ type funcDef struct {
 
 type analysis struct {
 	dyn               []string
+	ansi              map[int]string
 	entries           []entry
 	keys              map[string]bool
 	funcs             map[string]funcDef
@@ -273,7 +274,7 @@ func (k *walker) runScript(text string, st *state) {
 	if k.a.depth > maxDepth {
 		giveUp("shell strings nested too deeply")
 	}
-	raw := k.a.raw(text)
+	raw := k.a.value(text)
 	k.nested(raw).stmtList(k.a.parse(raw).Stmts, st)
 }
 
@@ -687,5 +688,31 @@ func (k *walker) call(c *syntax.CallExpr, s *syntax.Stmt, st *state) bool {
 	if globbed(c.Args[0]) && !k.markdownBullet(c.Args) {
 		words[0] = k.a.addDyn(k.slice(c.Args[0]))
 	}
+	k.declThroughAWord(c, words, st)
 	return k.simple(words, env, st, s)
+}
+
+// declarationBuiltins are the builtins that assign the variables they are given.
+var declarationBuiltins = setOf("export", "declare", "typeset", "local", "readonly")
+
+// declThroughAWord reads a declaration the parser takes for an ordinary call: its name quoted or escaped,
+// or behind builtin and command (and command's -p). The arguments are read as the declaration they are,
+// quoted `NAME=value` words included.
+func (k *walker) declThroughAWord(c *syntax.CallExpr, words []string, st *state) {
+	index := 0
+	for index < len(words) && !hasDyn(words[index]) && (words[index] == "builtin" || words[index] == "command") {
+		index++
+		for index < len(words) && (words[index] == "-p" || words[index] == "--") {
+			index++
+		}
+	}
+	if index+1 >= len(words) || hasDyn(words[index]) || !declarationBuiltins[words[index]] {
+		return
+	}
+	start, end := int(c.Args[index+1].Pos().Offset()), int(c.Args[len(c.Args)-1].End().Offset())
+	if start < 0 || start > end || end > len(k.src) {
+		giveUp("a declaration whose arguments cannot be read")
+	}
+	text := words[index] + " " + k.src[start:end]
+	k.nested(text).stmtList(k.a.parse(text).Stmts, st)
 }

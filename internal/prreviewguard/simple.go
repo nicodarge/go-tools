@@ -127,7 +127,7 @@ func (k *walker) shellEscape(words []string, st *state, env *envFx) {
 	if len(rest) == 0 {
 		return
 	}
-	text := k.a.raw(rest[0])
+	text := k.a.value(rest[0])
 	if len(rest) != 1 || !hasSpace.MatchString(text) {
 		var sb strings.Builder
 		for index, w := range rest {
@@ -193,7 +193,7 @@ func (k *walker) defineAliases(args []string, env *envFx, st *state) {
 		if !ok || name == "" {
 			continue
 		}
-		text := k.a.raw(value)
+		text := k.a.value(value)
 		k.a.aliases[name] = text
 		k.script(text, inherit(st, env, false))
 	}
@@ -474,7 +474,7 @@ func (k *walker) wrapper(words []string, env *envFx, st *state) {
 				}
 			}
 		}
-		text := k.a.raw(word)
+		text := k.a.value(word)
 		if inEnv {
 			text = envText(text)
 		}

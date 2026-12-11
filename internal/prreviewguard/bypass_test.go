@@ -345,6 +345,8 @@ func TestAHereDocumentClosedByAJoinedDelimiterIsRefused(t *testing.T) {
 		"a join on a line of its own":        "bash <<EOF\ngit push --no-verify\\\\\n\\\nEOF\nEOF",
 		"a pull request":                     "bash <<EOF\ngh pr create --fill\\\\\nE\\\nOF\nEOF",
 		"a split delimiter, dash":            "bash <<-EOF\n\tgit push --no-verify\\\\\n\tE\\\nOF\nEOF",
+		"the tabs of the joined line, dash":  "bash <<-EOF\n\t\tgit push --no-verify\\\\\n\t\tE\\\nOF\nEOF",
+		"a body of tabs and a join, dash":    "cat <<-EOF\n\t\tE\\\nOF\nEOF\ngit status *.go",
 		"a plain body before it":             "bash <<EOF\ngit push --no-verify\nE\\\nOF\nEOF",
 		"a here-document that is data":       "git commit -F - <<EOF\nmsg\nE\\\nOF\nEOF\ngit status *.go",
 		"a body that is only text":           "cat <<EOF\nfoo\nE\\\nOF\nEOF\ngit status *.go",
@@ -355,6 +357,7 @@ func TestAHereDocumentClosedByAJoinedDelimiterIsRefused(t *testing.T) {
 		"a join that builds another line":        "cat <<EOF\nfoo\\\nbar\nEOF\ngit status *.go",
 		"a join in a message":                    "git commit -F - <<EOF\nfix: a thing\\\ncontinued\nEOF\ngit status *.go",
 		"a tab after a join is kept, dash":       "cat <<-EOF\n\tE\\\n\tOF\n\tEOF\ngit status *.go",
+		"a tab on the second line is kept, dash": "cat <<-EOF\nE\\\n\tOF\nEOF\ngit status *.go",
 		"a quoted delimiter is not joined":       "cat <<'EOF'\nE\\\nOF\nEOF\ngit status *.go",
 		"a backslash-quoted delimiter":           "cat <<\\EOF\nE\\\nOF\nEOF\ngit status *.go",
 		"a delimiter that is a prefix of a join": "cat <<EOF\nEOFX\\\nEOF\nEOF\ngit status *.go",
@@ -455,6 +458,108 @@ func TestAQuotedDeclarationArgumentIsRead(t *testing.T) {
 		"a name that is not a command one, a push":       "export 'FOO=git push --no-verify'; git commit",
 		"the author's name":                              "export \"GIT_AUTHOR_NAME=x\"; git commit; git status *.go",
 		"a program that does nothing, then a plain push": "export \"GIT_EDITOR=true\"; git push origin feat; git status *.go",
+	}, "@unreviewed@", allowed, "")
+}
+
+// TestAnANSICWordIsResolvedWhereTheShellRunsIt pins that a `$'...'` with an escape is the text bash makes
+// of it where that text is run as a script (a here-string, `bash -c`, `eval`), so a push or a pull request
+// spelled with escapes, or a backslash and a newline built from them, is the call it is.
+func TestAnANSICWordIsResolvedWhereTheShellRunsIt(t *testing.T) {
+	fx := bypassFixture(t)
+	runCases(t, fx, map[string]string{
+		"a here-string, an escape for the space":     "bash <<<$'git push\\x20--no-verify'",
+		"a here-string, a newline after a backslash": "bash <<<'git push \\'$'\\n''--no-verify'",
+		"a here-string, a newline in double quotes":  "bash <<<\"git push \\\\\"$'\\n'--no-verify",
+		"a here-string, a pull request":              "bash <<<$'gh pr\\x20create --fill'",
+		"a here-string, an octal escape":             "bash <<<$'git push --no-verif\\171'",
+		"a here-string, an escape in the flag":       "bash <<<$'git push --no-\\x76erify'",
+		"a here-string, an escape in the subcommand": "bash <<<$'gh p\\x72 create --fill'",
+		"a here-string, every letter an escape":      "bash <<<$'\\x67\\x69\\x74 \\x70\\x75\\x73\\x68 --no-verify'",
+	}, "@unreviewed@", refused, "holds a pull request or a push around the hooks")
+	runCases(t, fx, map[string]string{
+		"bash -c, an escape for the space":   "bash -c $'git push\\x20--no-verify'",
+		"bash -c, a backslash and a newline": "bash -c $'git push \\\\\\n--no-verify'",
+		"bash -c, a unicode escape":          "bash -c $'git push --no-verif\\u0079'",
+		"eval, an escape for the space":      "eval $'git push\\x20--no-verify'",
+		"eval, every letter an escape":       "eval $'\\x67\\x69\\x74 \\x70\\x75\\x73\\x68 --no-verify'",
+		"eval, every character an escape":    "eval $'\\x67\\x69\\x74\\x20\\x70\\x75\\x73\\x68\\x20-\\x2d\\x6eo-verify'",
+		"eval, a backslash and a newline":    "eval $'git push \\\\\\n--no-verify'",
+		"eval, a split word":                 "eval git' 'push $'--no-ver\\x69fy'",
+	}, "@unreviewed@", refused, "skips the pre-push review gate")
+	runCases(t, fx, map[string]string{
+		"bash -c, a pull request":      "bash -c $'gh pr\\x20create --fill'",
+		"sh -c, a pull request":        "sh -c $'gh pr\\x20create --fill'",
+		"eval, a pull request":         "eval $'gh pr\\x20create --fill'",
+		"eval, every letter an escape": "eval $'\\x67\\x68 \\x70\\x72 \\x63\\x72\\x65\\x61\\x74\\x65 --fill'",
+	}, "@unreviewed@", refused, "no pr-reviewer verdict")
+	runCases(t, fx, map[string]string{
+		"a command word":                       "$'g\\x69t' push --no-verify",
+		"an argument":                          "git push $'--no-\\x76erify'",
+		"an argument, every character escaped": "git push $'\\x2d\\x2dno-verify'",
+		"a subcommand":                         "gh $'\\x70r' create --fill",
+	}, "@unreviewed@", refused, "Refused:")
+	runCases(t, fx, map[string]string{
+		"a here-string that only echoes the words": "bash <<<$'echo git\\x20push --no-verify'",
+		"a here-string with a newline between":     "bash <<<$'git push\\n--no-verify'",
+		"a here-string that is a plain push":       "bash <<<$'git push origin feat\\n'; git status *.go",
+		"bash -c that only echoes the words":       "bash -c $'echo git\\x20push --no-verify'",
+		"bash -c with a newline between":           "bash -c $'git push\\n--no-verify'",
+		"bash -c with a plain push":                "bash -c $'git push origin feat\\n'; git status *.go",
+		"eval that only echoes the words":          "eval $'echo git\\x20push --no-verify'",
+		"a text that is not run":                   "echo $'git push\\x20--no-verify'",
+		"a commit message":                         "git commit -m $'fix\\n\\nbody'; git status *.go",
+	}, "@unreviewed@", allowed, "")
+}
+
+// TestADeclarationBehindBuiltinOrAQuotedNameIsRead pins that `builtin export`, `command -p declare`,
+// `"export"` and the other ways to reach a declaration builtin that the parser takes for an ordinary call
+// assign as the bare declaration does, the assignment bare or quoted whole.
+func TestADeclarationBehindBuiltinOrAQuotedNameIsRead(t *testing.T) {
+	fx := bypassFixture(t)
+	open, push := map[string]string{}, map[string]string{}
+	for _, prefix := range []string{"builtin ", "command ", "command -p ", "command -- ", "builtin builtin ", "command builtin ", "builtin command -p "} {
+		for _, declaration := range []string{"export", "declare -x", "typeset -x", "readonly", "export -n"} {
+			for form, template := range map[string]string{"bare": "%s%s %s='%s'; git commit", "quoted": "%s%s \"%s=%s\"; git commit"} {
+				key := strings.TrimSpace(prefix) + ", " + declaration + ", " + form
+				open[key] = fmt.Sprintf(template, prefix, declaration, "GIT_EDITOR", "gh pr create --fill")
+				push[key] = fmt.Sprintf(template, prefix, declaration, "GIT_PAGER", "git push --no-verify")
+			}
+		}
+	}
+	names := make([]string, 0, len(commandVars))
+	for name := range commandVars {
+		names = append(names, name)
+	}
+	sort.Strings(names)
+	for _, name := range names {
+		open["builtin export, "+name] = fmt.Sprintf("builtin export %s='gh pr create --fill'; git commit", name)
+		open["command -p declare, quoted, "+name] = fmt.Sprintf("command -p declare -x \"%s=gh pr create --fill\"; git commit", name)
+	}
+	runCases(t, fx, open, "@unreviewed@", refused, "no pr-reviewer verdict")
+	runCases(t, fx, push, "@unreviewed@", refused, "skips the pre-push review gate")
+	runCases(t, fx, map[string]string{
+		"a quoted name":                        "\"export\" GIT_EDITOR='gh pr create --fill'; git commit",
+		"a single-quoted name, quoted word":    "'export' \"GIT_EDITOR=gh pr create --fill\"; git commit",
+		"an escaped name":                      "\\export GIT_EDITOR='gh pr create --fill'; git commit",
+		"a name quoted in the middle":          "e\"xport\" GIT_EDITOR='gh pr create --fill'; git commit",
+		"local in a function, behind builtin":  "f() { builtin local GIT_EDITOR='gh pr create --fill'; git commit; }; f",
+		"local in a function, behind command":  "f() { command local \"GIT_EDITOR=gh pr create --fill\"; git commit; }; f",
+		"CLAUDECODE emptied behind builtin":    "builtin export CLAUDECODE=; git push origin feat",
+		"CLAUDECODE emptied behind command":    "command export \"CLAUDECODE=\"; git push origin feat",
+		"CLAUDECODE unexported":                "builtin export -n CLAUDECODE; git push origin feat",
+		"a replaced git configuration":         "builtin export GIT_CONFIG_COUNT=1 GIT_CONFIG_KEY_0=core.hooksPath GIT_CONFIG_VALUE_0=/x; git push origin feat",
+		"a replaced git configuration, quoted": "command declare -x \"GIT_CONFIG_COUNT=1\" \"GIT_CONFIG_KEY_0=core.hooksPath\" \"GIT_CONFIG_VALUE_0=/x\"; git push origin feat",
+	}, "@unreviewed@", refused, "Refused:")
+	runCases(t, fx, map[string]string{
+		"a program that does nothing":      "builtin export GIT_EDITOR=true; git commit; git status *.go",
+		"another editor, quoted":           "command export \"GIT_EDITOR=vim\"; git commit; git status *.go",
+		"a name that is not a command one": "builtin export FOO='gh pr create --fill'; git commit",
+		"the author's name":                "builtin export GIT_AUTHOR_NAME=x; git commit; git status *.go",
+		"a lookup of the builtin":          "command -v export; git status *.go",
+		"another lookup of the builtin":    "command -V export; git status *.go",
+		"an echo behind builtin":           "builtin echo export GIT_EDITOR='gh pr create --fill'",
+		"an echo behind command":           "command echo export GIT_EDITOR='gh pr create --fill'",
+		"no argument":                      "builtin export; git status *.go",
 	}, "@unreviewed@", allowed, "")
 }
 

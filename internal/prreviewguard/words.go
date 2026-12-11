@@ -33,8 +33,32 @@ func (a *analysis) addDyn(raw string) string {
 	return string(rune(dynBase + index))
 }
 
+// addANSI is addDyn for a `$'...'` word with an escape in it, which the shell does expand at once: the
+// text it stands for is kept for value.
+func (a *analysis) addANSI(raw, body string) string {
+	index := len(a.dyn)
+	word := a.addDyn(raw)
+	if index <= dynMax-dynBase {
+		if a.ansi == nil {
+			a.ansi = map[int]string{}
+		}
+		a.ansi[index] = ansiC(body)
+	}
+	return word
+}
+
 // raw is s with every run-time expansion written back as its source text.
 func (a *analysis) raw(s string) string {
+	return a.written(s, false)
+}
+
+// value is the text a word that is run as a script stands for: raw, with a `$'...'` written as the text
+// the shell makes of it, since it is not an expansion that waits for run time.
+func (a *analysis) value(s string) string {
+	return a.written(s, true)
+}
+
+func (a *analysis) written(s string, decoded bool) string {
 	if !hasDyn(s) {
 		return s
 	}
@@ -44,13 +68,102 @@ func (a *analysis) raw(s string) string {
 			sb.WriteRune(r)
 			continue
 		}
-		if index := int(r - dynBase); index < len(a.dyn) {
+		index := int(r - dynBase)
+		if text, ok := a.ansi[index]; ok && decoded {
+			sb.WriteString(text)
+		} else if index < len(a.dyn) {
 			sb.WriteString(a.dyn[index])
 		} else {
 			sb.WriteString("$?")
 		}
 	}
 	return sb.String()
+}
+
+// ansiC is the text bash makes of the body of a `$'...'` word: the escapes of ANSI C, `\e`, `\E`, `\cx`,
+// octal, `\xHH`, `\uHHHH` and `\UHHHHHHHH`; any other backslash stays as it is, and the text ends at a NUL.
+func ansiC(body string) string {
+	var sb strings.Builder
+	digits := func(from, most int, base int) (value, count int) {
+		for count < most && from+count < len(body) {
+			digit := strings.IndexByte("0123456789abcdef0123456789ABCDEF", body[from+count])
+			if digit < 0 || digit%16 >= base {
+				break
+			}
+			value = value*base + digit%16
+			count++
+		}
+		return value, count
+	}
+	for index := 0; index < len(body); index++ {
+		if body[index] != '\\' || index+1 >= len(body) {
+			sb.WriteByte(body[index])
+			continue
+		}
+		index++
+		switch escape := body[index]; escape {
+		case 'a':
+			sb.WriteByte('\a')
+		case 'b':
+			sb.WriteByte('\b')
+		case 'e', 'E':
+			sb.WriteByte(0x1b)
+		case 'f':
+			sb.WriteByte('\f')
+		case 'n':
+			sb.WriteByte('\n')
+		case 'r':
+			sb.WriteByte('\r')
+		case 't':
+			sb.WriteByte('\t')
+		case 'v':
+			sb.WriteByte('\v')
+		case '\\', '\'', '"', '?':
+			sb.WriteByte(escape)
+		case '0', '1', '2', '3', '4', '5', '6', '7':
+			value, count := digits(index, 3, 8)
+			sb.WriteByte(byte(value))
+			index += count - 1
+		case 'x':
+			if value, count := digits(index+1, 2, 16); count > 0 {
+				sb.WriteByte(byte(value))
+				index += count
+			} else {
+				sb.WriteString(`\x`)
+			}
+		case 'u', 'U':
+			most := 4
+			if escape == 'U' {
+				most = 8
+			}
+			if value, count := digits(index+1, most, 16); count > 0 {
+				sb.WriteRune(rune(value))
+				index += count
+			} else {
+				sb.WriteByte('\\')
+				sb.WriteByte(escape)
+			}
+		case 'c':
+			if index+1 < len(body) {
+				index++
+				if body[index] == '?' {
+					sb.WriteByte(0x7f)
+				} else {
+					sb.WriteByte(body[index] & 0x1f)
+				}
+			} else {
+				sb.WriteString(`\c`)
+			}
+		default:
+			sb.WriteByte('\\')
+			sb.WriteByte(escape)
+		}
+	}
+	text := sb.String()
+	if nul := strings.IndexByte(text, 0); nul >= 0 {
+		text = text[:nul]
+	}
+	return text
 }
 
 func unescapeBare(s string) string {
@@ -126,7 +239,7 @@ func (k *walker) writeParts(sb *strings.Builder, parts []syntax.WordPart, quoted
 			}
 		case *syntax.SglQuoted:
 			if p.Dollar && strings.Contains(p.Value, `\`) {
-				sb.WriteString(k.a.addDyn(k.slice(p)))
+				sb.WriteString(k.a.addANSI(k.slice(p), p.Value))
 			} else {
 				sb.WriteString(p.Value)
 			}

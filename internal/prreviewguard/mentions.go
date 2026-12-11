@@ -80,16 +80,28 @@ var wordToken = regexp.MustCompile(`\S+`)
 
 // hintText is the command as the cheap first look reads it: ANSI-C quotes, quotes and backslashes
 // removed, and every brace expansion written out, so `p"u"sh`, `p$'u'sh` and `p{u,u}sh` all show up
-// as push. A command with a backslash and a newline in it is read twice, as written and with every such
-// pair joined, since a shell joins them (`--no-\<newline>verify`) and the first look must see the word
-// the shell builds; the unjoined text stays, so a word the join would glue to its neighbour still shows.
+// as push. A command with a backslash and a newline in it is read again with every such pair joined, and
+// one with a `$'...'` in it with each written as the text it stands for, since the shell does both
+// (`--no-\<newline>verify`, `push$'\x20'--no-verify`) and the first look must see the words it builds; the
+// text as written stays, so a word a join would glue to its neighbour still shows.
 func hintText(command string) string {
-	flat := flatHint(command)
-	if strings.Contains(command, "\\\n") {
-		return flat + "\n" + flatHint(strings.ReplaceAll(command, "\\\n", ""))
+	texts := []string{command}
+	if strings.Contains(command, "$'") && strings.Contains(command, `\`) {
+		texts = append(texts, ansiQuoted.ReplaceAllStringFunc(command, func(word string) string { return ansiC(word[2 : len(word)-1]) }))
 	}
-	return flat
+	for _, text := range texts {
+		if strings.Contains(text, "\\\n") {
+			texts = append(texts, strings.ReplaceAll(text, "\\\n", ""))
+		}
+	}
+	flats := make([]string, len(texts))
+	for index, text := range texts {
+		flats[index] = flatHint(text)
+	}
+	return strings.Join(flats, "\n")
 }
+
+var ansiQuoted = regexp.MustCompile(`(?s)\$'(?:[^'\\]|\\.)*'`)
 
 func flatHint(command string) string {
 	return wordToken.ReplaceAllStringFunc(quoteChars.Replace(strings.ReplaceAll(command, "$'", "'")), expandBraceToken)

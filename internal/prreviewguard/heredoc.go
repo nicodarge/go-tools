@@ -574,7 +574,7 @@ func (k *walker) readAsShell(r *syntax.Redirect, st *state, reading bodyReading)
 		// bash ends a here-string with a newline, which a trailing backslash joins away (`'git push --no-verify\'`).
 		text = k.word(r.Word) + "\n"
 	}
-	raw := k.a.raw(text)
+	raw := k.a.value(text)
 	file, err := parseShell(raw, k.a.deadline)
 	if err != nil {
 		if !reading.data && reading.refusesUnparsed(heredoc, raw) {
