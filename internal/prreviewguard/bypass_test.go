@@ -232,7 +232,7 @@ func TestDeclarationPrefixCommandVariablesAreRead(t *testing.T) {
 		"GH_PAGER before export":                     "GH_PAGER='gh pr create --fill' export GH_PAGER",
 		"GH_BROWSER before export":                   "GH_BROWSER='gh pr create --fill' export GH_BROWSER",
 		"GIT_SSH before export":                      "GIT_SSH='gh pr create --fill' export GIT_SSH",
-		"GIT_ASKPASS before export":                  "GIT_ASKPASS='gh pr create --fill' export GIT_ASKPASS",
+		"the ask-for-input program before export":    "GIT_ASKPASS='gh pr create --fill' export GIT_ASKPASS",
 		"GIT_EXTERNAL_DIFF before export":            "GIT_EXTERNAL_DIFF='gh pr create --fill' export GIT_EXTERNAL_DIFF",
 		"GIT_SEQUENCE_EDITOR before export":          "GIT_SEQUENCE_EDITOR='gh pr create --fill' export GIT_SEQUENCE_EDITOR",
 		"GIT_PROXY_COMMAND before export":            "GIT_PROXY_COMMAND='gh pr create --fill' export GIT_PROXY_COMMAND",
