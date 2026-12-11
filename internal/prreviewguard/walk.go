@@ -32,6 +32,7 @@ type state struct {
 	gitCfg    bool
 	gitAlias  bool
 	gitDir    bool
+	cmdVar    bool
 	ghRepo    string
 	ghRepoSet bool
 	piped     bool
@@ -56,6 +57,7 @@ func merge(a, b state) state {
 	out.gitCfg = a.gitCfg || b.gitCfg
 	out.gitAlias = a.gitAlias || b.gitAlias
 	out.gitDir = a.gitDir || b.gitDir
+	out.cmdVar = a.cmdVar || b.cmdVar
 	switch {
 	case a.ghRepoSet && b.ghRepoSet && a.ghRepo != b.ghRepo:
 		out.ghRepo = ambiguousRepo
@@ -99,6 +101,7 @@ type analysis struct {
 	prose             int
 	dataBody          bool
 	shadowed          bool
+	cmdVarExpansion   bool
 	constVars         map[string]string
 	known             map[string]string
 	parents           map[syntax.Node]syntax.Node
@@ -251,6 +254,7 @@ func (a *analysis) parse(text string) *syntax.File {
 	if err != nil {
 		giveUp("the command does not parse (%v)", err)
 	}
+	a.cmdVarExpansion = a.cmdVarExpansion || assignsCommandVarByDefault(file)
 	return file
 }
 
@@ -459,8 +463,9 @@ func (k *walker) whileClause(c *syntax.WhileClause, st *state) {
 
 func (k *walker) forClause(c *syntax.ForClause, st *state) {
 	k.subs(c.Loop, st)
-	if loop, ok := c.Loop.(*syntax.WordIter); ok && loop.Name != nil && loop.Name.Value == claudeCode {
-		st.clear = true
+	if loop, ok := c.Loop.(*syntax.WordIter); ok && loop.Name != nil {
+		st.clear = st.clear || loop.Name.Value == claudeCode
+		st.cmdVar = st.cmdVar || commandVars[loop.Name.Value]
 	}
 	start := *st
 	body := start
@@ -517,6 +522,7 @@ type envFx struct {
 	gitCfg    bool
 	gitAlias  bool
 	gitDir    bool
+	cmdVar    bool
 	ghRepo    string
 	ghRepoSet bool
 }
@@ -560,6 +566,7 @@ func fold(e *envFx, st *state) {
 	st.gitCfg = st.gitCfg || e.gitCfg
 	st.gitAlias = st.gitAlias || e.gitAlias
 	st.gitDir = st.gitDir || e.gitDir
+	st.cmdVar = st.cmdVar || e.cmdVar
 	if e.ghRepoSet {
 		st.ghRepo, st.ghRepoSet = e.ghRepo, true
 	}
@@ -619,6 +626,10 @@ func (k *walker) decl(c *syntax.DeclClause, st *state) {
 			}
 			if hasDyn(word) && strings.Contains(k.a.raw(word), "=") {
 				scoped.clear = true
+				scoped.cmdVar = true
+			}
+			if namerefFlag.MatchString(word) && c.Variant.Value != "export" && c.Variant.Value != "readonly" {
+				scoped.cmdVar = true
 			}
 			words = append(words, word)
 		case arg.Naked:

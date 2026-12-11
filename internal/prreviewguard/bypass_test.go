@@ -671,6 +671,144 @@ func TestADeclarationBehindBuiltinOrAQuotedNameIsRead(t *testing.T) {
 	}, "@unreviewed@", allowed, "")
 }
 
+// TestACommandVariableWrittenAtRunTimeIsRefused pins that a command that mentions opening a pull request
+// and then runs git or gh is refused when a variable that git or gh runs as a command may have been
+// written from a name built at run time (a declaration or an `env` word), read from input, written by
+// `printf -v`, looped over, assigned by `${NAME:=word}` or reached through a nameref: what it holds is
+// not known, and neither is the program git or gh runs on it. A command that stops short of git and gh,
+// ends the write in a subshell, writes another name, or mentions neither a pull request nor a push is let
+// through, as a command word built at run time is.
+func TestACommandVariableWrittenAtRunTimeIsRefused(t *testing.T) {
+	fx := bypassFixture(t)
+	const mention = ": gh pr create --fill; "
+	followers := map[string]string{
+		"git":                "git commit",
+		"gh":                 "gh issue list",
+		"git behind env":     "env git commit",
+		"git behind command": "command git commit",
+		"git behind sudo":    "sudo git commit",
+		"git behind xargs":   "xargs git commit",
+		"git with an option": "git -C . commit",
+		"hub":                "hub commit",
+	}
+	declarations := map[string]string{
+		"export, quoted whole":             "export \"$N=vim\"; NEXT",
+		"export, name and value":           "export \"$N\"=vim; NEXT",
+		"export, braced name":              "export \"${N}=vim\"; NEXT",
+		"export, unquoted":                 "export $N=vim; NEXT",
+		"export, behind a name":            "export FOO=1 \"$N=vim\"; NEXT",
+		"export, after --":                 "export -- \"$N=vim\"; NEXT",
+		"declare -x":                       "declare -x \"$N=vim\"; NEXT",
+		"declare":                          "declare \"$N=vim\"; NEXT",
+		"typeset -x":                       "typeset -x \"$N=vim\"; NEXT",
+		"local, in a function":             "f() { local \"$N=vim\"; NEXT; }; f",
+		"readonly":                         "readonly \"$N=vim\"; NEXT",
+		"an escaped name":                  "\\export \"$N=vim\"; NEXT",
+		"a quoted name":                    "\"export\" \"$N=vim\"; NEXT",
+		"eval, single quoted":              "eval 'export \"$N=vim\"'; NEXT",
+		"eval, the name unquoted":          "eval \"export $N=vim\"; NEXT",
+		"a function that exports":          "f() { export \"$N=vim\"; }; f; NEXT",
+		"and":                              "export \"$N=vim\" && NEXT",
+		"a subshell that runs the command": "(export \"$N=vim\"; NEXT)",
+		"a brace group":                    "{ export \"$N=vim\"; NEXT; }",
+		"an if":                            "if true; then export \"$N=vim\"; fi; NEXT",
+		"a loop":                           "for i in 1; do export \"$N=vim\"; done; NEXT",
+		"a name read":                      "read N; export \"$N=vim\"; NEXT",
+		"a name read, and a program for the value": "read N; export \"$N=gh pr create --fill\"; NEXT",
+		"a nameref to a name built at run time":    "declare -n r=$N; NEXT",
+		"read, a name built at run time":           "read \"$N\"; export GIT_EDITOR; NEXT",
+		"printf -v, a name built at run time":      "printf -v \"$N\" x; export GIT_EDITOR; NEXT",
+		"printf -v, a braced name":                 "printf -v \"${N}\" x; export GIT_EDITOR; NEXT",
+	}
+	extras := map[string]string{
+		"env":                                 "env \"$N=vim\" git commit",
+		"env, after a name":                   "env FOO=1 \"$N=vim\" git commit",
+		"env, and gh":                         "env \"$N=vim\" gh issue list",
+		"env behind command":                  "command env \"$N=vim\" git commit",
+		"a shell string runs git":             "export \"$N=vim\"; bash -c 'git commit'",
+		"a shell string exports and runs git": "bash -c 'export \"$N=vim\"; git commit'",
+		"a command substitution":              "export \"$N=vim\"; echo $(git commit)",
+	}
+	byName := map[string]string{
+		"read":                              "read NAME; export NAME; git commit",
+		"read -r":                           "read -r NAME; export NAME; git commit",
+		"read, after another name":          "read N; read NAME; export NAME; git commit",
+		"mapfile":                           "mapfile NAME; export NAME; git commit",
+		"readarray":                         "readarray -t NAME; export NAME; git commit",
+		"getopts":                           "getopts a NAME; export NAME; git commit",
+		"printf -v":                         "printf -v NAME x; export NAME; git commit",
+		"printf -v, an element":             "printf -v 'NAME[0]' x; export NAME; git commit",
+		"a for loop":                        "for NAME in x; do export NAME; git commit; done",
+		"a default assigned":                ": ${NAME:=x}; export NAME; git commit",
+		"a default assigned, if unset":      ": ${NAME=x}; export NAME; git commit",
+		"a default assigned in an argument": "echo ${NAME:=x}; export NAME; git commit",
+		"a nameref":                         "declare -n r=NAME; r=x; export NAME; git commit",
+		"typeset -n":                        "typeset -n r=NAME; r=x; git commit",
+		"local -n, in a function":           "f() { local -n r=NAME; r=x; git commit; }; f",
+	}
+	fine := map[string]string{
+		"a literal editor": "export GIT_EDITOR=vim; git commit",
+		"a literal editor, in the environment of the command": "GIT_EDITOR=vim git commit",
+		"a literal pager": "export PAGER=less; git log",
+		"a value built at run time, for a name that is not a command one": "export FOO=$X; git commit",
+		"the same, quoted whole":                                       "export \"FOO=$X\"; git commit",
+		"a path extended":                                              "export PATH=$PATH:/x; git commit",
+		"a name set once to a plain word":                              "N=FOO; export \"$N=$X\"; git commit",
+		"a name set once to a command variable, a literal value":       "N=GIT_EDITOR; export \"$N=vim\"; git commit",
+		"a line read into another name":                                "read -r line; git commit",
+		"a prompt built at run time":                                   "read -p \"$X\" line; git commit",
+		"a read into a name that is not a command one":                 "read FOO; export FOO; git commit",
+		"mapfile into another name":                                    "mapfile -t lines; git commit",
+		"printf -v into another name":                                  "printf -v FOO x; git commit",
+		"printf without -v":                                            "printf x; git commit",
+		"a loop over another name":                                     "for i in 1 2; do git commit; done",
+		"a default assigned to another name":                           ": ${FOO:=x}; git commit",
+		"a nameref declaration, no command after it":                   "declare -n r=FOO",
+		"declare -x of another name":                                   "declare -x FOO=1; git commit",
+		"declare -A":                                                   "declare -A m; git commit",
+		"export -n of another name":                                    "export -n FOO; git commit",
+		"a name built at run time, and no git or gh after it":          "export \"$N=vim\"",
+		"a name built at run time, and another command after it":       "export \"$N=vim\"; ls",
+		"a name built at run time, in a subshell that ends before git": "(export \"$N=vim\"); git commit",
+		"a name built at run time, and an echo after it":               "export \"$N=vim\"; echo done",
+		"a name built at run time, after git ran":                      "git commit; export \"$N=vim\"",
+		"a name read, and no git or gh after it":                       "read N; export \"$N=vim\"",
+		"a read into a command variable, and no git or gh after it":    "read GIT_EDITOR; export GIT_EDITOR",
+		"a read of a prompt that is a command variable name":           "read -p GIT_EDITOR line; git commit",
+	}
+	unmentioned := map[string]string{
+		"no push or pull request in the command, a name built at run time": "export \"$N=vim\"; git commit; git status *.go",
+		"no push or pull request in the command, a read":                   "read GIT_EDITOR; export GIT_EDITOR; git commit; git status *.go",
+	}
+	names := make([]string, 0, len(commandVars))
+	for name := range commandVars {
+		names = append(names, name)
+	}
+	sort.Strings(names)
+	open, ok := map[string]string{}, map[string]string{}
+	for form, template := range declarations {
+		for next, follower := range followers {
+			open[form+" / "+next] = mention + strings.ReplaceAll(template, "NEXT", follower)
+		}
+	}
+	for form, command := range extras {
+		open[form] = mention + command
+	}
+	for _, name := range names {
+		for form, template := range byName {
+			open[name+", "+form] = mention + strings.ReplaceAll(template, "NAME", name)
+		}
+	}
+	for form, command := range fine {
+		ok[form] = mention + command
+	}
+	for form, command := range unmentioned {
+		ok[form] = command
+	}
+	runCases(t, fx, open, "@unreviewed@", refused, "a variable that")
+	runCases(t, fx, ok, "@unreviewed@", allowed, "")
+}
+
 func TestGitConfigHoles(t *testing.T) {
 	fx := bypassFixture(t)
 	runCases(t, fx, map[string]string{
