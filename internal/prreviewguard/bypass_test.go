@@ -290,6 +290,14 @@ func TestAHereDocumentThatIsNeverClosedEndsAtTheEndOfTheCommand(t *testing.T) {
 		"a push in a text it holds":   "bash <<EOF\nnever closed\ngit push --no-verify",
 		"a call in a text it holds":   "sh <<EOF\ngh pr create --fill",
 		"a call in a text cat prints": "cat <<EOF\nnever closed\ngh pr create --fill",
+		"two backslashes at the end":  "bash <<EOF\ngit push --no-verify\\\\",
+		"two backslashes, dash":       "bash <<-EOF\ngit push --no-verify\\\\",
+		"two backslashes, a call":     "sh <<EOF\ngh pr create --fill\\\\",
+		"one backslash, quoted":       "bash <<'EOF'\ngit push --no-verify\\",
+		"one backslash, dash quoted":  "bash <<-'EOF'\ngit push --no-verify\\",
+		"one backslash, a call":       "sh <<'EOF'\ngh pr create --fill\\",
+		"the closed form of two":      "bash <<EOF\ngit push --no-verify\\\\\nEOF",
+		"the closed form of one":      "bash <<'EOF'\ngit push --no-verify\\\nEOF",
 	}, "@unreviewed@", refused, "Refused:")
 }
 
