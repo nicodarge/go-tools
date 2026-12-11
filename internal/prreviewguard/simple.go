@@ -202,8 +202,17 @@ func (k *walker) defineAliases(args []string, env *envFx, st *state) {
 func (k *walker) expandAlias(name, text string, args []string, env *envFx, st *state) {
 	var sb strings.Builder
 	sb.WriteString(text)
+	next := endsInBlank(text)
 	for _, w := range args {
 		sb.WriteByte(' ')
+		if next && !hasDyn(w) {
+			if expansion, again, ok := k.aliasChain(w, map[string]bool{}); ok {
+				sb.WriteString(expansion)
+				next = again
+				continue
+			}
+		}
+		next = false
 		if hasDyn(w) {
 			sb.WriteString(k.a.raw(w))
 		} else {
@@ -213,6 +222,59 @@ func (k *walker) expandAlias(name, text string, args []string, env *envFx, st *s
 	k.a.expanding[name] = true
 	defer delete(k.a.expanding, name)
 	k.runInShell(sb.String(), env, st)
+}
+
+// endsInBlank is true when bash also expands the word after an alias whose value ends so: a space or a
+// tab, never a newline.
+func endsInBlank(text string) bool {
+	return strings.HasSuffix(text, " ") || strings.HasSuffix(text, "\t")
+}
+
+// aliasChain is the text bash puts in place of the word w that follows an alias whose value ends in a
+// blank, and whether the word after it is expanded in turn. The first word of an expansion is expanded
+// again, as bash does, except for an alias already being expanded in this chain.
+func (k *walker) aliasChain(w string, active map[string]bool) (string, bool, bool) {
+	text, ok := k.a.aliases[w]
+	if !ok || active[w] {
+		return "", false, false
+	}
+	active[w] = true
+	first, from, to := k.aliasFirstWord(text)
+	if first == "" {
+		return text, endsInBlank(text), true
+	}
+	inner, again, expanded := k.aliasChain(first, active)
+	if !expanded {
+		return text, endsInBlank(text), true
+	}
+	rest := text[to:]
+	return text[:from] + inner + rest, endsInBlank(text) || (strings.TrimSpace(rest) == "" && again), true
+}
+
+// aliasFirstWord is the command word of an alias value, after any assignments, when it is one plain
+// word, with its offsets in the text.
+func (k *walker) aliasFirstWord(text string) (string, int, int) {
+	file, err := parseShell(text, k.a.deadline)
+	if err != nil || len(file.Stmts) == 0 {
+		return "", 0, 0
+	}
+	call, ok := file.Stmts[0].Cmd.(*syntax.CallExpr)
+	if !ok || len(call.Args) == 0 {
+		return "", 0, 0
+	}
+	word := call.Args[0]
+	if len(word.Parts) != 1 {
+		return "", 0, 0
+	}
+	lit, ok := word.Parts[0].(*syntax.Lit)
+	if !ok {
+		return "", 0, 0
+	}
+	from, to := int(word.Pos().Offset()), int(word.End().Offset())
+	if from < 0 || to > len(text) || text[from:to] != lit.Value {
+		return "", 0, 0
+	}
+	return lit.Value, from, to
 }
 
 // trap reads the action of `trap action signal...`, which the shell runs later.
