@@ -72,6 +72,7 @@ type entry struct {
 	hit      *hit
 	cwd      string
 	cwdKnown bool
+	trap     bool
 }
 
 type funcDef struct {
@@ -86,8 +87,10 @@ type analysis struct {
 	entries           []entry
 	keys              map[string]bool
 	funcs             map[string]funcDef
-	traps             []string
+	traps             []trapDef
+	trapSeen          map[string]bool
 	rerunning         bool
+	inTrap            bool
 	aliases           map[string]string
 	expanding         map[string]bool
 	file              *syntax.File
@@ -123,7 +126,7 @@ func (a *analysis) add(h *hit, cwd string, known bool) {
 	if len(a.entries) >= maxEntries {
 		giveUp("too many calls to judge (more than %d)", maxEntries)
 	}
-	a.entries = append(a.entries, entry{hit: h, cwd: cwd, cwdKnown: known})
+	a.entries = append(a.entries, entry{hit: h, cwd: cwd, cwdKnown: known, trap: a.inTrap})
 }
 
 type walker struct {
@@ -619,6 +622,10 @@ func (k *walker) decl(c *syntax.DeclClause, st *state) {
 		switch {
 		case arg.Name == nil:
 			word := k.word(arg.Value)
+			if globbed(arg.Value) {
+				word = k.a.addDyn(k.slice(arg.Value))
+				scoped.cmdVar = true
+			}
 			if name, value, ok := splitAssignment(word); ok {
 				// the parser keeps a quoted `NAME=value` as a plain word, but the shell assigns it.
 				scoped.note(name, value)
@@ -704,9 +711,20 @@ func (k *walker) call(c *syntax.CallExpr, s *syntax.Stmt, st *state) bool {
 	if globbed(c.Args[0]) && !k.markdownBullet(c.Args) {
 		words[0] = k.a.addDyn(k.slice(c.Args[0]))
 	}
+	if globReadBuiltins[baseName(words[0])] {
+		for index := 1; index < len(words); index++ {
+			if globbed(c.Args[index]) {
+				words[index] = k.a.addDyn(k.slice(c.Args[index]))
+			}
+		}
+	}
 	k.declThroughAWord(c, words, st)
 	return k.simple(words, env, st, s)
 }
+
+// globReadBuiltins are the builtins whose options and names the guard reads: an unquoted glob in their
+// words may expand to a file name that spells an option or a variable, so it counts as built at run time.
+var globReadBuiltins = setOf("builtin", "command", "read", "mapfile", "readarray", "getopts", "printf")
 
 // declarationBuiltins are the builtins that assign the variables they are given.
 var declarationBuiltins = setOf("export", "declare", "typeset", "local", "readonly")
@@ -718,7 +736,7 @@ func (k *walker) declThroughAWord(c *syntax.CallExpr, words []string, st *state)
 	index := 0
 	for index < len(words) && !hasDyn(words[index]) && (words[index] == "builtin" || words[index] == "command") {
 		index++
-		for index < len(words) && builtinOption(words[index]) {
+		for index < len(words) && (builtinOption(words[index]) || hasDyn(words[index])) {
 			index++
 		}
 	}

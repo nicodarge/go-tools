@@ -169,7 +169,7 @@ func (k *walker) find(words []string, st *state) {
 func unwrapBuiltin(words []string) []string {
 	for len(words) > 1 && !hasDyn(words[0]) && (words[0] == "builtin" || words[0] == "command") {
 		rest := words[1:]
-		for len(rest) > 0 && builtinOption(rest[0]) {
+		for len(rest) > 0 && (builtinOption(rest[0]) || hasDyn(rest[0])) {
 			rest = rest[1:]
 		}
 		if len(rest) == 0 || strings.HasPrefix(rest[0], "-") {
@@ -223,6 +223,12 @@ func (k *walker) expandAlias(name, text string, args []string, env *envFx, st *s
 	k.runInShell(sb.String(), env, st)
 }
 
+// trapDef is a trap action; exit is set when only EXIT (or 0) installs it.
+type trapDef struct {
+	action string
+	exit   bool
+}
+
 // trap reads the action of `trap action signal...`, which the shell runs later.
 // A `--` or `-p` anywhere is dropped, an action spelled that way included.
 func (k *walker) trap(args []string, env *envFx, st *state) {
@@ -233,37 +239,67 @@ func (k *walker) trap(args []string, env *envFx, st *state) {
 		}
 	}
 	if len(words) > 1 && words[0] != "" && words[0] != "-" {
-		if exitOnly(words[1:]) {
-			k.script(words[0], inherit(st, env, false))
-			return
+		def := trapDef{action: words[0], exit: exitOnly(words[1:])}
+		key := "run|" + def.action
+		if def.exit {
+			key = "exit|" + def.action
 		}
-		k.a.traps = append(k.a.traps, words[0])
-		k.runTrap(words[0], env, st)
+		if k.a.trapSeen == nil {
+			k.a.trapSeen = map[string]bool{}
+		}
+		if !k.a.trapSeen[key] {
+			k.a.trapSeen[key] = true
+			k.a.traps = append(k.a.traps, def)
+		}
+		k.runTrap(def, env, st)
 	}
 }
 
-// runTrap reads a trap action that may have run: what it may have set stays set, and a directory or a
-// repository it changed is not carried, since the signal may never come.
-func (k *walker) runTrap(text string, env *envFx, st *state) {
+// runTrap reads a trap action that may have run, in a copy of the state: what it may have set stays set
+// (an EXIT action sets nothing, it runs after every command), and a directory it changes makes the
+// directory unknown, since the signal may or may not have come.
+func (k *walker) runTrap(def trapDef, env *envFx, st *state) {
+	was := k.a.inTrap
+	k.a.inTrap = true
+	defer func() { k.a.inTrap = was }()
 	inner := inherit(st, env, false)
-	k.runScript(text, &inner)
+	before := inner
+	k.runScript(def.action, &inner)
+	if def.exit {
+		return
+	}
 	st.clear = st.clear || inner.clear
 	st.gitCfg = st.gitCfg || inner.gitCfg
 	st.gitAlias = st.gitAlias || inner.gitAlias
 	st.gitDir = st.gitDir || inner.gitDir
 	st.cmdVar = st.cmdVar || inner.cmdVar
+	if inner.cwd != before.cwd || inner.cwdKnown != before.cwdKnown {
+		st.cwd, st.cwdKnown = "", false
+	}
 }
 
-// rerunTraps reads again every trap installed so far, at each function definition and before each git or
-// gh call: the function, alias or variable an action names may have changed since it was installed.
+// rerunTraps reads again every trap that runs between commands, at each function definition and before
+// each git or gh call: the function, alias or variable an action names may have changed since it was
+// installed.
 func (k *walker) rerunTraps(st *state) {
+	k.rerun(st, false)
+}
+
+// rerunAllTraps reads every trap again, EXIT ones included, with the state the command ends in.
+func (k *walker) rerunAllTraps(st *state) {
+	k.rerun(st, true)
+}
+
+func (k *walker) rerun(st *state, exits bool) {
 	if k.a.rerunning {
 		return
 	}
 	k.a.rerunning = true
 	defer func() { k.a.rerunning = false }()
-	for _, action := range k.a.traps {
-		k.runTrap(action, &envFx{}, st)
+	for index := 0; index < len(k.a.traps); index++ {
+		if def := k.a.traps[index]; exits || !def.exit {
+			k.runTrap(def, &envFx{}, st)
+		}
 	}
 }
 

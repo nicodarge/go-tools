@@ -264,6 +264,7 @@ func (r *runner) analyze(command, sessionCwd string) (entries []entry, reason st
 	a.prCreateMentioned = mentionsOpening(masked)
 	st := state{cwd: sessionCwd, cwdKnown: true}
 	root.stmtList(file.Stmts, &st)
+	root.rerunAllTraps(&st)
 	return a.entries, "", false
 }
 
@@ -280,6 +281,10 @@ func (r *runner) judge(command, sessionCwd string) string {
 	}
 	for _, e := range entries {
 		if refusal := r.check(e.hit, e.cwd, e.cwdKnown); refusal != "" {
+			if e.trap {
+				refusal += " The call is in the action of a trap, read again where the shell may run it: before a later git or gh, " +
+					"or where the command ends."
+			}
 			return refusal
 		}
 	}
