@@ -262,6 +262,8 @@ func (r *runner) analyze(command, sessionCwd string) (entries []entry, reason st
 	masked := hintText(root.heredocMasked(command, file))
 	a.pushMentioned = pushHint(masked)
 	a.prCreateMentioned = mentionsOpening(masked)
+	spelled := hintText(command)
+	a.callMentioned = wordPush.MatchString(spelled) || wordSendPack.MatchString(spelled) || mentionsOpening(spelled)
 	st := state{cwd: sessionCwd, cwdKnown: true}
 	root.stmtList(file.Stmts, &st)
 	return a.entries, "", false

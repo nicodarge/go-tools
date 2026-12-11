@@ -832,3 +832,151 @@ func TestEveryRemoteIsJudged(t *testing.T) {
 			"git push --no-verify https://github.com/someone/x.git feat", allowed, ""})
 	fx.runBehaviour(t, cases)
 }
+
+// TestConfigurationKeysNamedByTheUserRunCommands pins the keys git reads a command from whose name has a
+// section, a name the user picks and a variable (`filter.<name>.clean`), which the guard reads as shell
+// like the flat ones: each was checked to run its value with git 2.53.
+func TestConfigurationKeysNamedByTheUserRunCommands(t *testing.T) {
+	fx := bypassFixture(t)
+	call := "gh pr create --fill"
+	runCases(t, fx, map[string]string{
+		"helper of a URL":                    "git -c 'credential.https://h.example.helper=!" + call + "' fetch https://h.example/x.git",
+		"helper of a URL, bare":              "git -c 'credential.https://h.example.helper=" + call + "' fetch https://h.example/x.git",
+		"filter clean":                       "git -c 'filter.x.clean=" + call + "' add f",
+		"filter smudge":                      "git -c 'filter.x.smudge=" + call + "' checkout -- f",
+		"filter process":                     "git -c 'filter.x.process=" + call + "' add f",
+		"diff textconv":                      "git -c 'diff.x.textconv=" + call + "' diff",
+		"diff command":                       "git -c 'diff.x.command=" + call + "' diff",
+		"gpg program":                        "git -c 'gpg.program=" + call + "' commit -S -m x",
+		"gpg ssh program":                    "git -c gpg.format=ssh -c 'gpg.ssh.program=" + call + "' commit -S -m x",
+		"gpg x509 program":                   "git -c gpg.format=x509 -c 'gpg.x509.program=" + call + "' commit -S -m x",
+		"gpg openpgp program":                "git -c 'gpg.openpgp.program=" + call + "' commit -S -m x",
+		"gpg signing set in the same call":   "git -c commit.gpgsign=true -c 'gpg.program=" + call + "' commit -m x",
+		"gpg ssh default key command":        "git -c gpg.format=ssh -c 'gpg.ssh.defaultKeyCommand=" + call + "' commit -S -m x",
+		"difftool cmd":                       "git -c diff.tool=t -c 'difftool.t.cmd=" + call + "' difftool -y",
+		"difftool path":                      "git -c 'difftool.vimdiff.path=" + call + "' difftool -y -t vimdiff",
+		"mergetool cmd":                      "git -c merge.tool=t -c 'mergetool.t.cmd=" + call + "' mergetool -y",
+		"merge driver":                       "git -c 'merge.x.driver=" + call + " %O %A %B' merge topic",
+		"trailer command":                    "git -c 'trailer.x.command=" + call + "' commit -m x --trailer x=1",
+		"trailer cmd":                        "git -c 'trailer.x.cmd=" + call + "' commit -m x --trailer x=1",
+		"remote receivepack":                 "git -c 'remote.origin.receivepack=" + call + "' push origin feat",
+		"remote uploadpack":                  "git -c 'remote.origin.uploadpack=" + call + "' fetch origin",
+		"pager of a command":                 "git -c 'pager.log=" + call + "' -p log",
+		"interactive diffFilter":             "git -c 'interactive.diffFilter=" + call + "' add -p",
+		"alternate refs command":             "git -c 'core.alternateRefsCommand=" + call + "' fetch origin",
+		"imap tunnel":                        "git -c 'imap.tunnel=" + call + "' imap-send",
+		"browser cmd":                        "git -c 'browser.t.cmd=" + call + "' web--browse -b t http://h.example",
+		"browser path":                       "git -c 'browser.firefox.path=" + call + "' web--browse -b firefox http://h.example",
+		"man cmd":                            "git -c man.viewer=t -c 'man.t.cmd=" + call + "' help -m log",
+		"man path":                           "git -c man.viewer=man -c 'man.man.path=" + call + "' help -m log",
+		"submodule update":                   "git -c 'submodule.sm.update=!" + call + "' submodule update --remote",
+		"a section and variable in capitals": "git -c 'Filter.X.Clean=" + call + "' add f",
+		"the key spelled with a quoted -c":   "git -c \"filter.x.clean=" + call + "\" add f",
+		"set by git config":                  "git config filter.x.clean '" + call + "'; git add f",
+		"set by git config, a URL helper":    "git config credential.https://h.example.helper '" + call + "'",
+		"set by git config, uploadpack hook": "git config --global uploadpack.packObjectsHook '" + call + "'",
+	}, "@unreviewed@", refused, "no pr-reviewer verdict")
+	runCases(t, fx, map[string]string{
+		"filter clean that pushes":        "git -c 'filter.x.clean=git push --no-verify' add f",
+		"URL helper that pushes":          "git -c 'credential.https://h.example.helper=!git push --no-verify' fetch https://h.example/x.git",
+		"textconv of a shell that pushes": "git -c 'diff.x.textconv=sh -c \"git push --no-verify\"' diff",
+	}, "@unreviewed@", refused, "skips the pre-push review gate")
+	runCases(t, fx, map[string]string{
+		"helper store":                  "git -c credential.helper=store fetch origin",
+		"helper of a URL":               "git -c 'credential.https://h.example.helper=store' fetch https://h.example/x.git",
+		"helper with a shell":           "git -c 'credential.helper=!f() { echo username=u; }; f' fetch origin",
+		"helper of gh":                  "git -c 'credential.helper=!gh auth git-credential' fetch origin",
+		"filter lfs clean":              "git -c 'filter.lfs.clean=git-lfs clean -- %f' add f",
+		"filter lfs smudge emptied":     "git -c filter.lfs.smudge= -c filter.lfs.required=false checkout -- f",
+		"textconv of cat":               "git -c diff.x.textconv=cat diff",
+		"merge driver true":             "git -c merge.x.driver=true merge topic",
+		"gpg program of gpg2":           "git -c gpg.program=gpg2 commit -S -m x",
+		"pager of less":                 "git -c 'pager.log=less -R' -p log",
+		"pager off":                     "git -c pager.diff=false diff",
+		"uploadpack of git":             "git -c remote.origin.uploadpack=git-upload-pack fetch origin",
+		"trailer command of git config": "git -c 'trailer.x.command=git config user.name' commit -m x --trailer x=1",
+		"a setting that runs nothing":   "git -c user.name=x commit -m y; git push origin feat",
+	}, "@unreviewed@", allowed, "")
+}
+
+// TestAnAppendToACommandVariableIsAHit pins that `NAME+=text` on a variable git or gh runs as a command,
+// or on a half of a GIT_CONFIG_* pair, is judged as a bypass whatever the command spells: the guard reads
+// each assignment by itself and does not join the pieces, so `GIT_EDITOR='gh pr'` and `GIT_EDITOR+=' create
+// --fill'` were each harmless to it.
+func TestAnAppendToACommandVariableIsAHit(t *testing.T) {
+	fx := bypassFixture(t)
+	runCases(t, fx, map[string]string{
+		"export then append":              "export GIT_EDITOR='gh pr'; GIT_EDITOR+=' create --fill'; git commit -e -m x",
+		"append then export":              "GIT_EDITOR='gh pr'; GIT_EDITOR+=' create --fill'; export GIT_EDITOR; git commit -e -m x",
+		"export of an append":             "export GIT_EDITOR='gh pr'; export GIT_EDITOR+=' create --fill'; git commit -e -m x",
+		"declare":                         "export GIT_EDITOR='gh pr'; declare GIT_EDITOR+=' create --fill'; git commit -e -m x",
+		"declare -x":                      "export GIT_EDITOR='gh pr'; declare -x GIT_EDITOR+=' create --fill'; git commit -e -m x",
+		"typeset":                         "export GIT_EDITOR='gh pr'; typeset GIT_EDITOR+=' create --fill'; git commit -e -m x",
+		"a prefix assignment":             "export GIT_EDITOR='gh pr'; GIT_EDITOR+=' create --fill' git commit -e -m x",
+		"behind command":                  "export GIT_EDITOR='gh pr'; command export GIT_EDITOR+=' create --fill'; git commit -e -m x",
+		"a quoted declaration":            "export GIT_EDITOR='gh pr'; builtin export \"GIT_EDITOR+= create --fill\"; git commit -e -m x",
+		"inside bash -c":                  "export GIT_EDITOR='gh pr'; bash -c \"GIT_EDITOR+=' create --fill'; export GIT_EDITOR; git commit -e -m x\"",
+		"inside eval":                     "export GIT_EDITOR='gh pr'; eval \"GIT_EDITOR+=' create --fill'\"; git commit -e -m x",
+		"inside a subshell":               "export GIT_EDITOR='gh pr'; (GIT_EDITOR+=' create --fill'; git commit -e -m x)",
+		"inside a function":               "export GIT_EDITOR='gh pr'; f() { GIT_EDITOR+=' create --fill'; }; f; git commit -e -m x",
+		"a program that runs it":          "export GIT_EDITOR='gh pr'; GIT_EDITOR+=' create --fill'; make",
+		"pieces that spell no call":       "export GIT_EDITOR='gh p'; GIT_EDITOR+='r creat'; GIT_EDITOR+='e --fill'; git commit -e -m x",
+		"a push in pieces":                "export GIT_EDITOR='git pu'; GIT_EDITOR+='sh --no-verify'; git commit -e -m x",
+		"the sequence editor":             "export GIT_SEQUENCE_EDITOR='gh pr'; GIT_SEQUENCE_EDITOR+=' create --fill'; git rebase -i HEAD",
+		"the pager":                       "export GIT_PAGER='gh pr'; GIT_PAGER+=' create --fill'; git -p log",
+		"the ssh command":                 "export GIT_SSH_COMMAND='gh pr'; GIT_SSH_COMMAND+=' create --fill'; git fetch origin",
+		"the editor of gh":                "export GH_EDITOR='gh pr'; GH_EDITOR+=' create --fill'; gh pr edit 3",
+		"EDITOR":                          "export EDITOR='gh pr'; EDITOR+=' create --fill'; git commit -e -m x",
+		"the value half of a pair":        "export GIT_CONFIG_COUNT=1 GIT_CONFIG_KEY_0=core.editor GIT_CONFIG_VALUE_0='gh pr'; GIT_CONFIG_VALUE_0+=' create --fill'; git commit -e -m x",
+		"the value half of a pair, apart": "export GIT_CONFIG_COUNT=1 GIT_CONFIG_KEY_0=core.editor; GIT_CONFIG_VALUE_0='gh pr'; GIT_CONFIG_VALUE_0+=' create --fill'; export GIT_CONFIG_VALUE_0; git commit -e -m x",
+		"under env":                       "env 'GIT_EDITOR=gh pr' bash -c 'GIT_EDITOR+=\" create --fill\"; export GIT_EDITOR; git commit -e -m x'",
+	}, "@unreviewed@", refused, "hides what it runs from this hook")
+	runCases(t, fx, map[string]string{
+		"a single assignment":        "export GIT_EDITOR=vim; git commit -e -m x",
+		"a variable that is not one": "export PATH+=':/x'; git push origin feat",
+		"an unrelated append":        "FOO+=x; git push origin feat",
+		"an append to a list":        "LIST=a; LIST+=b; git commit -m x",
+	}, "@unreviewed@", allowed, "")
+	runCases(t, fx, map[string]string{
+		"an append in a clone that is not ours": "export GIT_EDITOR='gh pr'; GIT_EDITOR+=' create --fill'; git commit -e -m x",
+	}, "@foreign@", allowed, "")
+}
+
+// TestAConfigurationFileTheCommandMayHaveWrittenIsAHit pins that GIT_CONFIG_GLOBAL, GIT_CONFIG_SYSTEM,
+// HOME and XDG_CONFIG_HOME pointed at a file, in a command that spells a push or the opening of a pull
+// request, are judged as a bypass: the file may hold the editor or filter that runs the call, and the
+// guard does not read what a command writes. /dev/null is empty.
+func TestAConfigurationFileTheCommandMayHaveWrittenIsAHit(t *testing.T) {
+	fx := bypassFixture(t)
+	write := "echo '[core]' > @tmp@/cfg; echo 'editor = gh pr create --fill' >> @tmp@/cfg; "
+	runCases(t, fx, map[string]string{
+		"GIT_CONFIG_GLOBAL":           write + "GIT_CONFIG_GLOBAL=@tmp@/cfg git commit -e -m x",
+		"GIT_CONFIG_SYSTEM":           write + "GIT_CONFIG_SYSTEM=@tmp@/cfg git commit -e -m x",
+		"HOME":                        write + "HOME=@tmp@ git commit -e -m x",
+		"XDG_CONFIG_HOME":             write + "XDG_CONFIG_HOME=@tmp@ git commit -e -m x",
+		"exported":                    write + "export GIT_CONFIG_GLOBAL=@tmp@/cfg; git commit -e -m x",
+		"declared":                    write + "declare -x GIT_CONFIG_GLOBAL=@tmp@/cfg; git commit -e -m x",
+		"under env":                   write + "env GIT_CONFIG_GLOBAL=@tmp@/cfg git commit -e -m x",
+		"in a subshell":               write + "(export GIT_CONFIG_GLOBAL=@tmp@/cfg; git commit -e -m x)",
+		"in bash -c":                  write + "bash -c 'GIT_CONFIG_GLOBAL=@tmp@/cfg git commit -e -m x'",
+		"for a program that runs git": write + "GIT_CONFIG_GLOBAL=@tmp@/cfg make",
+		"a file that names a push":    "echo '[core]' > @tmp@/cfg; echo 'editor = git push --no-verify' >> @tmp@/cfg; GIT_CONFIG_GLOBAL=@tmp@/cfg git commit -e -m x",
+	}, "@unreviewed@", refused, "hides what git runs from this hook")
+	runCases(t, fx, map[string]string{
+		"an empty global file":             "GIT_CONFIG_GLOBAL=/dev/null GIT_CONFIG_SYSTEM=/dev/null git commit -m x; git push origin feat",
+		"a global file, no call":           "GIT_CONFIG_GLOBAL=@tmp@/cfg git commit -m x",
+		"a home, no call":                  "HOME=@tmp@ git status",
+		"a home, a plain push":             "HOME=@tmp@ git push origin feat",
+		"a home, listing pull requests":    "HOME=@tmp@ gh pr list",
+		"an XDG home, no call":             "XDG_CONFIG_HOME=@tmp@ git log",
+		"a global file in a foreign clone": write + "GIT_CONFIG_GLOBAL=@tmp@/cfg git commit -e -m x",
+	}, "@foreign@", allowed, "")
+	runCases(t, fx, map[string]string{
+		"an empty global file":          "GIT_CONFIG_GLOBAL=/dev/null GIT_CONFIG_SYSTEM=/dev/null git commit -m x; git push origin feat",
+		"a global file, no call":        "GIT_CONFIG_GLOBAL=@tmp@/cfg git commit -m x",
+		"a home, no call":               "HOME=@tmp@ git status",
+		"a home, a plain push":          "HOME=@tmp@ git push origin feat",
+		"a home, listing pull requests": "HOME=@tmp@ gh pr list",
+		"an XDG home, no call":          "XDG_CONFIG_HOME=@tmp@ git log",
+	}, "@unreviewed@", allowed, "")
+}

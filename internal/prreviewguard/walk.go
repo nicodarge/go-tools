@@ -91,6 +91,7 @@ type analysis struct {
 	pushMentioned     bool
 	prCreateMentioned bool
 	ghRepoMentioned   bool
+	callMentioned     bool
 	cdpath            bool
 	physical          bool
 	home              string
@@ -600,7 +601,9 @@ func (k *walker) decl(c *syntax.DeclClause, st *state) {
 	env := k.assignEnv(c.Assigns)
 	for _, as := range c.Assigns {
 		if as.Name != nil && as.Value != nil && as.Array == nil {
-			k.commandVar(as.Name.Value, k.word(as.Value), st, env)
+			value := k.word(as.Value)
+			k.commandVar(as.Name.Value, value, st, env)
+			k.hiddenAssign(as.Name.Value, as.Append, value, st)
 		}
 	}
 	scoped := &envFx{}
@@ -613,6 +616,7 @@ func (k *walker) decl(c *syntax.DeclClause, st *state) {
 				// the parser keeps a quoted `NAME=value` as a plain word, but the shell assigns it.
 				scoped.note(name, value)
 				k.commandVar(name, value, st, scoped)
+				k.hiddenWord(word, st)
 				k.setKnown(name)
 				words = append(words, name+"="+value)
 				continue
@@ -630,6 +634,7 @@ func (k *walker) decl(c *syntax.DeclClause, st *state) {
 			}
 			scoped.note(arg.Name.Value, value)
 			k.commandVar(arg.Name.Value, value, st, scoped)
+			k.hiddenAssign(arg.Name.Value, arg.Append, value, st)
 			k.setKnown(arg.Name.Value)
 			words = append(words, arg.Name.Value+"="+value)
 		}
@@ -673,7 +678,9 @@ func (k *walker) call(c *syntax.CallExpr, s *syntax.Stmt, st *state) bool {
 	env := k.assignEnv(c.Assigns)
 	for _, as := range c.Assigns {
 		if as.Name != nil && as.Value != nil && as.Array == nil {
-			k.commandVar(as.Name.Value, k.word(as.Value), st, env)
+			value := k.word(as.Value)
+			k.commandVar(as.Name.Value, value, st, env)
+			k.hiddenAssign(as.Name.Value, as.Append, value, st)
 		}
 	}
 	if len(c.Args) == 0 {

@@ -472,6 +472,7 @@ func (k *walker) wrapper(words []string, env *envFx, st *state) {
 				if name, value, ok := splitAssignment(word); ok {
 					k.commandVar(name, value, st, env)
 				}
+				k.hiddenWord(word, st)
 			}
 		}
 		text := k.a.value(word)

@@ -68,7 +68,7 @@ func optionLike(arg string) bool {
 // config`, makes the push or the hooks the guard protects unreadable. from names how it was given.
 func (k *walker) settingReasons(key, value, from string, st *state, env *envFx) []string {
 	lower := strings.ToLower(key)
-	if commandKeys[lower] && value != "" {
+	if isCommandKey(lower) && value != "" {
 		k.script(strings.TrimPrefix(value, "!"), inherit(st, env, false))
 	}
 	switch {
