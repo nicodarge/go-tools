@@ -709,7 +709,7 @@ func (k *walker) declThroughAWord(c *syntax.CallExpr, words []string, st *state)
 	index := 0
 	for index < len(words) && !hasDyn(words[index]) && (words[index] == "builtin" || words[index] == "command") {
 		index++
-		for index < len(words) && (words[index] == "-p" || words[index] == "--") {
+		for index < len(words) && (commandOption(words[index])) {
 			index++
 		}
 	}

@@ -74,7 +74,7 @@ func (k *walker) configParameters(text string, st *state, env *envFx) {
 	for _, setting := range settings {
 		k.settingRuns(setting[0], setting[1], st, env)
 	}
-	if !ok && (k.a.pushMentioned || k.a.prCreateMentioned) {
+	if !ok && k.mentionsPushOrPR() {
 		giveUp("GIT_CONFIG_PARAMETERS is not a list of quoted settings, which git reads as configuration")
 	}
 }
@@ -178,7 +178,7 @@ func (k *walker) configWrites(words []string, st *state, env *envFx) {
 	index := 0
 	for index < len(words) && (words[index] == "builtin" || words[index] == "command") {
 		index++
-		for index < len(words) && (words[index] == "-p" || words[index] == "--") {
+		for index < len(words) && commandOption(words[index]) {
 			index++
 		}
 	}
@@ -189,15 +189,30 @@ func (k *walker) configWrites(words []string, st *state, env *envFx) {
 	switch words[index] {
 	case "read", "mapfile", "readarray", "getopts":
 		for _, name := range rest {
-			k.configWritten(name, st, env)
+			k.configNamed(name, st, env)
 		}
 	case "printf":
+		if len(rest) > 0 && hasDyn(rest[0]) && k.mentionsPushOrPR() {
+			giveUp("printf takes a first operand built at run time, which may be -v and name a GIT_CONFIG_* variable")
+		}
 		if len(rest) > 1 && rest[0] == "-v" {
-			k.configWritten(rest[1], st, env)
+			k.configNamed(rest[1], st, env)
 		} else if len(rest) > 0 && strings.HasPrefix(rest[0], "-v") {
-			k.configWritten(rest[0][2:], st, env)
+			k.configNamed(rest[0][2:], st, env)
 		}
 	}
+}
+
+// configNamed reads a variable name a builtin writes: one built at run time may be a GIT_CONFIG_* name.
+func (k *walker) configNamed(name string, st *state, env *envFx) {
+	if hasDyn(name) && k.mentionsPushOrPR() {
+		giveUp("a variable written by read, mapfile or printf -v is named at run time, and may be a GIT_CONFIG_* variable")
+	}
+	k.configWritten(name, st, env)
+}
+
+func (k *walker) mentionsPushOrPR() bool {
+	return k.a.pushMentioned || k.a.prCreateMentioned
 }
 
 // dynNamedAssignment reads the value of a declaration word `name=value` whose name is built at run time:
@@ -206,4 +221,10 @@ func (k *walker) dynNamedAssignment(word string, st *state, env *envFx) {
 	if name, value, found := strings.Cut(word, "="); found && hasDyn(name) && value != "" {
 		k.script(value, inherit(st, env, false))
 	}
+}
+
+// commandOption is true for an option of builtin and command that is skipped to reach the command: -p, which
+// bash takes repeated (-pp), and --.
+func commandOption(word string) bool {
+	return word == "--" || (len(word) > 1 && word[0] == '-' && strings.Trim(word[1:], "p") == "")
 }

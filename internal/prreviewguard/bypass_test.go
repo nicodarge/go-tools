@@ -1061,3 +1061,41 @@ func TestParameterSettings(t *testing.T) {
 		}
 	}
 }
+
+// TestGitConfigWrittenBehindCommandOptionsOrRunTimeOperands pins the builtins that write a GIT_CONFIG_*
+// variable when they run behind options of command, or take an operand built at run time.
+func TestGitConfigWrittenBehindCommandOptionsOrRunTimeOperands(t *testing.T) {
+	fx := bypassFixture(t)
+	call := "'gh pr create --fill'"
+	list := "\"'core.editor=gh pr create --fill'\""
+	runCases(t, fx, map[string]string{
+		"command -pp, a declaration":              "command -pp export GIT_CONFIG_COUNT=1 GIT_CONFIG_KEY_0=core.editor GIT_CONFIG_VALUE_0=" + call + "; make",
+		"command -ppp, a declaration":             "command -ppp export GIT_CONFIG_COUNT=1 GIT_CONFIG_KEY_0=core.editor GIT_CONFIG_VALUE_0=" + call + "; make",
+		"command -p -p, a declaration":            "command -p -p export GIT_CONFIG_COUNT=1 GIT_CONFIG_KEY_0=core.editor GIT_CONFIG_VALUE_0=" + call + "; make",
+		"command -pp --, a declaration":           "command -pp -- export GIT_CONFIG_COUNT=1 GIT_CONFIG_KEY_0=core.editor GIT_CONFIG_VALUE_0=" + call + "; make",
+		"builtin command -pp, a declaration":      "builtin command -pp export GIT_CONFIG_COUNT=1 GIT_CONFIG_KEY_0=core.editor GIT_CONFIG_VALUE_0=" + call + "; make",
+		"command -pp, a command variable":         "command -pp declare -x GIT_EDITOR=" + call + "; make",
+		"command -pp, a quoted declaration":       "command -pp export \"GIT_EDITOR=gh pr create --fill\"; make",
+		"command -pp read, a list":                "command -pp read GIT_CONFIG_PARAMETERS <<< " + list + "; export GIT_CONFIG_PARAMETERS; make",
+		"command -pp printf -v, a list":           "command -pp printf -v GIT_CONFIG_PARAMETERS " + list + "; export GIT_CONFIG_PARAMETERS; make",
+		"command -pp read, a key":                 "command -pp read GIT_CONFIG_KEY_0 <<< core.editor; export GIT_CONFIG_COUNT=1 GIT_CONFIG_KEY_0 GIT_CONFIG_VALUE_0=" + call + "; make",
+		"command -pp read, a push":                "command -pp read GIT_CONFIG_PARAMETERS <<< \"'core.hookspath=/dev/null'\"; export GIT_CONFIG_PARAMETERS; git push origin feat",
+		"printf with the options in the operands": "set -- -v GIT_CONFIG_PARAMETERS " + list + "; printf \"$@\"; export GIT_CONFIG_PARAMETERS; make",
+		"printf with an option from a variable":   "F=$(echo -v); printf \"$F\" GIT_CONFIG_PARAMETERS " + list + "; export GIT_CONFIG_PARAMETERS; make",
+		"printf with an option from a substitute": "printf \"$(echo -v)\" GIT_CONFIG_PARAMETERS " + list + "; export GIT_CONFIG_PARAMETERS; make",
+		"printf -v, a name from a substitution":   "printf -v \"$(echo GIT_CONFIG_PARAMETERS)\" " + list + "; export GIT_CONFIG_PARAMETERS; make",
+		"read, a name from a variable":            "N=$(echo GIT_CONFIG_PARAMETERS); read \"$N\" <<< " + list + "; export \"$N\"; make",
+		"printf -v, a name from a variable":       "N=$(echo GIT_CONFIG_PARAMETERS); printf -v \"$N\" " + list + "; export \"$N\"; make",
+		"a list read and nothing else":            "read GIT_CONFIG_PARAMETERS <<< x; ls",
+	}, "@unreviewed@", refused, "")
+	runCases(t, fx, map[string]string{
+		"command -pp, a harmless command":       "command -pp echo hi; git commit",
+		"command -pp read, another variable":    "command -pp read x <<< y; git commit",
+		"command -pp printf -v, another name":   "command -pp printf -v x '%s' y; git commit",
+		"command -v":                            "command -v read; git commit",
+		"printf without -v":                     "printf '%s\\n' hi; git commit",
+		"printf -v, another name":               "printf -v x '%s' y; git commit",
+		"a run-time name, no push":              "export \"$N=x\"; make",
+		"a run-time operand of printf, no push": "printf \"$F\" x; make",
+	}, "@unreviewed@", allowed, "")
+}

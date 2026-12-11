@@ -240,6 +240,9 @@ func namesBash(word *syntax.Word) bool {
 func namesBuiltinThatSwaps(words []string) bool {
 	for len(words) > 0 && (words[0] == "builtin" || words[0] == "command") {
 		words = words[1:]
+		for len(words) > 0 && commandOption(words[0]) {
+			words = words[1:]
+		}
 	}
 	if len(words) == 0 {
 		return false
