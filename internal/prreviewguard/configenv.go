@@ -3,6 +3,8 @@ package prreviewguard
 import (
 	"regexp"
 	"strings"
+
+	"mvdan.cc/sh/v3/syntax"
 )
 
 // maxConfigValues bounds how many values of one GIT_CONFIG_KEY_<n> or GIT_CONFIG_VALUE_<n> a command may
@@ -173,39 +175,151 @@ func (k *walker) configWritten(name string, st *state, env *envFx) {
 	k.configEnv(name, k.a.addDyn("$"+name), st, env)
 }
 
-// configWrites reads the builtins that write the variables they are given the names of.
-func (k *walker) configWrites(words []string, st *state, env *envFx) {
+// readValueOptions and mapfileValueOptions are the options of read and of mapfile that take an argument,
+// as the next word or attached to the option.
+const (
+	readValueOptions    = "dinNptu"
+	mapfileValueOptions = "dnOsuCc"
+)
+
+// noteArgs records, by the text of its word, each argument that has an unquoted glob character (the file
+// names it expands to are unknown) and each one that is a quoted word that stays one word.
+func (k *walker) noteArgs(args []*syntax.Word, words []string) {
+	for index, arg := range args {
+		if index >= len(words) {
+			return
+		}
+		switch {
+		case globbed(arg):
+			if k.a.globText == nil {
+				k.a.globText = map[string]bool{}
+			}
+			k.a.globText[words[index]] = true
+		case hasDyn(words[index]) && oneQuotedWord(arg):
+			if k.a.oneWord == nil {
+				k.a.oneWord = map[string]bool{}
+			}
+			k.a.oneWord[words[index]] = true
+		}
+	}
+}
+
+// oneQuotedWord is true for a double-quoted word that expands to exactly one word: no "$@", "$*" or
+// array expansion in it.
+func oneQuotedWord(w *syntax.Word) bool {
+	if len(w.Parts) != 1 {
+		return false
+	}
+	quoted, ok := w.Parts[0].(*syntax.DblQuoted)
+	if !ok {
+		return false
+	}
+	for _, part := range quoted.Parts {
+		switch p := part.(type) {
+		case *syntax.Lit, *syntax.CmdSubst, *syntax.ArithmExp:
+		case *syntax.ParamExp:
+			if p.Param == nil || p.Param.Value == "@" || p.Param.Value == "*" || p.Index != nil {
+				return false
+			}
+		default:
+			return false
+		}
+	}
+	return true
+}
+
+// runTime is true for a word that is built at run time or has an unquoted glob character.
+func (k *walker) runTime(word string) bool {
+	return hasDyn(word) || k.a.globText[word]
+}
+
+// afterCommandWords is the index of the first word that is not builtin, command or an option of command
+// (commandOption). A word right after them that is built at run time may be one of those options or the
+// command they run, which the guard cannot tell: it is refused where a push around the hooks or a pull request is mentioned.
+func (k *walker) afterCommandWords(words []string) int {
 	index := 0
-	for index < len(words) && (words[index] == "builtin" || words[index] == "command") {
+	for index < len(words) && !hasDyn(words[index]) && (words[index] == "builtin" || words[index] == "command") {
 		index++
 		for index < len(words) && commandOption(words[index]) {
 			index++
 		}
+		if index < len(words) && k.runTime(words[index]) && k.mentionsPushOrPR() {
+			giveUp("a word built at run time follows builtin or command, and may be an option or the command it runs")
+		}
 	}
+	return index
+}
+
+// configWrites reads the builtins that write the variables they are given the names of.
+func (k *walker) configWrites(words []string, st *state, env *envFx) {
+	index := k.afterCommandWords(words)
 	if index >= len(words) {
 		return
 	}
 	rest := words[index+1:]
 	switch words[index] {
-	case "read", "mapfile", "readarray", "getopts":
-		for _, name := range rest {
-			k.configNamed(name, st, env)
+	case "read":
+		k.configOperands(rest, readValueOptions, st, env)
+	case "mapfile", "readarray":
+		k.configOperands(rest, mapfileValueOptions, st, env)
+	case "getopts":
+		if len(rest) > 1 {
+			k.configNamed(rest[1], st, env)
 		}
 	case "printf":
-		if len(rest) > 0 && hasDyn(rest[0]) && k.mentionsPushOrPR() {
+		k.configPrintf(rest, st, env)
+	}
+}
+
+// configOperands reads the names read and mapfile write: the words after their options, skipping the
+// argument of an option that takes one, clustered (-rp prompt) or attached (-t5).
+func (k *walker) configOperands(rest []string, valueOptions string, st *state, env *envFx) {
+	options := true
+	for index := 0; index < len(rest); index++ {
+		word := rest[index]
+		if options && word == "--" {
+			options = false
+			continue
+		}
+		if !options || len(word) < 2 || word[0] != '-' {
+			options = false
+			k.configNamed(word, st, env)
+			continue
+		}
+		for pos := 1; pos < len(word); pos++ {
+			if strings.IndexByte(valueOptions, word[pos]) < 0 {
+				continue
+			}
+			if pos == len(word)-1 {
+				index++
+			}
+			break
+		}
+	}
+}
+
+// configPrintf reads printf -v NAME. A first operand built at run time may be -v and name the variable,
+// unless it is one quoted word with nothing after it: -v needs a name and a format.
+func (k *walker) configPrintf(rest []string, st *state, env *envFx) {
+	if len(rest) == 0 {
+		return
+	}
+	if k.runTime(rest[0]) {
+		if (len(rest) > 1 || !k.a.oneWord[rest[0]]) && k.mentionsPushOrPR() {
 			giveUp("printf takes a first operand built at run time, which may be -v and name a GIT_CONFIG_* variable")
 		}
-		if len(rest) > 1 && rest[0] == "-v" {
-			k.configNamed(rest[1], st, env)
-		} else if len(rest) > 0 && strings.HasPrefix(rest[0], "-v") {
-			k.configNamed(rest[0][2:], st, env)
-		}
+		return
+	}
+	if rest[0] == "-v" && len(rest) > 1 {
+		k.configNamed(rest[1], st, env)
+	} else if strings.HasPrefix(rest[0], "-v") {
+		k.configNamed(rest[0][2:], st, env)
 	}
 }
 
 // configNamed reads a variable name a builtin writes: one built at run time may be a GIT_CONFIG_* name.
 func (k *walker) configNamed(name string, st *state, env *envFx) {
-	if hasDyn(name) && k.mentionsPushOrPR() {
+	if k.runTime(name) && k.mentionsPushOrPR() {
 		giveUp("a variable written by read, mapfile or printf -v is named at run time, and may be a GIT_CONFIG_* variable")
 	}
 	k.configWritten(name, st, env)

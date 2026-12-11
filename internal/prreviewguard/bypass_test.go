@@ -1099,3 +1099,53 @@ func TestGitConfigWrittenBehindCommandOptionsOrRunTimeOperands(t *testing.T) {
 		"a run-time operand of printf, no push": "printf \"$F\" x; make",
 	}, "@unreviewed@", allowed, "")
 }
+
+// TestGitConfigWrittenByGlobsAndOptionsIsRead pins the builtins that write a GIT_CONFIG_* variable when
+// their name, their options or the words around them have an unquoted glob character (the file names it
+// expands to are unknown), or hide the name behind the option of read and mapfile that takes an argument.
+func TestGitConfigWrittenByGlobsAndOptionsIsRead(t *testing.T) {
+	fx := bypassFixture(t)
+	list := "\"'core.editor=gh pr create --fill'\""
+	runCases(t, fx, map[string]string{
+		"read, a name with ?":                      "touch GIT_CONFIG_PARAMETERS; read GIT_CONFIG_PARAMETER? <<< " + list + "; export GIT_CONFIG_PARAMETERS; make",
+		"read, a name with a bracket":              "touch GIT_CONFIG_PARAMETERS; read GIT_CONFIG_PARAMETER[S] <<< " + list + "; export GIT_CONFIG_PARAMETERS; make",
+		"read, a name with *":                      "touch GIT_CONFIG_PARAMETERS; read GIT_CONFIG_P* <<< " + list + "; export GIT_CONFIG_PARAMETERS; make",
+		"printf -v, a name with ?":                 "touch GIT_CONFIG_PARAMETERS; printf -v GIT_CONFIG_PARAMETER? " + list + "; export GIT_CONFIG_PARAMETERS; make",
+		"mapfile, a name with ?":                   "touch GIT_CONFIG_PARAMETERS; mapfile -t GIT_CONFIG_PARAMETER? <<< " + list + "; export GIT_CONFIG_PARAMETERS; make",
+		"printf, an option with ?":                 "touch -- -v; printf -? GIT_CONFIG_PARAMETERS " + list + "; export GIT_CONFIG_PARAMETERS; make",
+		"printf, an option with a bracket":         "touch -- -v; printf -[v] GIT_CONFIG_PARAMETERS " + list + "; export GIT_CONFIG_PARAMETERS; make",
+		"printf, an option with *":                 "touch -- -v; printf -* GIT_CONFIG_PARAMETERS " + list + "; export GIT_CONFIG_PARAMETERS; make",
+		"command, an option with *":                "touch -- -pp; command -p* read GIT_CONFIG_PARAMETERS <<< " + list + "; export GIT_CONFIG_PARAMETERS; make",
+		"command, a declaration, an option with *": "touch -- -pp; command -p* export GIT_CONFIG_COUNT=1 GIT_CONFIG_KEY_0=core.editor GIT_CONFIG_VALUE_0='gh pr create --fill'; make",
+		"command, a declaration, a run-time word":  "o=-p; command \"$o\" export GIT_EDITOR='gh pr create --fill'; make",
+		"read, a prompt then the name":             "read -rp x GIT_CONFIG_PARAMETERS <<< " + list + "; export GIT_CONFIG_PARAMETERS; make",
+		"read, an attached timeout":                "read -t5 GIT_CONFIG_PARAMETERS <<< " + list + "; export GIT_CONFIG_PARAMETERS; make",
+		"read, a delimiter then the name":          "read -d '' GIT_CONFIG_PARAMETERS <<< " + list + "; export GIT_CONFIG_PARAMETERS; make",
+		"read, an array":                           "read -a GIT_CONFIG_PARAMETERS <<< " + list + "; export GIT_CONFIG_PARAMETERS; make",
+		"read, options ended":                      "read -- GIT_CONFIG_PARAMETERS <<< " + list + "; export GIT_CONFIG_PARAMETERS; make",
+		"read, a run-time timeout, a name second":  "read -t \"$T\" a GIT_CONFIG_PARAMETERS <<< \"x 'core.editor=gh pr create --fill'\"; export GIT_CONFIG_PARAMETERS; make",
+		"mapfile, a count then the name":           "mapfile -n 5 -t GIT_CONFIG_PARAMETERS <<< " + list + "; export GIT_CONFIG_PARAMETERS; make",
+		"mapfile, a callback then the name":        "mapfile -C true -c 1 -t GIT_CONFIG_PARAMETERS <<< " + list + "; export GIT_CONFIG_PARAMETERS; make",
+		"getopts, the second operand":              "getopts ab: GIT_CONFIG_KEY_0 -a; export GIT_CONFIG_COUNT=1 GIT_CONFIG_VALUE_0='gh pr create --fill'; make",
+	}, "@unreviewed@", refused, "")
+	runCases(t, fx, map[string]string{
+		"read, a run-time timeout":               "read -t \"$T\" x; gh pr create --fill",
+		"read, a run-time descriptor":            "read -u \"$fd\" line; gh pr create --fill",
+		"read, a clustered prompt":               "read -rp \"$prompt\" ans; gh pr create --fill",
+		"read, an attached timeout":              "read -t5 x; gh pr create --fill",
+		"read, a run-time delimiter":             "read -d \"$d\" x; gh pr create --fill",
+		"read, a run-time count and a text":      "read -n \"$n\" -i \"$text\" x; gh pr create --fill",
+		"read, plain":                            "read -r line; gh pr create --fill",
+		"mapfile, run-time count and origin":     "mapfile -n \"$n\" -O \"$o\" -t arr < f; gh pr create --fill",
+		"mapfile, a callback and a quantum":      "mapfile -C \"$cb\" -c \"$q\" arr < f; gh pr create --fill",
+		"mapfile, plain":                         "mapfile -t arr < f; gh pr create --fill",
+		"getopts, the string and the arguments":  "getopts ab: opt \"$@\"; gh pr create --fill",
+		"getopts, a run-time string":             "getopts \"$spec\" opt; gh pr create --fill",
+		"printf, one quoted operand to a file":   "printf \"$BODY\" > b.md; gh pr create --body-file b.md",
+		"printf, a format and an argument":       "printf \"%s\\n\" \"$BODY\" > b.md; gh pr create --body-file b.md",
+		"printf -v, a plain name":                "printf -v out \"%s\" \"$x\"; gh pr create --fill",
+		"command -pp, a harmless command":        "command -pp echo hi; gh pr create --fill",
+		"command -v, a name with a glob":         "command -v git; gh pr create --fill",
+		"a glob that is not an operand of those": "ls *.go; gh pr create --fill",
+	}, "@reviewed@", allowed, "")
+}

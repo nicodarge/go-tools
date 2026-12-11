@@ -197,3 +197,22 @@ func TestOnlyATopLevelSubagentStopIsExemptWhenUnreadable(t *testing.T) {
 		}
 	}
 }
+
+// TestARunTimeNameOrFormatBesideAPullRequestIsRefused pins the over-refusals kept on purpose: a builtin
+// that may name a GIT_CONFIG_* variable through a word built at run time cannot be told from one that
+// does not, so a command that opens a pull request and holds one is refused, whatever the clone.
+func TestARunTimeNameOrFormatBesideAPullRequestIsRefused(t *testing.T) {
+	fx := behaviourFixture(t)
+	runCases(t, fx, map[string]string{
+		"a format built at run time and an argument": "printf \"$FMT\" \"$x\" > b.md; gh pr create --body-file b.md",
+		"printf \"$@\"":                              "printf \"$@\" > b.md; gh pr create --body-file b.md",
+		"an unquoted format":                         "printf $BODY > b.md; gh pr create --body-file b.md",
+		"read, a name built at run time":             "read -r \"$v\"; gh pr create --fill",
+		"read, an unquoted word":                     "read $opts x; gh pr create --fill",
+		"mapfile, a name built at run time":          "mapfile -t \"$n\" < f; gh pr create --fill",
+		"printf -v, a name built at run time":        "printf -v \"$n\" x; gh pr create --fill",
+		"read -a, a name built at run time":          "read -a \"${arr[0]}\" <<< x; gh pr create --fill",
+		"command, a word built at run time after it": "command \"$o\" ls; gh pr create --fill",
+		"read, a glob name":                          "read file*; gh pr create --fill",
+	}, "@reviewed@", refused, "cannot be read reliably")
+}

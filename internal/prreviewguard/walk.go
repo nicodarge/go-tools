@@ -105,6 +105,8 @@ type analysis struct {
 	census            *census
 	configPairs       map[string]*configPair
 	configExpanded    bool
+	globText          map[string]bool
+	oneWord           map[string]bool
 }
 
 func entryKey(h *hit, cwd string, known bool) string {
@@ -692,6 +694,7 @@ func (k *walker) call(c *syntax.CallExpr, s *syntax.Stmt, st *state) bool {
 		return true
 	}
 	words := k.words(c.Args)
+	k.noteArgs(c.Args, words)
 	if globbed(c.Args[0]) && !k.markdownBullet(c.Args) {
 		words[0] = k.a.addDyn(k.slice(c.Args[0]))
 	}
@@ -706,13 +709,7 @@ var declarationBuiltins = setOf("export", "declare", "typeset", "local", "readon
 // or behind builtin and command (and command's -p). The arguments are read as the declaration they are,
 // quoted `NAME=value` words included.
 func (k *walker) declThroughAWord(c *syntax.CallExpr, words []string, st *state) {
-	index := 0
-	for index < len(words) && !hasDyn(words[index]) && (words[index] == "builtin" || words[index] == "command") {
-		index++
-		for index < len(words) && (commandOption(words[index])) {
-			index++
-		}
-	}
+	index := k.afterCommandWords(words)
 	if index+1 >= len(words) || hasDyn(words[index]) || !declarationBuiltins[words[index]] {
 		return
 	}
