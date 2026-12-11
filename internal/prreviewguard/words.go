@@ -33,8 +33,7 @@ func (a *analysis) addDyn(raw string) string {
 	return string(rune(dynBase + index))
 }
 
-// addANSI is addDyn for a `$'...'` word with an escape in it, which the shell does expand at once: the
-// text it stands for is kept for value.
+// addANSI is addDyn for a `$'...'` word with an escape in it; value writes back its decoded body.
 func (a *analysis) addANSI(raw, body string) string {
 	index := len(a.dyn)
 	word := a.addDyn(raw)
@@ -52,8 +51,7 @@ func (a *analysis) raw(s string) string {
 	return a.written(s, false)
 }
 
-// value is the text a word that is run as a script stands for: raw, with a `$'...'` written as the text
-// the shell makes of it, since it is not an expansion that waits for run time.
+// value is raw with each `$'...'` decoded, for a word the shell runs as a script.
 func (a *analysis) value(s string) string {
 	return a.written(s, true)
 }
@@ -80,8 +78,7 @@ func (a *analysis) written(s string, decoded bool) string {
 	return sb.String()
 }
 
-// ansiC is the text bash makes of the body of a `$'...'` word: the escapes of ANSI C, `\e`, `\E`, `\cx`,
-// octal, `\xHH`, `\uHHHH` and `\UHHHHHHHH`; any other backslash stays as it is, and the text ends at a NUL.
+// ansiC is the text bash 5.3 makes of the body of a `$'...'` word, a NUL ending it.
 func ansiC(body string) string {
 	var sb strings.Builder
 	digits := func(from, most int, base int) (value, count int) {
@@ -122,13 +119,26 @@ func ansiC(body string) string {
 			sb.WriteByte(escape)
 		case '0', '1', '2', '3', '4', '5', '6', '7':
 			value, count := digits(index, 3, 8)
-			sb.WriteByte(byte(value))
+			sb.WriteByte(byte(value & 0xff))
 			index += count - 1
 		case 'x':
-			if value, count := digits(index+1, 2, 16); count > 0 {
-				sb.WriteByte(byte(value))
+			from, most := index+1, 2
+			braced := from < len(body) && body[from] == '{'
+			if braced {
+				from, most = from+1, len(body)
+			}
+			value, count := digits(from, most, 16)
+			switch {
+			case braced:
+				index = from + count - 1
+				if from+count < len(body) && body[from+count] == '}' {
+					index++
+				}
+				sb.WriteByte(byte(value & 0xff))
+			case count > 0:
+				sb.WriteByte(byte(value & 0xff))
 				index += count
-			} else {
+			default:
 				sb.WriteString(`\x`)
 			}
 		case 'u', 'U':
@@ -137,22 +147,28 @@ func ansiC(body string) string {
 				most = 8
 			}
 			if value, count := digits(index+1, most, 16); count > 0 {
-				sb.WriteRune(rune(value))
+				sb.WriteRune(rune(value & 0x7fffffff))
 				index += count
 			} else {
 				sb.WriteByte('\\')
 				sb.WriteByte(escape)
 			}
 		case 'c':
-			if index+1 < len(body) {
-				index++
-				if body[index] == '?' {
-					sb.WriteByte(0x7f)
-				} else {
-					sb.WriteByte(body[index] & 0x1f)
-				}
-			} else {
+			if index+1 >= len(body) {
 				sb.WriteString(`\c`)
+				break
+			}
+			index++
+			switch operand := body[index]; operand {
+			case '?':
+				sb.WriteByte(0x7f)
+			case '\\':
+				sb.WriteByte(0x1c)
+				if index+1 < len(body) && body[index+1] == '\\' {
+					index++
+				}
+			default:
+				sb.WriteByte(operand & 0x1f)
 			}
 		default:
 			sb.WriteByte('\\')
