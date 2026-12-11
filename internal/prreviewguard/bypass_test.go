@@ -208,6 +208,108 @@ func TestClearedGateThroughRunTimeWords(t *testing.T) {
 	}, "@unreviewed@", allowed, "")
 }
 
+func TestDeclarationPrefixAssignmentsAreRead(t *testing.T) {
+	fx := bypassFixture(t)
+	runCases(t, fx, map[string]string{
+		"a substitution before export":          "X=$(gh pr create --fill) export Y",
+		"a process substitution before declare": "X=<(gh pr create --fill) declare Y",
+		"a substitution before local":           "X=$(gh pr create --fill) local Y",
+		"a substitution before typeset":         "X=$(gh pr create --fill) typeset Y",
+		"a substitution before readonly":        "X=$(gh pr create --fill) readonly Y",
+	}, "@unreviewed@", refused, "no pr-reviewer verdict")
+	runCases(t, fx, map[string]string{
+		"a push in a substitution before export": "X=$(git push --no-verify) export Y",
+	}, "@unreviewed@", refused, "skips the pre-push review gate")
+}
+
+func TestDeclarationPrefixCommandVariablesAreRead(t *testing.T) {
+	fx := bypassFixture(t)
+	runCases(t, fx, map[string]string{
+		"GIT_EDITOR before export, then a commit":    "GIT_EDITOR='gh pr create --fill' export GIT_EDITOR; git commit",
+		"GIT_SSH_COMMAND before export, then a push": "GIT_SSH_COMMAND='gh pr create --fill' export GIT_SSH_COMMAND; git push",
+		"GIT_PAGER before export":                    "GIT_PAGER='gh pr create --fill' export GIT_PAGER",
+		"PAGER before export":                        "PAGER='gh pr create --fill' export PAGER",
+		"GH_PAGER before export":                     "GH_PAGER='gh pr create --fill' export GH_PAGER",
+		"GH_BROWSER before export":                   "GH_BROWSER='gh pr create --fill' export GH_BROWSER",
+		"GIT_SSH before export":                      "GIT_SSH='gh pr create --fill' export GIT_SSH",
+		"the ask-for-input program before export":    "GIT_ASKPASS='gh pr create --fill' export GIT_ASKPASS",
+		"GIT_EXTERNAL_DIFF before export":            "GIT_EXTERNAL_DIFF='gh pr create --fill' export GIT_EXTERNAL_DIFF",
+		"GIT_SEQUENCE_EDITOR before export":          "GIT_SEQUENCE_EDITOR='gh pr create --fill' export GIT_SEQUENCE_EDITOR",
+		"GIT_PROXY_COMMAND before export":            "GIT_PROXY_COMMAND='gh pr create --fill' export GIT_PROXY_COMMAND",
+		"EDITOR before export":                       "EDITOR='gh pr create --fill' export EDITOR",
+		"VISUAL before export":                       "VISUAL='gh pr create --fill' export VISUAL",
+		"a command variable before another name":     "GIT_EDITOR='gh pr create --fill' export Y",
+	}, "@unreviewed@", refused, "no pr-reviewer verdict")
+	runCases(t, fx, map[string]string{
+		"export":                "GIT_EDITOR='git push --no-verify' export GIT_EDITOR",
+		"local":                 "GIT_EDITOR='git push --no-verify' local GIT_EDITOR",
+		"declare":               "GIT_EDITOR='git push --no-verify' declare GIT_EDITOR",
+		"typeset":               "GIT_EDITOR='git push --no-verify' typeset GIT_EDITOR",
+		"readonly":              "GIT_EDITOR='git push --no-verify' readonly GIT_EDITOR",
+		"export -n":             "GIT_EDITOR='git push --no-verify' export -n GIT_EDITOR",
+		"declare -x":            "EDITOR='git push --no-verify' declare -x EDITOR",
+		"an appended value":     "GIT_EDITOR+='git push --no-verify' export GIT_EDITOR",
+		"a double-quoted value": "GIT_EDITOR=\"git push --no-verify\" export GIT_EDITOR",
+		"an escaped value":      "GIT_EDITOR=git\\ push\\ --no-verify export GIT_EDITOR",
+		"an ANSI-C value":       "GIT_EDITOR=$'git push --no-verify' export GIT_EDITOR",
+	}, "@unreviewed@", refused, "skips the pre-push review gate")
+}
+
+// TestAPrefixAssignmentOnADeclarationLeavesNoProgramClosed pins that `X=1 export Y` counts as a command
+// that may run anything, as it did while the parser called it a call: the text of an interpreter is then
+// read as shell and refused when it does not parse.
+func TestAPrefixAssignmentOnADeclarationLeavesNoProgramClosed(t *testing.T) {
+	fx := bypassFixture(t)
+	runCases(t, fx, map[string]string{
+		"export":  "X=1 export Y; python3 <<'EOF'\nprint(1)\nEOF\ngh pr create --fill",
+		"declare": "X=1 declare Y; python3 <<'EOF'\nprint(1)\nEOF\ngh pr create --fill",
+	}, "@unreviewed@", refused, "may be run as a script does not parse")
+	runCases(t, fx, map[string]string{
+		"no prefix assignment": "export Y; python3 <<'EOF'\nprint(1)\nEOF\ngh pr create --fill",
+	}, "@unreviewed@", refused, "no pr-reviewer verdict")
+}
+
+// TestAPrefixAssignmentOnADeclarationIsKeptForTheRestOfTheCommand pins an over-refusal on purpose: bash
+// drops `NAME=value` in front of export once it has run, the guard keeps what it sets, so a replaced git
+// configuration is refused for the push after it.
+func TestAPrefixAssignmentOnADeclarationIsKeptForTheRestOfTheCommand(t *testing.T) {
+	fx := bypassFixture(t)
+	runCases(t, fx, map[string]string{
+		"GIT_CONFIG_COUNT": "GIT_CONFIG_COUNT=1 export Y; git push",
+	}, "@unreviewed@", refused, "GIT_CONFIG_* replaces the git configuration")
+}
+
+// TestAnUnclosedHereDocumentIsRefused pins that a here-document with no closing line is unreadable: the
+// parser ends it at the end of the text, but bash joins a backslash and the newline after it before it
+// matches the delimiter, so a delimiter split over two lines closes it for bash and not for the parser.
+func TestAnUnclosedHereDocumentIsRefused(t *testing.T) {
+	fx := bypassFixture(t)
+	runCases(t, fx, map[string]string{
+		"a call that takes it":                  "gh pr create --fill <<EOF\nnever closed",
+		"a call on a later line":                "echo hi\ngh pr create --fill <<EOF\nnever closed",
+		"a push that takes it":                  "git push --no-verify <<EOF\nnever closed",
+		"a push in a text it holds":             "bash <<EOF\nnever closed\ngit push --no-verify",
+		"a call in a text cat prints":           "cat <<EOF\nnever closed\ngh pr create --fill",
+		"a program that holds a call":           "python3 <<EOF\nimport os\nos.system('gh pr create --fill')",
+		"two backslashes at the end":            "bash <<EOF\ngit push --no-verify\\\\",
+		"one backslash, quoted":                 "bash <<'EOF'\ngit push --no-verify\\",
+		"a delimiter split after its first":     "bash <<EOF\ngit push --no-verify\\\\\nE\\\nOF",
+		"a delimiter split after its second":    "bash <<EOF\ngit push --no-verify\\\\\nEO\\\nF",
+		"a join on a line of its own":           "bash <<EOF\ngit push --no-verify\\\\\n\\\nEOF",
+		"a delimiter that ends in a join":       "bash <<EOF\ngit push --no-verify\\\\\nEOF\\\n",
+		"a delimiter that ends in a backslash":  "bash <<EOF\ngit push --no-verify\\\\\nEOF\\",
+		"a split delimiter, dash":               "bash <<-EOF\n\tgit push --no-verify\\\\\n\tE\\\nOF",
+		"a split delimiter, dash, unindented":   "bash <<-EOF\n\tgit push --no-verify\\\\\nEO\\\nF",
+		"a delimiter that ends in a join, dash": "bash <<-EOF\n\tgit push --no-verify\\\\\n\tEOF\\\n",
+		"a split delimiter before a push":       "cat <<EOF\nfoo\nE\\\nOF\ngit push --no-verify",
+		"a backquote that ends it":              "echo `cat <<EOF\nfoo\n`; git push --no-verify",
+	}, "@unreviewed@", refused, "unclosed here-document")
+	runCases(t, fx, map[string]string{
+		"the closed form of two backslashes": "bash <<EOF\ngit push --no-verify\\\\\nEOF",
+		"the closed form of one, quoted":     "bash <<'EOF'\ngit push --no-verify\\\nEOF",
+	}, "@unreviewed@", refused, "Refused:")
+}
+
 func TestGitConfigHoles(t *testing.T) {
 	fx := bypassFixture(t)
 	runCases(t, fx, map[string]string{

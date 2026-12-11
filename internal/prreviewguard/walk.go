@@ -149,6 +149,20 @@ func nesting(text string) int {
 	return deepest
 }
 
+// unclosedHeredoc is the error for a here-document that has no closing line: the parser ends it at the
+// end of the text, as bash does, but bash matches the delimiter after it has joined a backslash and
+// the newline after it, which the parser does not, so what the text means is not what the parser read.
+func unclosedHeredoc(file *syntax.File) error {
+	var err error
+	syntax.Walk(file, func(n syntax.Node) bool {
+		if r, ok := n.(*syntax.Redirect); ok && err == nil && (r.Op == syntax.Hdoc || r.Op == syntax.DashHdoc) && !r.ClosePos.IsValid() {
+			err = fmt.Errorf("%s: unclosed here-document `%s`", r.OpPos, r.Word.Lit())
+		}
+		return err == nil
+	})
+	return err
+}
+
 // parseShell parses text as the shell the commands are run by. A text nested past maxNesting is not
 // parsed, and a parse that is still running at the deadline is given up on: the hook is killed on its own
 // timeout with an exit code that lets the call through, so the guard has to refuse first.
@@ -171,6 +185,9 @@ func parseShell(text string, deadline time.Time) (*syntax.File, error) {
 			}
 		}()
 		file, err := syntax.NewParser(syntax.Variant(syntax.LangBash)).Parse(strings.NewReader(text), "")
+		if err == nil {
+			err = unclosedHeredoc(file)
+		}
 		done <- parsed{file, err}
 	}()
 	timer := time.NewTimer(time.Until(deadline))
@@ -529,8 +546,17 @@ func (k *walker) assignEnv(assigns []*syntax.Assign) *envFx {
 }
 
 func (k *walker) decl(c *syntax.DeclClause, st *state) {
+	for _, as := range c.Assigns {
+		k.subs(as, st)
+	}
 	for _, arg := range c.Args {
 		k.subs(arg, st)
+	}
+	env := k.assignEnv(c.Assigns)
+	for _, as := range c.Assigns {
+		if as.Name != nil && as.Value != nil && as.Array == nil {
+			k.commandVar(as.Name.Value, k.word(as.Value), st, env)
+		}
 	}
 	scoped := &envFx{}
 	var words []string
@@ -569,6 +595,7 @@ func (k *walker) decl(c *syntax.DeclClause, st *state) {
 	case "declare", "typeset", "local":
 		scoped.clear = scoped.clear || names("+x")
 	}
+	fold(env, st)
 	fold(scoped, st)
 }
 
