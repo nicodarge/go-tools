@@ -20,6 +20,7 @@ func (k *walker) simple(words []string, env *envFx, st *state, s *syntax.Stmt) b
 	if text, ok := k.a.aliases[words[0]]; ok && !k.a.expanding[words[0]] {
 		k.expandAlias(words[0], text, words[1:], env, st)
 	}
+	k.builtinStrings(first, words, env, st)
 	switch first {
 	case "cd", "pushd":
 		return k.changeDir(words[1:], st)
@@ -362,6 +363,7 @@ func (k *walker) shell(words []string, env *envFx, st *state, s *syntax.Stmt) {
 			}
 		}
 	}
+	k.rcFile(words)
 	if script, found := shellScript(words); found && k.procSubstitution(script) {
 		giveUp("a shell that runs a script it reads from a process substitution")
 	}
@@ -391,6 +393,10 @@ func (k *walker) wrapper(words []string, env *envFx, st *state) {
 	first := baseName(words[0])
 	inEnv, inExec, inSudo := first == "env", first == "exec", first == "sudo"
 	resets, preserves, viaXargs := resetters[first], false, first == "xargs"
+	replace := ""
+	if viaXargs {
+		replace = xargsReplacement(words)
+	}
 	chdir, skip := false, false
 	shellAt := -1
 	reset := func() {
@@ -438,7 +444,7 @@ func (k *walker) wrapper(words []string, env *envFx, st *state) {
 		}
 		switch {
 		case tool == "xargs":
-			viaXargs = true
+			viaXargs, replace = true, xargsReplacement(words[position:])
 		case tool == "env":
 			inEnv = true
 		case tool == "sudo":
@@ -472,6 +478,7 @@ func (k *walker) wrapper(words []string, env *envFx, st *state) {
 				if name, value, ok := splitAssignment(word); ok {
 					k.commandVar(name, value, st, env)
 				}
+				k.xargsAssignment(word, replace, st, env)
 			}
 		}
 		text := k.a.value(word)
