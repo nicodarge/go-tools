@@ -33,13 +33,13 @@ func (k *walker) spelled() bool {
 }
 
 // runTime is true for a word with a part built at run time (a `$'...'` with its text known is not, and
-// neither is a number or a counter of the shell, `${LINENO}`).
+// neither is a number the shell sets, `$$` or `${LINENO}`, while nothing in the command can assign it).
 func (k *walker) runTime(word string) bool {
 	for _, r := range word {
 		if !isDynRune(r) {
 			continue
 		}
-		if _, known := k.a.ansi[dynIndex(r)]; !known && !safeRunTime.MatchString(k.a.dyn[dynIndex(r)]) {
+		if _, known := k.a.ansi[dynIndex(r)]; !known && !k.a.safeRunTime(k.a.dyn[dynIndex(r)]) {
 			return true
 		}
 	}
@@ -66,27 +66,65 @@ func (k *walker) literal(word string) string {
 }
 
 var (
-	// promptAssigned matches a command that sets a prompt variable or PROMPT_COMMAND in any form: an
-	// assignment (also a prefix, `declare`, `export`, `readonly`, `local`), `printf -v`, `read`,
-	// `mapfile`, `readarray`, `for` and `select`. Such a command is read whatever else it holds, since a
-	// value written with escapes or built from pieces spells no word that gives it away.
-	promptAssigned = regexp.MustCompile(`\b(?:PS[0124]|PROMPT_COMMAND)(?:\[[^\]]*\])?\+?=` +
-		`|\b(?:printf|read|mapfile|readarray|for|select|declare|typeset|export|readonly|local)\b[^;&|\n]*\b(?:PS[0124]|PROMPT_COMMAND)\b`)
+	// promptAssigned matches a command that names a prompt variable or PROMPT_COMMAND anywhere but as a
+	// `$NAME` expansion, in whatever form it sets it (an assignment, `declare`, `export`, `printf -v`,
+	// `read`, `mapfile`, `for`, with a separator inside a quoted option value): such a command is read
+	// whatever else it holds, since a value written with escapes or built from pieces spells no word that
+	// gives it away.
+	promptAssigned = regexp.MustCompile(`(?:^|[^A-Za-z0-9_$])(?:PS[0124]|PROMPT_COMMAND)\b|-v\s*(?:PS[0124]|PROMPT_COMMAND)\b`)
 
 	// promptExpansion matches what makes a shell expand a prompt: tracing (`set -x`, `set -o xtrace`,
-	// `bash -x`, `SHELLOPTS`), an interactive shell (`bash -i`), `${...@P}`, or a `set` given a word built
-	// at run time. A short option cluster with an `x` or an `i` in it counts wherever it stands.
-	promptExpansion = regexp.MustCompile(`xtrace|SHELLOPTS|@P|--interactive|(?:^|\s)-[A-Za-z]*[xi][A-Za-z]*(?:[\s;&|)]|$)|\bset\b[^;&|\n]*[$\x60]`)
+	// `bash -x`, `SHELLOPTS`), an interactive shell (`bash -i`), `${...@P}`, a short option cluster with an
+	// `x` or an `i` in it, a `set` given a word built at run time, and a shell or `shopt` given one (the
+	// word may be `-x`), and a program that runs a shell on a terminal (`script`, `expect`, `tmux`).
+	promptExpansion = regexp.MustCompile(`xtrace|SHELLOPTS|@P|--interactive|(?:^|\s)-[A-Za-z]*[xi]` +
+		`|\bset\b[^;&|\n]*[$\x60]` +
+		`|(?:^|[\s;&|(])(?:[\w./-]*/)?(?:bash|sh|dash|zsh|ksh|script|shopt)(?:\s[^;&|\n]*)?[$\x60]` +
+		`|(?:^|[\s;&|(])(?:[\w./-]*/)?(?:script|expect|tmux|screen|unbuffer)(?:\s|$)`)
 
-	// safeRunTime matches a parameter expansion that is a number or a counter the shell sets: its value
-	// cannot hold a substitution.
-	safeRunTime = regexp.MustCompile(`^\$(?:\{(?:LINENO|BASHPID|SECONDS|RANDOM|EPOCHSECONDS|EPOCHREALTIME|SHLVL|HISTCMD|\?|#|\$)\}|LINENO|BASHPID|SECONDS|RANDOM|EPOCHSECONDS|EPOCHREALTIME|SHLVL|HISTCMD|[?#$])$`)
+	// plainExpansion matches an expansion that is a number the shell sets or a parameter of the shell no
+	// command can assign; counterExpansion one of the names of counters, with its name in a group.
+	plainExpansion   = regexp.MustCompile(`^\$(?:\{[?#$]\}|[?#$])$`)
+	counterExpansion = regexp.MustCompile(`^\$(?:([A-Za-z_]+)|\{([A-Za-z_]+)(?:\[(?:[0-9]+|@|\*)\])?\})$`)
 )
 
+// counterNames are the variables the shell sets to a number, which hold arbitrary text only once the
+// command has unset them: bash lets `unset LINENO; LINENO=text` assign. BASH_LINENO and BASH_ARGC cannot
+// be unset or assigned. BASH_SOURCE and BASH_ARGV hold a file name and arguments, and FUNCNAME can be
+// unset and assigned, so none of these three is one.
+var counterNames = []string{"LINENO", "RANDOM", "SECONDS", "HISTCMD", "BASHPID", "EPOCHSECONDS", "EPOCHREALTIME", "BASH_LINENO", "BASH_ARGC"}
+
+// unassignedCounters are the counterNames the text names only as `$NAME`, `${NAME}` and `${NAME[i]}`
+// (`i` a number, `@` or `*`): a name that appears any other way (`unset`, an assignment, `read`,
+// `printf -v`, `declare`) may hold text. A name built from pieces is not seen.
+func unassignedCounters(text string) map[string]bool {
+	safe := map[string]bool{}
+	for _, name := range counterNames {
+		all := regexp.MustCompile(`\b`+name+`\b`).FindAllStringIndex(text, -1)
+		expansions := regexp.MustCompile(`\$`+name+`\b|\$\{`+name+`(?:\[(?:[0-9]+|@|\*)\])?\}`).FindAllStringIndex(text, -1)
+		safe[name] = len(all) == len(expansions)
+	}
+	return safe
+}
+
+// safeRunTime is true for an expansion that is a number or a counter the shell sets and nothing in the
+// command assigns, so it cannot hold a substitution.
+func (a *analysis) safeRunTime(raw string) bool {
+	if plainExpansion.MatchString(raw) {
+		return true
+	}
+	match := counterExpansion.FindStringSubmatch(raw)
+	if match == nil {
+		return false
+	}
+	return a.counters[match[1]+match[2]]
+}
+
 // shellVar reads the value of a variable that a shell runs as a command, and refuses a startup file the
-// guard cannot read. A value with a part built at run time is not read: it is refused when the command
-// can make a shell expand it (promptExpansion), since the part may hold a substitution, however the rest
-// of the command is spelled. A value that is all literal is read as the shell would expand it.
+// guard cannot read. A value with a part built at run time is refused when the command can make a shell
+// expand it (promptExpansion), since the part may hold a substitution, however the rest of the command is
+// spelled; otherwise the text it does hold is read, the parts built at run time standing as a placeholder.
+// A value that is all literal is read as the shell would expand it.
 func (k *walker) shellVar(name, value string, st *state, env *envFx) {
 	switch {
 	case (name == "PROMPT_COMMAND" || promptVars[name]) && value != "":
@@ -94,12 +132,14 @@ func (k *walker) shellVar(name, value string, st *state, env *envFx) {
 			if k.a.expandsMentioned {
 				giveUp("a prompt or command string with a part built at run time, in a command that can make a shell expand it (tracing, an interactive shell or ${...@P})")
 			}
-			return
+			value = k.literal(value)
+		} else {
+			value = k.a.value(value)
 		}
 		if name == "PROMPT_COMMAND" {
-			k.script(k.a.value(value), inherit(st, env, false))
+			k.script(value, inherit(st, env, false))
 		} else {
-			k.expanded(promptBody(k.a.value(value)), st, env)
+			k.expanded(promptBody(value), st, env)
 		}
 	case startupVars[name]:
 		k.startupPath(value)
@@ -364,27 +404,42 @@ func (k *walker) printfVar(words []string, st *state, env *envFx) {
 	if len(names) == 0 {
 		return
 	}
-	var values []string
+	var raw, decoded []string
 	runTime := false
-	for _, word := range words[position:] {
+	for index, word := range words[position:] {
+		part := k.a.value(word)
 		if k.runTime(word) {
 			runTime = true
-			values = append(values, untilNUL(ansiFull(k.literal(word))))
+			part = k.literal(word)
+		}
+		if index == 0 {
+			part = untilNUL(printfFormat(part))
+			raw = append(raw, part)
+			decoded = append(decoded, part)
 			continue
 		}
-		values = append(values, untilNUL(ansiFull(k.a.value(word))))
+		raw = append(raw, untilNUL(part))
+		decoded = append(decoded, untilNUL(ansiFull(part)))
 	}
-	if len(values) > 1 {
-		values = append(values, printfText(values[0], values[1:]))
+	var values []string
+	for _, list := range [][]string{raw, decoded} {
+		if len(list) > 1 {
+			list = append(list, printfText(list[0], list[1:]))
+		}
+		values = append(values, list...)
+		values = append(values, strings.Join(list, ""), strings.Join(list, " "))
 	}
-	values = append(values, strings.Join(values, ""), strings.Join(values, " "))
-	rebuilds := len(values) > 0 && rebuildsText(values[0])
+	rebuilds := len(raw) > 0 && rebuildsText(raw[0])
 	if (runTime || rebuilds) && k.a.expandsMentioned {
 		giveUp("a printf -v of a prompt or command string with a part built at run time, or with a format that cuts, picks, sizes or decodes its arguments, in a command that can make a shell expand it (tracing, an interactive shell or ${...@P})")
 	}
+	read := map[string]bool{}
 	for _, name := range names {
 		for _, value := range values {
-			k.shellVar(name, value, st, env)
+			if key := name + "\x00" + value; !read[key] {
+				read[key] = true
+				k.shellVar(name, value, st, env)
+			}
 		}
 	}
 }

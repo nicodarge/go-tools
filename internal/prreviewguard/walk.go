@@ -92,6 +92,7 @@ type analysis struct {
 	prCreateMentioned bool
 	bypassMentioned   bool
 	expandsMentioned  bool
+	counters          map[string]bool
 	ghRepoMentioned   bool
 	cdpath            bool
 	physical          bool
