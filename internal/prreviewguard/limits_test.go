@@ -1,7 +1,9 @@
 package prreviewguard
 
 import (
+	"bytes"
 	"fmt"
+	"io"
 	"strings"
 	"testing"
 	"time"
@@ -17,6 +19,42 @@ func TestOverallDeadlineRefuses(t *testing.T) {
 	code, stderr, _ := fx.run(bashPayload("gh pr create --fill", fx.repo["reviewed"]), invocation{entrypoint: cli(), procCwd: fx.tmp})
 	if code != refused || !strings.Contains(stderr, "deadline") {
 		t.Errorf("exit %d, want %d naming the deadline (%s)", code, refused, strings.TrimSpace(stderr))
+	}
+}
+
+// The deadline bounds the whole run, not only the phases that check it: a run that is stuck before any
+// of them (here, reading the payload) is refused when the deadline passes, and what it writes later is
+// never copied out.
+func TestARunStuckInAnyPhaseIsRefusedAtTheDeadline(t *testing.T) {
+	previous := hookDeadline
+	hookDeadline = 100 * time.Millisecond
+	t.Cleanup(func() { hookDeadline = previous })
+	stuck, release := io.Pipe()
+	t.Cleanup(func() { _ = release.Close() })
+	var stdout, stderr bytes.Buffer
+	began := time.Now()
+	code := Run(stuck, &stdout, &stderr, []string{"CLAUDE_CODE_ENTRYPOINT=cli"}, t.TempDir())
+	if elapsed := time.Since(began); elapsed > wallBound(5*time.Second) {
+		t.Errorf("the run was waited for %s past a deadline of 100ms", elapsed)
+	}
+	if code != refused || !strings.HasPrefix(stderr.String(), "Refused:") || !strings.Contains(stderr.String(), "deadline") || stdout.Len() != 0 {
+		t.Errorf("exit %d, want %d naming the deadline (stdout %q, stderr %q)", code, refused, stdout.String(), stderr.String())
+	}
+}
+
+// Many lines of nested arithmetic expansions, none of which assigns, are read in time that does not
+// grow with the square of the nesting: a nested expansion is read inside the text of the one around it.
+func TestNestedArithmeticExpansionsAreReadQuickly(t *testing.T) {
+	fx := behaviourFixture(t)
+	line := `: "` + strings.Repeat("$((", 660) + " 1 " + strings.Repeat("))", 660) + `"`
+	command := "echo --no-verify\n" + strings.Repeat(line+"\n", 60)
+	began := time.Now()
+	code, stderr, _ := fx.run(bashPayload(command, fx.repo["reviewed"]), invocation{entrypoint: cli(), procCwd: fx.tmp})
+	if elapsed := time.Since(began); elapsed > wallBound(5*time.Second) {
+		t.Errorf("took %s", elapsed)
+	}
+	if code != allowed {
+		t.Errorf("exit %d, want %d (%.200s)", code, allowed, stderr)
 	}
 }
 

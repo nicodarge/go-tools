@@ -158,6 +158,7 @@ func shadows(file *syntax.File, src string) bool {
 	found := false
 	reader := &walker{a: &analysis{}, src: src}
 	bodies := map[*syntax.Word]bool{}
+	arithmeticEnd := -1
 	syntax.Walk(file, func(n syntax.Node) bool {
 		switch x := n.(type) {
 		case *syntax.FuncDecl:
@@ -182,7 +183,8 @@ func shadows(file *syntax.File, src string) bool {
 				found = found || namesAVariableThatSwaps([]string{loop.Name.Value})
 			}
 		case *syntax.ArithmCmd, *syntax.ArithmExp, *syntax.CStyleLoop, *syntax.LetClause:
-			if start, end := int(x.Pos().Offset()), int(x.End().Offset()); start >= 0 && start <= end && end <= len(src) {
+			if start, end := int(x.Pos().Offset()), int(x.End().Offset()); start >= 0 && start <= end && end <= len(src) && end > arithmeticEnd {
+				arithmeticEnd = end
 				found = found || arithmeticSwaps(src[start:end])
 			}
 		}

@@ -14,6 +14,7 @@ import (
 	"io"
 	"os"
 	"strings"
+	"sync/atomic"
 	"time"
 
 	"mvdan.cc/sh/v3/syntax"
@@ -81,11 +82,46 @@ func refuse(stderr io.Writer, message string) int {
 // and 2 refuses it (exit 1 would let a call through). The hook acts only when CLAUDE_CODE_ENTRYPOINT
 // is cli, because managed settings reach unattended runs that follow no verdict flow. cwd is the
 // directory a payload without one is judged in.
-func Run(stdin io.Reader, stdout, stderr io.Writer, env []string, cwd string) (code int) {
+//
+// The whole run is held to hookDeadline: the work is done on a goroutine and Run answers when the
+// deadline passes whatever that goroutine is still doing, so no phase needs a check of its own for the
+// bound to hold. The goroutine writes to buffers that are copied out once, when it has finished; one
+// that is still running at the deadline is abandoned and the process ends with Run's answer.
+func Run(stdin io.Reader, stdout, stderr io.Writer, env []string, cwd string) int {
 	r := &runner{env: env, deadline: time.Now().Add(hookDeadline)}
 	if r.getenv("CLAUDE_CODE_ENTRYPOINT") != "cli" {
 		return exitAllowed
 	}
+	type outcome struct {
+		code           int
+		stdout, stderr bytes.Buffer
+	}
+	var recording atomic.Bool
+	done := make(chan *outcome, 1)
+	go func() {
+		out := &outcome{}
+		out.code = r.run(stdin, &out.stdout, &out.stderr, cwd, &recording)
+		done <- out
+	}()
+	timer := time.NewTimer(time.Until(r.deadline))
+	defer timer.Stop()
+	select {
+	case out := <-done:
+		_, _ = out.stdout.WriteTo(stdout)
+		_, _ = out.stderr.WriteTo(stderr)
+		return out.code
+	case <-timer.C:
+		if recording.Load() {
+			_, _ = fmt.Fprintf(stderr, "claude-pr-review-guard: recording the pr-reviewer verdict failed (%s)\n", errDeadline)
+			return exitAllowed
+		}
+		return refuse(stderr, fmt.Sprintf("the command could not be read before the hook's deadline of %s; split it into smaller commands.", hookDeadline))
+	}
+}
+
+// run is one hook run, on the goroutine Run starts. recording is set once the payload is a SubagentStop,
+// which a deadline lets through instead of refusing.
+func (r *runner) run(stdin io.Reader, stdout, stderr io.Writer, cwd string, recording *atomic.Bool) (code int) {
 	defer func() {
 		if recovered := recover(); recovered != nil {
 			code = refuse(stderr, fmt.Sprintf("claude-pr-review-guard failed (%v); the call is refused rather than let through.", describe(recovered)))
@@ -98,6 +134,7 @@ func Run(stdin io.Reader, stdout, stderr io.Writer, env []string, cwd string) (c
 	raw := lossyUTF8(data)
 	if len(data) > maxPayloadBytes {
 		if namesSubagentStop(data) {
+			recording.Store(true)
 			return exitAllowed
 		}
 		return refuse(stderr, fmt.Sprintf("the hook payload exceeds the %d bytes the guard reads; split the command into smaller commands.", maxPayloadBytes))
@@ -105,12 +142,14 @@ func Run(stdin io.Reader, stdout, stderr io.Writer, env []string, cwd string) (c
 	var payload any
 	if err = json.Unmarshal([]byte(raw), &payload); err != nil {
 		if namesSubagentStop(data) {
+			recording.Store(true)
 			return exitAllowed
 		}
 		return refuse(stderr, fmt.Sprintf("claude-pr-review-guard failed (%v); the call is refused rather than let through.", err))
 	}
 	object, isObject := payload.(map[string]any)
 	if isObject && object["hook_event_name"] == "SubagentStop" {
+		recording.Store(true)
 		return r.recordReview(object, stdout, stderr)
 	}
 	if !isObject {
