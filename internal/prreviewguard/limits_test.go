@@ -244,5 +244,7 @@ func TestAGitConfigNameOrFunctionPrefixBesideAPushIsRefused(t *testing.T) {
 		"a for variable that starts GIT_CONFIG_":                           "for GIT_CONFIG_$X in a; do :; done; git push origin feat_x",
 		"a quoted declaration that starts GIT_CONFIG_":                     "export \"GIT_CONFIG_$X=1\"; git push origin feat_x",
 		"a prefix of GIT_WORK_TREE before a function, then a pull request": "f() { echo; }; GIT_WORK_TREE=. f; gh pr create --fill",
+		"an indirect default assignment beside a push":                     "n=FOO; : ${!n:=x}; git push origin feat_x",
+		"an indirect default assignment beside an echoed push word":        "n=FOO; : ${!n:=x}; echo push",
 	}, "@reviewed@", refused, "")
 }

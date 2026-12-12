@@ -372,6 +372,9 @@ func (k *walker) command(s *syntax.Stmt, st *state) bool {
 			return k.stmt(c.Stmt, st)
 		}
 	case *syntax.CoprocClause:
+		if c.Name != nil {
+			k.subs(c.Name, st)
+		}
 		inner := *st
 		k.stmt(c.Stmt, &inner)
 	case *syntax.TestDecl:
@@ -518,8 +521,70 @@ func (k *walker) callFuncWith(def funcDef, env *envFx, st *state) {
 	fold(env, st)
 	k.callFunc(def, st)
 	if env.ghRepoSet {
+		if k.a.prCreateMentioned && k.rewritesGHRepo(def, map[*syntax.Stmt]bool{}) {
+			giveUp("a function that may leave GH_REPO other than the value it had before a call that sets GH_REPO")
+		}
 		st.ghRepo, st.ghRepoSet = before.ghRepo, before.ghRepoSet
 	}
+}
+
+// rewritesGHRepo is true when a function, or one it calls, may keep a value of GH_REPO of its own past the
+// call: any mention of the name that is not a plain assignment, export or declaration without -g (an unset,
+// a local, a read, printf -v, ..., declare -g, text run by eval or source), or an unset or local
+// of a name built at run time. Bash restores a variable the prefix set after the call, except one the
+// function unset first or declared global.
+func (k *walker) rewritesGHRepo(def funcDef, seen map[*syntax.Stmt]bool) bool {
+	if seen[def.body] {
+		return false
+	}
+	seen[def.body] = true
+	mentions := strings.Count(def.src[def.body.Pos().Offset():def.body.End().Offset()], "GH_REPO")
+	plain := 0
+	rewrites := false
+	count := func(assigns []*syntax.Assign) {
+		for _, as := range assigns {
+			if as.Name != nil && as.Name.Value == "GH_REPO" {
+				plain++
+			}
+		}
+	}
+	syntax.Walk(def.body, func(n syntax.Node) bool {
+		switch x := n.(type) {
+		case *syntax.CallExpr:
+			count(x.Assigns)
+			if len(x.Args) == 0 {
+				return true
+			}
+			first := x.Args[0].Lit()
+			switch first {
+			case "eval", "source", ".":
+				rewrites = true
+			case "unset", "local":
+				for _, arg := range x.Args[1:] {
+					if arg.Lit() == "" {
+						rewrites = true
+					}
+				}
+			}
+			if called, ok := k.a.funcs[first]; ok && k.rewritesGHRepo(called, seen) {
+				rewrites = true
+			}
+		case *syntax.DeclClause:
+			global := x.Variant.Value == "local"
+			for _, as := range x.Args {
+				if as.Naked && as.Value != nil {
+					if lit := as.Value.Lit(); strings.HasPrefix(lit, "-") && strings.Contains(lit, "g") {
+						global = true
+					}
+				}
+			}
+			if !global {
+				count(x.Args)
+			}
+		}
+		return true
+	})
+	return rewrites || mentions != plain
 }
 
 func (k *walker) callFunc(def funcDef, st *state) {

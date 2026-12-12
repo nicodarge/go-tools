@@ -185,8 +185,28 @@ func (k *walker) setOptions(args []string, st *state) {
 	}
 }
 
-// aliasMayDeclare matches an alias body with a word that can assign a variable named by an argument.
-var aliasMayDeclare = regexp.MustCompile(`(?:^|[\s;&|(){}])(?:export|declare|typeset|local|readonly|env|eval|read|mapfile|readarray|printf|getopts|source|\.|sudo|xargs|sh|bash|command|builtin)(?:$|[\s;&|(){}])`)
+var aliasPlain = regexp.MustCompile(`^[A-Za-z0-9_./ \t=-]+$`)
+
+var aliasDeclarers = setOf("export", "declare", "typeset", "local", "readonly", "env", "eval", "read", "mapfile",
+	"readarray", "printf", "getopts", "source", ".", "sudo", "xargs", "sh", "bash", "command", "builtin")
+
+// aliasMayDeclare is true for an alias body that may assign a variable named by an argument: anything that is
+// not plain words (a quote, a backslash, a $, a separator or an operator can spell or hide a declarer), or
+// plain words with a declarer in them. A lone . counts only in command position.
+func aliasMayDeclare(body string) bool {
+	if !aliasPlain.MatchString(body) {
+		return true
+	}
+	fields := strings.Fields(body)
+	command := true
+	for _, field := range fields {
+		if aliasDeclarers[field] && (field != "." || command) {
+			return true
+		}
+		command = command && strings.Contains(field, "=")
+	}
+	return false
+}
 
 var globSafe = regexp.MustCompile(`^[A-Za-z0-9_./:@%+,=*?\[\]-]+$`)
 
@@ -215,7 +235,7 @@ func (k *walker) expandAlias(name, text string, args []string, env *envFx, st *s
 			sb.WriteString(k.a.raw(w))
 		} else if k.a.globText[w] && globSafe.MatchString(w) {
 			sb.WriteString(w)
-		} else if k.a.globText[w] && k.mentionsPushOrPR() && aliasMayDeclare.MatchString(text) {
+		} else if k.a.globText[w] && k.mentionsPushOrPR() && aliasMayDeclare(text) {
 			giveUp("an alias is called with a glob word it cannot hand over unquoted")
 		} else {
 			sb.WriteString(shellQuote(w))
