@@ -71,6 +71,64 @@ func (a *analysis) addDyn(raw string) string {
 	return string(dynRune(index))
 }
 
+// spreadsAtEmpty is true for an expansion that becomes one word per element even inside double quotes
+// (`"$@"`, `"${arr[@]}"`, `"${@:2}"`, `"${!arr[@]}"`, `"${!prefix@}"`), so none when there is no element.
+// `"$*"` and `"${arr[*]}"` stay one word.
+func spreadsAtEmpty(p *syntax.ParamExp) bool {
+	if p.Length {
+		return false
+	}
+	if p.Names == syntax.NamesPrefixWords || (p.Param != nil && p.Param.Value == "@") {
+		return true
+	}
+	index, ok := p.Index.(*syntax.Word)
+	if !ok || len(index.Parts) != 1 {
+		return false
+	}
+	lit, ok := index.Parts[0].(*syntax.Lit)
+	return ok && lit.Value == "@"
+}
+
+// addVanishing is addDyn for a parameter or a command substitution; one outside quotes expands to
+// no word at all when it is empty, and so does `"$@"` with no argument, which moves the next word up
+// (see mayVanish).
+func (a *analysis) addVanishing(raw string, quoted bool) string {
+	marker := a.addDyn(raw)
+	if !quoted {
+		if a.vanishing == nil {
+			a.vanishing = map[rune]bool{}
+		}
+		for _, r := range marker {
+			a.vanishing[r] = true
+		}
+	}
+	return marker
+}
+
+// hasGlob is true for a word with a glob marked in it: it may be several words, which moves the words
+// after it, and the first of them, up to the place of the value of the option before it.
+func (a *analysis) hasGlob(word string) bool {
+	return strings.IndexFunc(word, func(r rune) bool { return a.globRunes[r] }) >= 0
+}
+
+// mayVanish is true for a word made only of expansions outside quotes: it is no word when they are all
+// empty, so the word after it takes its place, as the value of an option before it. With nullglob, a word
+// with a glob in it is no word either when nothing matches.
+func (a *analysis) mayVanish(word string) bool {
+	if word == "" {
+		return false
+	}
+	if a.nullglob && a.hasGlob(word) {
+		return true
+	}
+	for _, r := range word {
+		if !a.vanishing[r] {
+			return false
+		}
+	}
+	return true
+}
+
 // addANSI is addDyn for a `$'...'` word with an escape in it; value writes back its decoded body.
 func (a *analysis) addANSI(raw, body string) string {
 	index := len(a.dyn)
@@ -100,6 +158,33 @@ func (a *analysis) raw(s string) string {
 // value is raw with each `$'...'` decoded, for a word the shell runs as a script.
 func (a *analysis) value(s string) string {
 	return a.written(s, true)
+}
+
+// opaque is value with every expansion the walk of the syntax tree reaches itself (a command
+// substitution, a parameter, an arithmetic expansion) written as a `0`, so that what is left is the text
+// only a re-reading can see: a quoted `$(...)`, or one a variable holds.
+func (a *analysis) opaque(s string) string {
+	if !hasDyn(s) {
+		return s
+	}
+	var sb strings.Builder
+	for _, r := range s {
+		if !isDynRune(r) {
+			sb.WriteRune(r)
+			continue
+		}
+		if text, ok := a.ansi[dynIndex(r)]; ok {
+			if a.ansiCut[dynIndex(r)] {
+				giveUp("a $'...' cut short by a NUL, next to a push or a pull request, which a shell may read otherwise")
+			}
+			sb.WriteString(text)
+		} else {
+			sb.WriteByte('0')
+		}
+	}
+	out := sb.String()
+	noMarkers(out)
+	return out
 }
 
 func (a *analysis) written(s string, decoded bool) string {
@@ -311,9 +396,63 @@ func (k *walker) slice(n syntax.Node) string {
 	return k.src[start:end]
 }
 
+// braceWord reads a word that holds a brace expansion, which the shell makes into several words: the
+// unquoted text of the word, with each part that is not a literal (a quote, an expansion, a
+// substitution) taken as one character, is tested for one, since a quote or an expansion inside an
+// alternative splits the word into parts and no literal holds the braces. The text before the braces
+// stays as it is when keepPrefix is set, and the rest of the word is one part built at run time, kept
+// in braced.
+func (k *walker) braceWord(w *syntax.Word, keepPrefix bool) (string, bool) {
+	var text strings.Builder
+	starts := make([]int, len(w.Parts))
+	for index, part := range w.Parts {
+		starts[index] = text.Len()
+		if lit, ok := part.(*syntax.Lit); ok {
+			text.WriteString(lit.Value)
+		} else {
+			text.WriteByte('x')
+		}
+	}
+	found := braceExpansion.FindStringIndex(text.String())
+	if found == nil {
+		return "", false
+	}
+	var sb strings.Builder
+	start := int(w.Pos().Offset())
+	if keepPrefix {
+		for index, part := range w.Parts {
+			lit, ok := part.(*syntax.Lit)
+			if !ok || found[0] >= starts[index]+len(lit.Value) {
+				continue
+			}
+			offset := found[0] - starts[index]
+			k.writeParts(&sb, w.Parts[:index], false)
+			sb.WriteString(unescapeBare(lit.Value[:offset]))
+			start = int(lit.Pos().Offset()) + offset
+			break
+		}
+	}
+	raw := "$?"
+	if end := int(w.End().Offset()); start >= 0 && start <= end && end <= len(k.src) {
+		raw = k.src[start:end]
+	}
+	marker := k.a.addDyn(raw)
+	if k.a.braced == nil {
+		k.a.braced = map[rune]bool{}
+	}
+	for _, r := range marker {
+		k.a.braced[r] = true
+	}
+	sb.WriteString(marker)
+	return sb.String(), true
+}
+
 func (k *walker) word(w *syntax.Word) string {
 	if w == nil {
 		return ""
+	}
+	if text, ok := k.braceWord(w, true); ok {
+		return text
 	}
 	var sb strings.Builder
 	k.writeParts(&sb, w.Parts, false)
@@ -352,15 +491,17 @@ func (k *walker) writeParts(sb *strings.Builder, parts []syntax.WordPart, quoted
 			if value, ok := k.knownValue(p); ok {
 				sb.WriteString(value)
 			} else {
-				sb.WriteString(k.a.addDyn(k.slice(part)))
+				sb.WriteString(k.a.addVanishing(k.slice(part), quoted && !spreadsAtEmpty(p)))
 			}
+		case *syntax.CmdSubst:
+			sb.WriteString(k.a.addVanishing(k.slice(part), quoted))
 		default:
 			sb.WriteString(k.a.addDyn(k.slice(part)))
 		}
 	}
 }
 
-// globbed reports an unquoted `*`, `?` or `[` in the word: the file names it expands to are unknown.
+// globbed reports an unquoted `*`, `?` or `[`, or an extended pattern (`!(x)`, `@(x|y)`), in the word: the file names it expands to are unknown.
 // A lone `[` is the test command, not a bracket expression.
 func globbed(w *syntax.Word) bool {
 	if len(w.Parts) == 1 {
@@ -369,7 +510,12 @@ func globbed(w *syntax.Word) bool {
 		}
 	}
 	for _, part := range w.Parts {
-		if lit, ok := part.(*syntax.Lit); ok && strings.ContainsAny(lit.Value, "*?[") {
+		switch p := part.(type) {
+		case *syntax.Lit:
+			if strings.ContainsAny(p.Value, "*?[") {
+				return true
+			}
+		case *syntax.ExtGlob:
 			return true
 		}
 	}

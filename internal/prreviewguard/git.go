@@ -2,6 +2,7 @@ package prreviewguard
 
 import (
 	"regexp"
+	"slices"
 	"strings"
 )
 
@@ -104,6 +105,7 @@ func (k *walker) settingReasons(key, value, from string, st *state, env *envFx) 
 func (k *walker) gitHit(args []string, st *state, env *envFx) (h *hit, cwd string, cwdKnown bool) {
 	cwd, cwdKnown = st.cwd, st.cwdKnown
 	redirected := false
+	blindAt := -1
 	var reasons []string
 	sub := ""
 	subSet := false
@@ -113,6 +115,14 @@ func (k *walker) gitHit(args []string, st *state, env *envFx) (h *hit, cwd strin
 		value := ""
 		if index+1 < len(args) {
 			value = args[index+1]
+		}
+		if blindAt < 0 && (arg == "-C" || arg == "-c" || arg == "--config-env" || gitValueOptions[arg] || isRedirectFlag(arg)) {
+			switch {
+			case k.a.mayShift(value) && k.a.globOpens(value, slices.Values(globTriggers)):
+				blindAt = index // the value is itself in args[blindAt+1:]: it may be several words
+			case k.a.mayVanish(value):
+				blindAt = index + 1
+			}
 		}
 		switch {
 		case arg == "-C":
@@ -160,6 +170,16 @@ func (k *walker) gitHit(args []string, st *state, env *envFx) (h *hit, cwd strin
 			}
 		case gitValueOptions[arg]:
 			index += 2
+		case strings.HasPrefix(arg, "-") && hasDyn(cutAt(arg, "=")):
+			if blindAt < 0 {
+				blindAt = index
+			}
+			redirected = true
+			if index+1 < len(args) {
+				key, settingValue, _ := strings.Cut(args[index+1], "=")
+				reasons = append(reasons, k.settingReasons(key, settingValue, "-c", st, env)...)
+			}
+			index++
 		case strings.HasPrefix(arg, "-"):
 			index++
 		default:
@@ -170,6 +190,12 @@ func (k *walker) gitHit(args []string, st *state, env *envFx) (h *hit, cwd strin
 	var rest []string
 	if index < len(args) {
 		rest = args[index:]
+	}
+	if blindAt >= 0 && slices.ContainsFunc(args[blindAt+1:], func(word string) bool {
+		return word == "push" || word == "send-pack" || word == "config" || hasDyn(word)
+	}) {
+		reasons = append(reasons, "a git option built at run time may take the next word as its value, which hides a push; "+
+			"quote the value (`-C \"$dir\"`) so it stays one word")
 	}
 	if redirected || env.gitDir || st.gitDir {
 		cwd, cwdKnown = "", false

@@ -544,7 +544,7 @@ func (k *walker) markGlobbed(args []*syntax.Word, words []string) {
 		return
 	}
 	for index := len(words) - len(bare) + 1; index < len(words); index++ {
-		if globbed(args[index]) {
+		if globbed(args[index]) && !hasDyn(words[index]) {
 			words[index] = k.a.addDyn(k.slice(args[index]))
 		}
 	}

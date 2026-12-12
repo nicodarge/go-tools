@@ -1,8 +1,10 @@
 package prreviewguard
 
 import (
+	"maps"
 	"path/filepath"
 	"regexp"
+	"slices"
 	"sort"
 	"strings"
 	"unicode/utf8"
@@ -188,10 +190,34 @@ func (k *walker) leader(words []string, st *state, env *envFx) {
 		}
 	}
 	for position, w := range words[1:] {
-		if hasDyn(w) {
+		if hasDyn(w) && !k.globOnly(w, words[position+2:]) {
 			k.dynamicCall(words[position+2:])
 		}
 	}
+}
+
+// ghSpellings are the words a call that opens a pull request or pushes is made of.
+var ghSpellings = func() map[string]bool {
+	out := maps.Clone(ghSubcommands)
+	out["push"], out["send-pack"], out["pull-request"] = true, true, true
+	return out
+}()
+
+// globOnly is true for a word that is only unquoted globs which cannot spell gh, git or hub, followed by
+// no word that opens a pull request or pushes: the argument of a command such as `make *est *`.
+func (k *walker) globOnly(w string, rest []string) bool {
+	for _, r := range w {
+		if isDynRune(r) && !k.a.globRunes[r] {
+			return false
+		}
+	}
+	pattern := k.a.raw(w)
+	for _, name := range []string{"gh", "git", "hub"} {
+		if globMatches(pattern, name) {
+			return false
+		}
+	}
+	return !slices.ContainsFunc(rest, func(word string) bool { return ghSpellings[word] })
 }
 
 // escapes are the words with which an interpreter that reads a here-document (psql, mysql, sqlite3,
@@ -1189,6 +1215,8 @@ func (k *walker) emitHub(args []string, st *state, env *envFx) {
 	for index := 0; index < len(args); index++ {
 		arg := args[index]
 		switch {
+		case hasDyn(cutAt(arg, "=")):
+			giveUp("hub with a subcommand or an option built at run time")
 		case arg == "-C" || arg == "-c" || arg == "--git-dir" || arg == "--work-tree" || arg == "--namespace":
 			if arg == "-C" || arg == "--git-dir" || arg == "--work-tree" {
 				moved := *st

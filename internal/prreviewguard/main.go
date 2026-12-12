@@ -324,8 +324,13 @@ func (r *runner) analyze(command, sessionCwd string) (entries []entry, reason st
 	root := &walker{a: a, src: command, root: true}
 	a.constVars = root.constants(file)
 	masked := hintText(root.heredocMasked(command, file))
-	a.pushMentioned = pushHint(masked)
-	a.prCreateMentioned = mentionsOpening(masked)
+	a.evaluator = evaluators.MatchString(command)
+	a.prompted = promptTransform.MatchString(command)
+	a.nullglob = wordNullglob.MatchString(masked)
+	extGlob := extGlobSpelling.MatchString(command)
+	a.pushMentioned = pushHint(masked) || globSpelledAmong(masked, pushWords, true) || extGlob
+	a.prCreateMentioned = mentionsOpening(masked) || globSpelledAmong(masked, openingWords, true) ||
+		(wordPullReq.MatchString(masked) && globSpelledNarrow(masked)) || extGlob
 	flatText := hintText(command)
 	a.callMentioned = wordPush.MatchString(flatText) || wordSendPack.MatchString(flatText) || mentionsOpening(flatText)
 	a.ourMentioned = a.ghRepoMentioned || strings.Contains(strings.ToLower(flatText), "nicodarge")

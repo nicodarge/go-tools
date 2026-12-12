@@ -50,9 +50,9 @@ var inertCommands = setOf("cat", "head", "tail", "more", "tac", "nl", "grep", "e
 	"cut", "tr", "uniq", "jq", "id", "whoami", "uname", "hostname", "exit", "return", "wait", "kill",
 	"mkfifo", "sync", "umask", "ulimit", "hash", "trap", "alias", "unalias", "source", ".")
 
-// evaluators are the builtins that evaluate a word they are given as an arithmetic expression or a
+// evaluatingBuiltins are the builtins that evaluate a word they are given as an arithmetic expression or a
 // subscript, which may run a command (`let 'a[$(cmd)]=1'`, `test -v 'a[`cmd`]'`, `printf -v`).
-var evaluators = setOf("let", "test", "[", "declare", "typeset", "read", "unset", "local", "readonly", "printf")
+var evaluatingBuiltins = setOf("let", "test", "[", "declare", "typeset", "read", "unset", "local", "readonly", "printf")
 
 // variableExpansion is a parameter expansion in a word.
 var variableExpansion = regexp.MustCompile(`\$[A-Za-z_{]`)
@@ -140,7 +140,7 @@ func plainSubcommand(tool string, args []string) bool {
 
 // evaluating is true for a builtin one of whose words is evaluated and may hold a command.
 func evaluating(name string, args []string) bool {
-	if !evaluators[name] {
+	if !evaluatingBuiltins[name] {
 		return false
 	}
 	if name == "printf" && (len(args) == 0 || !strings.HasPrefix(args[0], "-v")) {

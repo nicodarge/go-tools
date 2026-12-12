@@ -17,7 +17,8 @@ const (
 )
 
 // unreadable is the panic value of a command the guard cannot resolve: a refusal, not a crash.
-// heredoc marks a reason that is a whole refusal about a here-document, to be told as it is.
+// heredoc marks a reason that is a whole refusal (about a here-document, or a gh option that may hide its
+// subcommand), to be told as it is.
 type unreadable struct {
 	reason  string
 	heredoc bool
@@ -164,6 +165,14 @@ type analysis struct {
 	generation        int
 	parsed            map[string]parsedText
 	relevant          map[string]relevance
+	subscripted       map[subscriptKey]bool
+	subscriptBytes    int
+	evaluator         bool
+	prompted          bool
+	nullglob          bool
+	braced            map[rune]bool
+	globRunes         map[rune]bool
+	vanishing         map[rune]bool
 }
 
 func entryKey(h *hit, cwd string, known bool) string {
@@ -278,11 +287,37 @@ func parseShell(text string, deadline time.Time) (*syntax.File, error) {
 	if nesting(text) > maxNesting {
 		return nil, fmt.Errorf("more than %d brackets are open at once", maxNesting)
 	}
+	return parseBefore(deadline, func() (*syntax.File, error) {
+		file, err := syntax.NewParser(syntax.Variant(syntax.LangBash)).Parse(strings.NewReader(text), "")
+		if err == nil {
+			err = misreadHeredoc(file, text)
+		}
+		if err == nil {
+			err = exposeExtGlobs(file)
+		}
+		return file, err
+	})
+}
+
+// parseDocument parses text the way a here-document body is: the text of a word whose quotes are literal
+// and whose expansions are read, as bash reads the subscript of a name once the word is expanded.
+func parseDocument(text string, deadline time.Time) (*syntax.Word, error) {
+	if nesting(text) > maxNesting {
+		return nil, fmt.Errorf("more than %d brackets are open at once", maxNesting)
+	}
+	return parseBefore(deadline, func() (*syntax.Word, error) {
+		return syntax.NewParser(syntax.Variant(syntax.LangBash)).Document(strings.NewReader(text))
+	})
+}
+
+// parseBefore runs parse and gives up on it at the deadline.
+func parseBefore[T any](deadline time.Time, parse func() (T, error)) (T, error) {
+	var none T
 	if !time.Now().Before(deadline) {
 		giveUp("%s", errDeadline)
 	}
 	type parsed struct {
-		file *syntax.File
+		tree T
 		err  error
 	}
 	done := make(chan parsed, 1)
@@ -292,24 +327,18 @@ func parseShell(text string, deadline time.Time) (*syntax.File, error) {
 				done <- parsed{err: fmt.Errorf("the parser failed (%v)", recovered)}
 			}
 		}()
-		file, err := syntax.NewParser(syntax.Variant(syntax.LangBash)).Parse(strings.NewReader(text), "")
-		if err == nil {
-			err = misreadHeredoc(file, text)
-		}
-		if err == nil {
-			err = exposeExtGlobs(file)
-		}
-		done <- parsed{file, err}
+		tree, err := parse()
+		done <- parsed{tree, err}
 	}()
 	timer := time.NewTimer(time.Until(deadline))
 	defer timer.Stop()
 	select {
 	case result := <-done:
-		return result.file, result.err
+		return result.tree, result.err
 	case <-timer.C:
 		giveUp("%s", errDeadline)
 	}
-	return nil, nil
+	return none, nil
 }
 
 // harmlessWhenUnread is true for a script string given to another command that does not parse and holds
@@ -413,6 +442,11 @@ func (k *walker) subs(node syntax.Node, st *state) {
 		return
 	}
 	syntax.Walk(node, func(n syntax.Node) bool {
+		switch n.(type) {
+		case *syntax.CmdSubst, *syntax.ProcSubst, *syntax.Stmt:
+		default:
+			k.evaluated(n, st)
+		}
 		switch x := n.(type) {
 		case *syntax.CmdSubst:
 			inner := *st
@@ -465,6 +499,8 @@ func (k *walker) subs(node syntax.Node, st *state) {
 			}
 		case *syntax.Stmt:
 			return false
+		default:
+			k.evaluated(n, st)
 		}
 		return true
 	})
@@ -820,6 +856,9 @@ func (k *walker) decl(c *syntax.DeclClause, st *state) {
 		switch {
 		case arg.Name == nil:
 			word := k.a.unansi(k.word(arg.Value))
+			if evaluatesDeclared[c.Variant.Value] && strings.Contains(word, "=") {
+				k.subscript(k.a.opaque(word), false, st)
+			}
 			if strings.IndexByte(word, '[') > 0 {
 				k.homeUnseen(word, st, scoped)
 			}
@@ -933,17 +972,21 @@ func (k *walker) call(c *syntax.CallExpr, s *syntax.Stmt, st *state) bool {
 		return true
 	}
 	words := k.words(c.Args)
-	k.markGlobbed(c.Args, words)
 	if globbed(c.Args[0]) && !k.markdownBullet(c.Args) {
 		words[0] = k.a.addDyn(k.slice(c.Args[0]))
 	}
+	if k.markGlobs(c.Args, words) && hasDyn(words[0]) {
+		giveUp("a command word built at run time followed by a glob that may spell a gh or git word")
+	}
+	k.markGlobbed(c.Args, words)
 	if globReadBuiltins[baseName(words[0])] {
 		for index := 1; index < len(words); index++ {
-			if globbed(c.Args[index]) {
+			if globbed(c.Args[index]) && !hasDyn(words[index]) {
 				words[index] = k.a.addDyn(k.slice(c.Args[index]))
 			}
 		}
 	}
+	k.builtinSubscripts(words, st)
 	k.declThroughAWord(c, words, st)
 	quoted := make([]bool, len(c.Args))
 	for i, w := range c.Args {
@@ -963,6 +1006,9 @@ func (k *walker) call(c *syntax.CallExpr, s *syntax.Stmt, st *state) bool {
 // globReadBuiltins are the builtins whose options and names the guard reads: an unquoted glob in their
 // words may expand to a file name that spells an option or a variable, so it counts as built at run time.
 var globReadBuiltins = setOf("builtin", "command", "read", "mapfile", "readarray", "getopts", "printf")
+
+// evaluatesDeclared are the declaration builtins that evaluate the subscript of a name they assign.
+var evaluatesDeclared = setOf("declare", "typeset", "local")
 
 // declarationBuiltins are the builtins that assign the variables they are given.
 var declarationBuiltins = setOf("export", "declare", "typeset", "local", "readonly")
