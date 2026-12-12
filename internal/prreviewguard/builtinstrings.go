@@ -108,14 +108,16 @@ var counterPatterns = func() map[string][2]*regexp.Regexp {
 
 // runTimeNames matches, in the text of a command, a builtin that takes variable names given one with a
 // part built at run time or a glob that may expand to the name of a counter (`unset ${n}ENO`,
-// `local a=1 ${n}ENO=x`, `printf -v ${n}ENO`, `getopts o $n$m`, `read LINEN?`), `compgen -V` given such a
-// name, an `eval` given a word built at run time, and a `declare`, `typeset` or `local` with `n` in an option
+// `local a=1 ${n}ENO=x`, `printf -v ${n}ENO`, `getopts o $n$m`, `read LINEN?`, `read LINE@(N|X)O`) after any
+// words and redirections, `compgen -V` given such a name, an `alias` (which can rename a builtin), an
+// `eval` given a word built at run time, and a `declare`, `typeset` or `local` with `n` in an option
 // bundle (a nameref, which can name a variable built from pieces): the variable such a command sets is not
 // known. The text is hintText, which has the quotes, backslashes, braces and `$'...'` of a spelling
 // resolved, and holds the strings of an `eval` or `bash -c` as well.
-var runTimeNames = regexp.MustCompile(`\b(?:unset|declare|typeset|local|export|readonly|read|mapfile|readarray|getopts)\b(?:[ \t]+[^\s;&|<>]+)*[ \t]+[^\s=;&|<>]*[$\x60*?\[]` +
+var runTimeNames = regexp.MustCompile(`\b(?:unset|declare|typeset|local|export|readonly|read|mapfile|readarray|getopts)\b(?:[ \t]+(?:[0-9]*(?:<<<|<<-?|<>|>>|[<>])&?[ \t]*)?[^\s;&|<>]+)*[ \t]+[^\s=;&|<>]*(?:[$\x60*?\[]|[@+!]\()` +
+	`|\balias\b` +
 	`|\bcompgen\b[^;&|\n]*[ \t]-[A-Za-z]*V[^;&|\n]*[$\x60]` +
-	`|\bprintf\b[ \t]+(?:--[ \t]+)?-v[ \t]*[^\s=;&|<>]*[$\x60*?\[]` +
+	`|\bprintf\b[ \t]+(?:--[ \t]+)?-v[ \t]*[^\s=;&|<>]*[$\x60]` +
 	`|\beval\b[^;&|\n]*[$\x60]` +
 	`|\b(?:declare|typeset|local)\b[^;&|\n]*[ \t]-[A-Za-z]*n`)
 

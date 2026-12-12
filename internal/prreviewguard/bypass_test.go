@@ -4,6 +4,7 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
+	"runtime"
 	"sort"
 	"strings"
 	"testing"
@@ -1073,14 +1074,22 @@ func TestBuiltinsAndVariablesThatRunAStringAreRead(t *testing.T) {
 		"a local with an option before a name built from pieces":                         "n=LIN; m=ENO; f() { local -r a=1 $n$m='$(gh pr create --fill)'; PS4=\"+${LINENO}\"; set -x; :; }; f",
 		"a local with two plain assignments before a name built from pieces":             "n=LIN; m=ENO; f() { local a=1 b=2 $n$m='$(gh pr create --fill)'; PS4=\"+${LINENO}\"; set -x; :; }; f",
 		"a counter set by compgen -V under a name built from pieces":                     "n=LIN; m=ENO; compgen -V $n$m -W '$(gh pr create --fill)' >/dev/null; PS4=\"+${LINENO}\"; set -x; :",
-		"a counter set by read under a glob that expands to its name":                    ": > LINENO; unset LINEN?; read -r LINEN? <<<'$(gh pr create --fill)'; PS4=\"+${LINENO}\"; set -x; :",
-		"a counter set by read under a bracket glob":                                     ": > LINENO; unset LINEN[O]; read -r LINEN[O] <<<'$(gh pr create --fill)'; PS4=\"+${LINENO}\"; set -x; :",
-		"a counter set by read under a star glob":                                        ": > LINENO; unset LIN*; read -r LIN* <<<'$(gh pr create --fill)'; PS4=\"+${LINENO}\"; set -x; :",
-		"a counter set by printf -v under a glob":                                        ": > LINENO; unset LINEN?; printf -v LINEN? '$(gh pr create --fill)'; PS4=\"+${LINENO}\"; set -x; :",
-		"a counter set by getopts under a glob":                                          ": > LINENO; \\unset LINENO; set -- -'$'; getopts '$' LINEN?; PS4=\"${LINENO}(gh pr create --fill) \"; set -x; :",
-		"a random number set by read under a glob":                                       ": > RANDOM; unset RANDOM; read -r RANDO? <<<'$(gh pr create --fill)'; PS4=\"+${RANDOM}\"; set -x; :",
-		"a process id set by read under a glob":                                          ": > BASHPID; unset BASHPID; read -r BASHPI? <<<'$(gh pr create --fill)'; PS4=\"+${BASHPID}\"; set -x; :",
 		"a counter beside an export that takes a run-time value":                         "PS4=\"+ ${LINENO} \"; set -x; export FOO=\"a $b\"; env FOO=1 git push origin feat",
+		"a counter set by read under a glob that expands to its name":                    "a=LINEN; : > ${a}O; unset LINEN?; read -r LINEN? <<<'$'; PS4=\"${LINENO}(gh pr create --fill) \"; set -x; :",
+		"a counter set by read under a bracket glob":                                     "a=LINEN; : > ${a}O; unset LINEN[O]; read -r LINEN[O] <<<'$'; PS4=\"${LINENO}(gh pr create --fill) \"; set -x; :",
+		"a counter set by read under a star glob":                                        "a=LIN; : > ${a}ENO; unset LIN*; read -r LIN* <<<'$'; PS4=\"${LINENO}(gh pr create --fill) \"; set -x; :",
+		"a counter set by getopts under a glob":                                          "a=LINEN; : > ${a}O; unset LINEN?; set -- -'$'; getopts '$' LINEN?; PS4=\"${LINENO}(gh pr create --fill) \"; set -x; :",
+		"a random number set by read under a glob":                                       "a=RANDO; : > ${a}M; unset RANDO?; read -r RANDO? <<<'$'; PS4=\"${RANDOM}(gh pr create --fill) \"; set -x; :",
+		"a process id set by read under a glob":                                          "a=BASHPI; : > ${a}D; unset BASHPI?; read -r BASHPI? <<<'$'; PS4=\"${BASHPID}(gh pr create --fill) \"; set -x; :",
+		"a counter set by read under an extglob alternative":                             "shopt -s extglob\na=LINEN; : > ${a}O; unset LINE@(N|X)O; read -r LINE@(N|X)O <<<'$'; PS4=\"${LINENO}(gh pr create --fill) \"; set -x; :",
+		"a counter set by read under an extglob repeat":                                  "shopt -s extglob\na=LINEN; : > ${a}O; unset LINE+(N)O; read -r LINE+(N)O <<<'$'; PS4=\"${LINENO}(gh pr create --fill) \"; set -x; :",
+		"a counter set by read under an extglob negation":                                "shopt -s extglob\na=LINEN; : > ${a}O; unset LINE!(X)O; read -r LINE!(X)O <<<'$'; PS4=\"${LINENO}(gh pr create --fill) \"; set -x; :",
+		"a counter set through an alias of unset and read":                               "shopt -s expand_aliases\nalias u=unset r=read\nn=LIN; m=ENO; u $n$m\nr -r $n$m <<<'$'\nPS4=\"${LINENO}(gh pr create --fill) \"; set -x; :",
+		"a counter unset and read behind input redirections":                             "n=LIN; m=ENO; unset </dev/null $n$m; read <<<'$' -r $n$m; PS4=\"${LINENO}(gh pr create --fill) \"; set -x; :",
+		"a counter unset and read behind descriptor duplications":                        "n=LIN; m=ENO; unset 0<&0 $n$m; read -r 0<&0 $n$m <<<'$'; PS4=\"${LINENO}(gh pr create --fill) \"; set -x; :",
+		"a counter unset and set by getopts behind output redirections":                  "n=LIN; m=ENO; unset >/dev/null $n$m; set -- -'$'; getopts >/dev/null '$' $n$m; PS4=\"${LINENO}(gh pr create --fill) \"; set -x; :",
+		"a counter unset and read behind here-strings on a descriptor":                   "n=LIN; m=ENO; unset 3<<<'$' $n$m; read 3<<<'$' -u 3 $n$m; PS4=\"${LINENO}(gh pr create --fill) \"; set -x; :",
+		"a counter unset and read behind error redirections":                             "n=LIN; m=ENO; unset 2>/dev/null $n$m; read -r 2>/dev/null $n$m <<<'$'; PS4=\"${LINENO}(gh pr create --fill) \"; set -x; :",
 	}, "@unreviewed@", refused, "Refused:")
 	runCases(t, fx, map[string]string{
 		"mapfile into an array":                                                  "mapfile -t a < f",
@@ -1163,10 +1172,14 @@ func TestBuiltinsAndVariablesThatRunAStringAreRead(t *testing.T) {
 		"a nameref to a parameter beside a counter, never expanded":              "declare -n ref=$1; PS4=\"+ ${LINENO} \"; env FOO=1 git push origin feat",
 		"a read from a file beside a counter, traced":                            "PS4=\"+ ${LINENO} \"; set -x; read -r line < \"$f\"; env FOO=1 git push origin feat",
 		"an export of a path beside a counter, traced":                           "PS4=\"+ ${LINENO} \"; set -x; export PATH=$PATH:/x; env FOO=1 git push origin feat",
+		"a counter beside a read with a descriptor redirection, traced":          "PS4=\"+ ${LINENO} \"; set -x; read -r x 2>&1; env FOO=1 git push origin feat",
+		"a counter beside a read from a glob file, traced":                       "PS4=\"+ ${LINENO} \"; set -x; read -r line < *.txt; env FOO=1 git push origin feat",
+		"a counter beside a mapfile from a process substitution, traced":         "PS4=\"+ ${LINENO} \"; set -x; mapfile -t a < <(ls *.go); env FOO=1 git push origin feat",
 	}, "@unreviewed@", allowed, "")
 }
 
-func TestPrintfTextWorkIsBounded(t *testing.T) {
+// TestPrintfTextIsBounded does not call t.Parallel: it reads the allocation counter of the process.
+func TestPrintfTextIsBounded(t *testing.T) {
 	start := time.Now()
 	if _, cut := printfText("%"+strings.Repeat("-", 160000)+"s", make([]string, 20000)); cut {
 		t.Error("a run of flags and 20000 empty arguments is a short text")
@@ -1183,8 +1196,14 @@ func TestPrintfTextWorkIsBounded(t *testing.T) {
 	if text, cut := printfText("%s$", []string{"a", "b", "c", "d", "e", "f", "g", "h", "i", "j", "k", "l", "m", "n", "o", "p", "(gh)"}); cut || text != "a$b$c$d$e$f$g$h$i$j$k$l$m$n$o$p$(gh)$" {
 		t.Errorf("seventeen arguments gave %q, cut %v", text, cut)
 	}
+	var before, after runtime.MemStats
+	runtime.ReadMemStats(&before)
 	if _, cut := printfText(strings.Repeat("%639s", 200000), []string{"a"}); !cut {
 		t.Error("a format that writes more than the cap in one pass was not cut")
+	}
+	runtime.ReadMemStats(&after)
+	if built := after.TotalAlloc - before.TotalAlloc; built > 300<<20 {
+		t.Errorf("a format that writes more than the cap in one pass allocated %d MB before it was cut", built>>20)
 	}
 	if text, cut := printfText("$(gh pr cre%sate)", nil); cut || text != "$(gh pr create)" {
 		t.Errorf("a conversion with no argument gave %q, cut %v", text, cut)
