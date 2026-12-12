@@ -3746,3 +3746,22 @@ func TestAGitVariableSetByAnExpansionOrBuiltAtRunTimeIsRefusedBesideAPush(t *tes
 		"a prompt command that runs a written file":  "echo 'git push --no-verify origin feat' > s.sh; PROMPT_COMMAND='$(bash s.sh)'; true",
 	}, "@foreign@", refused, "cannot be read reliably")
 }
+
+// TestACoprocAfterAnAliasThatEndsACommandKeepsTheLookup pins that the word after a coproc is a command word, so an alias is looked up there as after `time`, and that an assignment word with a blank in its subscript after such an alias is refused (the guard fails closed: the expanded text does not parse).
+func TestACoprocAfterAnAliasThatEndsACommandKeepsTheLookup(t *testing.T) {
+	fx := bypassFixture(t)
+	runCases(t, fx, map[string]string{
+		"coproc after a command-ending alias":          "shopt -s expand_aliases\nalias g=git\nalias x='true;'\nx coproc g push --no-verify origin feat",
+		"coproc after time":                            "shopt -s expand_aliases\nalias g=git\nalias x='true;'\nx time coproc g push --no-verify origin feat",
+		"coproc after an empty alias":                  "shopt -s expand_aliases\nalias g=git\nalias x=''\nx coproc g push --no-verify origin feat",
+		"coproc after a background alias":              "shopt -s expand_aliases\nalias g=git\nalias x='true &'\nx coproc g push --no-verify origin feat",
+		"a subscript with a blank":                     "shopt -s expand_aliases\nalias g=git\nalias x='true;'\nx A[x y]=1 g push --no-verify origin feat",
+		"a subscript with a blank, empty alias":        "shopt -s expand_aliases\nalias g=git\nalias x=''\nx A[x y]=1 g push --no-verify origin feat",
+		"a subscript with a blank, background alias":   "shopt -s expand_aliases\nalias g=git\nalias x='true &'\nx A[x y]=1 g push --no-verify origin feat",
+		"a subscript that is a blank":                  "shopt -s expand_aliases\nalias g=git\nalias x='true;'\nx A[ ]=1 g push --no-verify origin feat",
+		"a subscript without a blank, an over-refusal": "shopt -s expand_aliases\nalias g=git\nalias x='true;'\nx A[1]=1 g push origin feat",
+	}, "@unreviewed@", refused, "Refused:")
+	runCases(t, fx, map[string]string{
+		"a plain assignment after the alias": "shopt -s expand_aliases\nalias g=git\nalias x='true;'\nx A=1 g push origin feat",
+	}, "@unreviewed@", allowed, "")
+}

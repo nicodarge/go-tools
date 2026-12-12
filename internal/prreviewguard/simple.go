@@ -453,8 +453,8 @@ type trapDef struct {
 }
 
 // aliasNext says how bash reads the word after an alias value. The word is looked up as an alias in every
-// state but nextNone. In nextAssign an assignment word before it leaves it so, in nextCommand `time` and `!`
-// do as well, and in nextTime and nextTimeOpt (after `time` and `time -p`) so do the options `-p` and `--`
+// state but nextNone. In nextAssign an assignment word before it leaves it so, in nextCommand `time`, `!` and
+// `coproc` do as well, and in nextTime and nextTimeOpt (after `time` and `time -p`) so do the options `-p` and `--`
 // of `time`.
 type aliasNext int
 
@@ -478,6 +478,8 @@ func (n aliasNext) after(w string, assign bool) (aliasNext, bool) {
 	case n >= nextCommand && w == "time":
 		return nextTime, true
 	case n >= nextCommand && w == "!":
+		return nextCommand, true
+	case n >= nextCommand && w == "coproc":
 		return nextCommand, true
 	case n >= nextAssign && assign:
 		return nextAssign, true
