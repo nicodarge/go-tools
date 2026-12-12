@@ -1,6 +1,8 @@
 package prreviewguard
 
 import (
+	"regexp"
+	"sort"
 	"strings"
 	"unicode/utf8"
 
@@ -8,10 +10,10 @@ import (
 )
 
 // simple reads one command whose words are resolved; it reports a command that cannot fail.
-func (k *walker) simple(words []string, env *envFx, st *state, s *syntax.Stmt) bool {
+func (k *walker) simple(words []string, quoted []bool, env *envFx, st *state, s *syntax.Stmt) bool {
 	if len(words) > 1 && assignment.MatchString(words[0]) {
 		env.noteWord(words[0])
-		return k.simple(words[1:], env, st, s)
+		return k.simple(words[1:], tailOf(quoted), env, st, s)
 	}
 	wrapped := words
 	words = unwrapBuiltins(words)
@@ -23,7 +25,7 @@ func (k *walker) simple(words []string, env *envFx, st *state, s *syntax.Stmt) b
 		k.callFunc(def, st)
 	}
 	if text, ok := k.a.aliases[wrapped[0]]; ok && !k.a.expanding[wrapped[0]] {
-		k.expandAlias(wrapped[0], text, wrapped[1:], env, st)
+		k.expandAlias(wrapped[0], text, wrapped[1:], tailOf(quoted), env, st)
 	}
 	if first == "[" || first == "test" {
 		k.testedOperands(words, st)
@@ -196,7 +198,7 @@ func (k *walker) find(words []string, st *state) {
 			}
 			if end > position+1 {
 				inner := *st
-				k.simple(words[position+1:end], &envFx{}, &inner, nil)
+				k.simple(words[position+1:end], nil, &envFx{}, &inner, nil)
 			}
 			position = end
 		}
@@ -239,20 +241,306 @@ func (k *walker) defineAliases(args []string, env *envFx, st *state) {
 	}
 }
 
-func (k *walker) expandAlias(name, text string, args []string, env *envFx, st *state) {
+// expandAlias runs an alias with its arguments as bash does. quoted says for each argument whether it has
+// a quote or a backslash in it (nil when that is not known): the flag of an alias that ends in a blank
+// survives such a word in bash. The guard looks it up as well, which bash does not.
+func (k *walker) expandAlias(name, text string, args []string, quoted []bool, env *envFx, st *state) {
+	expanded, next := k.aliasValue(text, map[string]bool{name: true})
+	k.a.expanding[name] = true
+	defer delete(k.a.expanding, name)
+	k.runWords(expanded, next, args, quoted, env, st)
+}
+
+// runWords runs the text of an alias value followed by the words after it, in the state next that the value
+// leaves, and so reads the words as bash does after an alias.
+func (k *walker) runWords(expanded string, next aliasNext, args []string, quoted []bool, env *envFx, st *state) {
 	var sb strings.Builder
-	sb.WriteString(text)
-	for _, w := range args {
+	sb.WriteString(expanded)
+	for i, w := range args {
 		sb.WriteByte(' ')
-		if hasDyn(w) {
+		keep := i < len(quoted) && quoted[i]
+		dyn := hasDyn(w)
+		if next != nextNone && !dyn {
+			if expansion, more, ok := k.aliasWord(w, nil); ok {
+				sb.WriteString(expansion)
+				if !keep {
+					next = more
+				}
+				continue
+			}
+		}
+		if next != nextNone && !keep {
+			written := w
+			if dyn {
+				written = k.a.raw(w)
+			}
+			assign := assignPrefix.MatchString(written)
+			if more, ok := next.after(written, assign); ok && (!assign || dyn || rawAssignment.MatchString(w)) {
+				sb.WriteString(written)
+				next = more
+				continue
+			}
+		}
+		if !keep {
+			next = nextNone
+		}
+		if dyn {
 			sb.WriteString(k.a.raw(w))
 		} else {
 			sb.WriteString(shellQuote(w))
 		}
 	}
-	k.a.expanding[name] = true
-	defer delete(k.a.expanding, name)
 	k.runInShell(sb.String(), env, st)
+}
+
+// aliasNext says how bash reads the word after an alias value. The word is looked up as an alias in every
+// state but nextNone. In nextAssign an assignment word before it leaves it so, in nextCommand `time` and `!`
+// do as well, and in nextTime and nextTimeOpt (after `time` and `time -p`) so do the options `-p` and `--`
+// of `time`.
+type aliasNext int
+
+const (
+	nextNone aliasNext = iota
+	nextAlias
+	nextAssign
+	nextCommand
+	nextTime
+	nextTimeOpt
+)
+
+// after is the state after the word w, which is not an alias, and whether w leaves the lookup going;
+// assign says the word is an assignment.
+func (n aliasNext) after(w string, assign bool) (aliasNext, bool) {
+	switch {
+	case n == nextTime && w == "-p":
+		return nextTimeOpt, true
+	case (n == nextTime || n == nextTimeOpt) && w == "--":
+		return nextCommand, true
+	case n >= nextCommand && w == "time":
+		return nextTime, true
+	case n >= nextCommand && w == "!":
+		return nextCommand, true
+	case n >= nextAssign && assign:
+		return nextAssign, true
+	}
+	return nextNone, false
+}
+
+var (
+	// assignPrefix is the start of a word that bash reads as an assignment.
+	assignPrefix = regexp.MustCompile(`^[A-Za-z_][A-Za-z0-9_]*(?:\[[^\]]*\])?\+?=`)
+	// rawAssignment is an assignment word that can be written back unquoted without changing how a shell
+	// reads the text.
+	rawAssignment = regexp.MustCompile(`^[A-Za-z_][A-Za-z0-9_]*(?:\[[^\]\s;&|()<>'"\\$` + "`" + `{}]+\])?\+?=[^\s;&|()<>'"\\$` + "`" + `{}]*$`)
+)
+
+// lastIsDash is true for the command of a `time` that is only `--`, which ends the options of `time`.
+func lastIsDash(stmt *syntax.Stmt) bool {
+	call, isCall := stmt.Cmd.(*syntax.CallExpr)
+	return isCall && len(call.Assigns) == 0 && len(call.Args) == 1 && call.Args[0].Lit() == "--"
+}
+
+// timeDashCall is the command of a `time` whose first word is `--`, which the parser takes for the command
+// and which is the end of the options of `time`.
+func timeDashCall(clause *syntax.TimeClause) *syntax.CallExpr {
+	if clause.Stmt == nil {
+		return nil
+	}
+	cmd := clause.Stmt.Cmd
+	for {
+		pipe, isPipe := cmd.(*syntax.BinaryCmd)
+		if !isPipe || (pipe.Op != syntax.Pipe && pipe.Op != syntax.PipeAll) {
+			break
+		}
+		cmd = pipe.X.Cmd
+	}
+	call, isCall := cmd.(*syntax.CallExpr)
+	if !isCall || len(call.Assigns) > 0 || len(call.Args) < 2 || call.Args[0].Lit() != "--" {
+		return nil
+	}
+	return call
+}
+
+// endsInBlank is true for a value after which bash also expands the next word: it ends in a space or a
+// tab, never a newline.
+func endsInBlank(text string) bool {
+	return strings.HasSuffix(text, " ") || strings.HasSuffix(text, "\t")
+}
+
+// aliasWord is what bash puts in place of the word w when it is looked up as an alias, and how the word
+// after it is read. An alias being expanded in the same chain is left as it is.
+func (k *walker) aliasWord(w string, active map[string]bool) (expansion string, next aliasNext, ok bool) {
+	value, found := k.a.aliases[w]
+	if !found || active[w] {
+		return "", nextNone, false
+	}
+	k.tick()
+	if active == nil {
+		active = map[string]bool{}
+	}
+	active[w] = true
+	defer delete(active, w)
+	expansion, next = k.aliasValue(value, active)
+	return expansion, next, true
+}
+
+// aliasValue is an alias value with the aliases that bash looks up in it written out, and how the word
+// after it is read. The first word of every command of the value is looked up, and a word after an alias
+// that asks for it, a quoted word between them not ending that; an alias being expanded is not looked up.
+// After a value that is empty, ends in a blank, `;`, `&` or a newline, or whose last command
+// ends on such an alias, a bare assignment, a redirection, `!` or `time`, bash looks up the next word as
+// the start of a command, and so it does after a last word with a quote or a backslash in it.
+func (k *walker) aliasValue(value string, active map[string]bool) (expansion string, next aliasNext) {
+	if strings.TrimSpace(value) == "" {
+		return value, nextCommand
+	}
+	if endsInBlank(value) {
+		next = nextAlias
+	}
+	if last := strings.TrimRight(value, " \t"); strings.HasSuffix(last, ";") || strings.HasSuffix(last, "&") || strings.HasSuffix(last, "\n") {
+		next = nextCommand
+	}
+	file, err := parseShell(value, k.a.deadline)
+	if err != nil {
+		return value, next
+	}
+	if len(file.Stmts) > 0 {
+		leaf := file.Stmts[len(file.Stmts)-1]
+		for {
+			binary, isBinary := leaf.Cmd.(*syntax.BinaryCmd)
+			if !isBinary {
+				break
+			}
+			leaf = binary.Y
+		}
+		if clause, isTime := leaf.Cmd.(*syntax.TimeClause); isTime {
+			switch {
+			case clause.Stmt == nil && clause.PosixFormat:
+				next = nextTimeOpt
+			case clause.Stmt == nil:
+				next = nextTime
+			case lastIsDash(clause.Stmt):
+				next = nextCommand
+			}
+		}
+		if leaf.Cmd == nil {
+			next = max(next, nextAssign)
+			if leaf.Negated {
+				next = nextCommand
+			}
+		}
+	}
+	type edit struct {
+		from, to int
+		text     string
+	}
+	var edits []edit
+	dashCalls := map[*syntax.CallExpr]bool{}
+	lastEnd := -1
+	lastNext, lastQuoted := nextNone, false
+	syntax.Walk(file, func(n syntax.Node) bool {
+		if clause, isTime := n.(*syntax.TimeClause); isTime {
+			if dash := timeDashCall(clause); dash != nil {
+				dashCalls[dash] = true
+			}
+			return true
+		}
+		call, isCall := n.(*syntax.CallExpr)
+		if !isCall {
+			return true
+		}
+		pending := nextCommand
+		if len(call.Assigns) > 0 {
+			pending = nextAssign
+		}
+		start := 0
+		if dashCalls[call] {
+			start = 1
+		}
+		for position := start; position < len(call.Args); position++ {
+			word := call.Args[position]
+			from, to := int(word.Pos().Offset()), int(word.End().Offset())
+			lit, plain := literalWord(word, value)
+			if pending != nextNone && plain {
+				if replaced, more, ok := k.aliasWord(lit, active); ok {
+					edits = append(edits, edit{from, to, replaced})
+					pending = more
+					continue
+				}
+			}
+			if position > start && pending != nextNone && quotedWord(word) {
+				continue
+			}
+			if !plain {
+				lit = ""
+			}
+			pending, _ = pending.after(lit, assignPrefix.MatchString(value[from:to]))
+		}
+		if end := int(call.End().Offset()); end >= lastEnd {
+			lastEnd = end
+			closed := strings.TrimSpace(value[end:]) == ""
+			lastNext = nextNone
+			if closed {
+				lastNext = pending
+			}
+			lastQuoted = closed && len(call.Args) > 0 && strings.ContainsAny(value[call.Args[len(call.Args)-1].Pos().Offset():end], "\\'\"")
+		}
+		return true
+	})
+	sort.Slice(edits, func(i, j int) bool { return edits[i].from < edits[j].from })
+	var sb strings.Builder
+	pos := 0
+	for _, e := range edits {
+		if e.from < pos {
+			giveUp("an alias chain this hook cannot read")
+		}
+		sb.WriteString(value[pos:e.from])
+		sb.WriteString(e.text)
+		pos = e.to
+	}
+	sb.WriteString(value[pos:])
+	next = max(next, lastNext)
+	if lastQuoted {
+		next = max(next, nextAlias)
+	}
+	return sb.String(), next
+}
+
+// quotedWord is true for a word with a quote or a backslash of its own: bash does not look it up as an
+// alias, and it does not end the lookup of the words after an alias that ends in a blank.
+func quotedWord(word *syntax.Word) bool {
+	for _, part := range word.Parts {
+		switch p := part.(type) {
+		case *syntax.SglQuoted, *syntax.DblQuoted:
+			return true
+		case *syntax.Lit:
+			if strings.Contains(p.Value, `\`) {
+				return true
+			}
+		}
+	}
+	return false
+}
+
+// tailOf drops the first flag of a list that may be absent.
+func tailOf(flags []bool) []bool {
+	if len(flags) == 0 {
+		return nil
+	}
+	return flags[1:]
+}
+
+// literalWord is the text of a word made of one unquoted literal, the only kind bash looks up as an alias.
+func literalWord(word *syntax.Word, source string) (string, bool) {
+	if len(word.Parts) != 1 {
+		return "", false
+	}
+	lit, ok := word.Parts[0].(*syntax.Lit)
+	from, to := int(word.Pos().Offset()), int(word.End().Offset())
+	if !ok || from < 0 || to > len(source) || source[from:to] != lit.Value {
+		return "", false
+	}
+	return lit.Value, true
 }
 
 // trap reads the action of `trap action signal...`, which the shell runs later.

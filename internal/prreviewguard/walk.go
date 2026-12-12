@@ -147,6 +147,8 @@ type walker struct {
 	a    *analysis
 	src  string
 	root bool
+	// timeDash is the command of the last `time` read whose first word is `--`.
+	timeDash *syntax.CallExpr
 }
 
 // maxNesting bounds the brackets (parentheses, braces and square brackets) open at once in a text the
@@ -490,6 +492,7 @@ func (k *walker) command(s *syntax.Stmt, st *state) bool {
 		k.funcDecl(c, st)
 	case *syntax.TimeClause:
 		if c.Stmt != nil {
+			k.timeDash = timeDashCall(c)
 			return k.stmt(c.Stmt, st)
 		}
 	case *syntax.CoprocClause:
@@ -851,7 +854,17 @@ func (k *walker) call(c *syntax.CallExpr, s *syntax.Stmt, st *state) bool {
 		words[0] = k.a.addDyn(k.slice(c.Args[0]))
 	}
 	k.declThroughAWord(c, words, st)
-	return k.simple(words, env, st, s)
+	quoted := make([]bool, len(c.Args))
+	for i, w := range c.Args {
+		quoted[i] = quotedWord(w)
+	}
+	if c == k.timeDash {
+		words, quoted = words[1:], quoted[1:]
+		if words[0] == "time" || words[0] == "!" || assignPrefix.MatchString(words[0]) {
+			k.runWords("", nextCommand, words, nil, env, st)
+		}
+	}
+	return k.simple(words, quoted, env, st, s)
 }
 
 // declarationBuiltins are the builtins that assign the variables they are given.
