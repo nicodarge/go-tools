@@ -1,7 +1,6 @@
 package prreviewguard
 
 import (
-	"slices"
 	"strings"
 	"unicode/utf8"
 
@@ -14,15 +13,17 @@ func (k *walker) simple(words []string, env *envFx, st *state, s *syntax.Stmt) b
 		env.noteWord(words[0])
 		return k.simple(words[1:], env, st, s)
 	}
+	quoted := k.a.quotedWord
+	k.a.quotedWord = false
 	first := baseName(words[0])
 	if def, ok := k.a.funcs[words[0]]; ok {
 		k.callFunc(def, st)
 	}
-	if text, ok := k.a.aliases[words[0]]; ok && !k.a.expanding[words[0]] {
+	if text, ok := k.a.aliases[words[0]]; ok && !k.a.expanding[words[0]] && !quoted {
 		k.expandAlias(words[0], text, words[1:], env, st)
 	}
 	bwords := unwrapBuiltin(words)
-	aliased := k.a.aliasDead || k.aliasedAmong(words[:len(words)-len(bwords)+1])
+	aliased := k.a.aliasDead || k.aliasedAmong(words[:len(words)-len(bwords)+1], quoted)
 	name := bwords[0]
 	if native := baseName(name); native == "find" || native == "printf" || native == "true" || native == ":" {
 		name = native
@@ -43,7 +44,7 @@ func (k *walker) simple(words []string, env *envFx, st *state, s *syntax.Stmt) b
 				st.clear = true
 			}
 		}
-		return true
+		return k.unsetCannotFail(bwords[1:])
 	case "read", "mapfile", "readarray", "getopts", "printf":
 		for _, written := range writtenNames(name, bwords[1:]) {
 			if base, _, _ := strings.Cut(written, "["); base == claudeCode || hasDyn(written) {
@@ -54,20 +55,20 @@ func (k *walker) simple(words []string, env *envFx, st *state, s *syntax.Stmt) b
 		return false
 	case "set":
 		k.setOptions(bwords[1:], st)
-		return true
+		return setCannotFail(bwords[1:])
 	case "shopt":
 		for _, w := range bwords[1:] {
 			if strings.Contains(w, "lastpipe") {
 				giveUp("shopt %s changes how the shell runs the next commands", w)
 			}
 		}
-		if slices.Contains(bwords[1:], "-u") && slices.Contains(bwords[1:], "expand_aliases") {
+		if shoptUnsetsAliases(bwords[1:]) {
 			k.a.aliasOff = true
 		}
-		return true
+		return shoptCannotFail(bwords[1:])
 	case "alias":
 		k.defineAliases(bwords[1:], env, st, s)
-		return true
+		return aliasCannotFail(bwords[1:])
 	case "unalias":
 		for _, w := range bwords[1:] {
 			if w == "-a" || hasDyn(w) {
@@ -75,10 +76,10 @@ func (k *walker) simple(words []string, env *envFx, st *state, s *syntax.Stmt) b
 			}
 			k.a.aliasAt[w] = deadAlias
 		}
-		return true
+		return len(bwords) == 2 && bwords[1] == "-a"
 	case "trap":
 		k.trap(bwords[1:], env, st)
-		return true
+		return trapCannotFail(bwords[1:])
 	case "eval":
 		k.eval(bwords, env, st)
 		if aliased {
@@ -195,12 +196,12 @@ func (k *walker) find(words []string, st *state) {
 // not be what they look like: one of them is an alias, or a write to the alias table was not read (a name
 // built at run time, BASH_ALIASES, enable). Bash then runs something else, and the directory it would have
 // changed stays.
-func (k *walker) aliasedAmong(names []string) bool {
+func (k *walker) aliasedAmong(names []string, quoted bool) bool {
 	if k.a.aliasUnread {
 		return true
 	}
-	for _, name := range names {
-		if _, ok := k.a.aliases[name]; ok {
+	for index, name := range names {
+		if _, ok := k.a.aliases[name]; ok && !(index == 0 && quoted) {
 			return true
 		}
 	}
@@ -212,7 +213,7 @@ func (k *walker) aliasedAmong(names []string) bool {
 // at run time): cd, eval, builtin or command then run a program of that name or nothing, and the directory
 // they would change stays.
 func (k *walker) enable(args []string) {
-	if k.a.prose > 0 || !k.a.wholeMention {
+	if (k.a.prose > 0 && k.a.dataBody) || !k.a.wholeMention {
 		return
 	}
 	for _, w := range args {
@@ -256,7 +257,7 @@ func shellQuote(word string) string {
 	return "'" + strings.ReplaceAll(word, "'", `'\''`) + "'"
 }
 
-// deadAlias is the line of an alias that bash may not expand where the guard reads it: defined in a
+// deadAlias is the command line of an alias that bash may not expand where the guard reads it: defined in a
 // subshell, a condition, a list or a text evaluated, or after expand_aliases was switched off.
 const deadAlias = int(^uint(0) >> 1)
 
@@ -274,7 +275,7 @@ func (k *walker) defineAliases(args []string, env *envFx, st *state, s *syntax.S
 		k.a.aliases[name] = text
 		k.a.aliasAt[name] = deadAlias
 		if unconditional {
-			k.a.aliasAt[name] = k.a.topEnd
+			k.a.aliasAt[name] = k.a.unit
 		}
 		k.script(text, inherit(st, env, false))
 	}
@@ -295,7 +296,7 @@ func (k *walker) expandAlias(name, text string, args []string, env *envFx, st *s
 	defer delete(k.a.expanding, name)
 	dead := k.a.aliasDead
 	defer func() { k.a.aliasDead = dead }()
-	k.a.aliasDead = dead || k.a.inFunc > 0 || k.a.aliasOff || k.a.aliasAt[name] >= k.a.topStart
+	k.a.aliasDead = dead || k.a.inFunc > 0 || k.a.aliasOff || k.a.aliasAt[name] >= k.a.unit
 	k.runInShell(sb.String(), env, st)
 	if strings.HasSuffix(text, " ") || strings.HasSuffix(text, "\t") {
 		st.cwd, st.cwdKnown = "", false
@@ -327,6 +328,9 @@ func (k *walker) trap(args []string, env *envFx, st *state) {
 			k.a.trapSeen = map[string]bool{}
 		}
 		if !k.a.trapSeen[key] {
+			if len(k.a.traps) >= maxTraps {
+				giveUp("too many traps to judge (more than %d)", maxTraps)
+			}
 			k.a.trapSeen[key] = true
 			k.a.traps = append(k.a.traps, def)
 		}

@@ -12,6 +12,7 @@ const (
 	maxSteps   = 400000
 	maxDepth   = 64
 	maxEntries = 128
+	maxTraps   = 64
 )
 
 // unreadable is the panic value of a command the guard cannot resolve: a refusal, not a crash.
@@ -102,8 +103,9 @@ type analysis struct {
 	aliasOff          bool
 	topStmt           *syntax.Stmt
 	aliasAt           map[string]int
-	topStart          int
-	topEnd            int
+	unit              int
+	quotedWord        bool
+	readonlyMention   bool
 	inFunc            int
 	wholeMention      bool
 	ghRepoMentioned   bool
@@ -731,6 +733,7 @@ func (k *walker) call(c *syntax.CallExpr, s *syntax.Stmt, st *state) bool {
 		}
 	}
 	k.declThroughAWord(c, words, st)
+	k.a.quotedWord = !plainLiteral(c.Args[0])
 	return k.simple(words, env, st, s)
 }
 
@@ -762,4 +765,38 @@ func (k *walker) declThroughAWord(c *syntax.CallExpr, words []string, st *state)
 	}
 	text := words[index] + " " + k.src[start:end]
 	k.nested(text).stmtList(k.a.parse(text).Stmts, st)
+}
+
+// endsLine is true when a newline that ends a command line lies between two top-level statements: one a
+// backslash does not join to the next line, or a comment's. A newline inside a quote, a bracket or a
+// compound command belongs to one statement, so it never separates two.
+func endsLine(command string, before, after *syntax.Stmt) bool {
+	start, end := int(before.End().Offset()), int(after.Pos().Offset())
+	if start < 0 || end > len(command) || start > end {
+		return false
+	}
+	gap := command[start:end]
+	for index := 0; index < len(gap); index++ {
+		switch gap[index] {
+		case '\\':
+			index++
+		case '#':
+			return strings.Contains(gap[index:], "\n")
+		case '\n':
+			return true
+		}
+	}
+	return false
+}
+
+// plainLiteral is true for a word written as unquoted, unescaped text, the only kind of command word bash
+// looks up in the alias table.
+func plainLiteral(w *syntax.Word) bool {
+	for _, part := range w.Parts {
+		lit, ok := part.(*syntax.Lit)
+		if !ok || strings.Contains(lit.Value, "\\") {
+			return false
+		}
+	}
+	return true
 }

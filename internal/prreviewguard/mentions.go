@@ -23,7 +23,7 @@ var (
 	wordResetGit = regexp.MustCompile(`\b(?:sudo|doas|su|runuser)\b[^;&|\n]*\bgit\b`)
 	wordAlias    = regexp.MustCompile(`\balias\b`)
 	wordAliasTab = regexp.MustCompile(`(?m)(?:^|<<<|[;&|(){!]|\b(?:do|then|else|elif|if|while|until|eval|trap)\b)[ \t]*(?:(?:builtin|command)[ \t]+(?:-\S*[ \t]+)*)*enable[ \t]+[-$\x60]` +
-		`|\bBASH_ALIASES[ \t]*(?:\[|\+?=)|=[ \t]*BASH_ALIASES\b`)
+		`|\bBASH_ALIASES(?:\[|\+?=)|=BASH_ALIASES\b`)
 	wordConfig   = regexp.MustCompile(`\bconfig\b|(?:^|\s)-c\b|--config-env`)
 	configHint   = regexp.MustCompile(`(?i)\bincludeif\.|\binclude\.|\btemplatedir\b|\balias\.[a-z]`)
 	specialSyn   = regexp.MustCompile(`[{*?\[]|\$'`)
