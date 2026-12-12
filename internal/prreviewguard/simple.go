@@ -16,6 +16,7 @@ func (k *walker) simple(words []string, env *envFx, st *state, s *syntax.Stmt) b
 		return k.simple(words[1:], env, st, s)
 	}
 	first := baseName(words[0])
+	k.a.seq++
 	k.noteCommandWrites(words, st, s)
 	k.noteUse(words, env, st)
 	if def, ok := k.a.funcs[words[0]]; ok {
@@ -373,20 +374,34 @@ func (k *walker) procSubstitution(word string) bool {
 	return hasDyn(word) && strings.HasPrefix(k.a.raw(word), "<(")
 }
 
-// shellNoExec is true for a shell given -n, which reads its script and runs none of it.
+// shellNoExec is true for a shell whose last setting of noexec among its options is on (-n, -o noexec): it
+// reads its script and runs none of it. +n and +o noexec turn it off again, and an interactive shell (-i)
+// ignores it.
 func shellNoExec(words []string) bool {
-	valueOptions := setOf("-o", "+o", "-O", "+O", "--rcfile", "--init-file")
+	valueOptions := setOf("-O", "+O", "--rcfile", "--init-file")
+	noexec, interactive := false, false
 	for position := 1; position < len(words); position++ {
-		switch word := words[position]; {
+		word := words[position]
+		switch {
 		case word == "--" || !strings.HasPrefix(word, "-") && !strings.HasPrefix(word, "+"):
-			return false
+			return noexec && !interactive
+		case word == "-o" || word == "+o":
+			if position+1 < len(words) && words[position+1] == "noexec" {
+				noexec = word == "-o"
+			}
+			position++
 		case valueOptions[word]:
 			position++
-		case shortOptions.MatchString(word) && strings.Contains(word, "n") && word[0] == '-':
-			return true
+		case shortOptions.MatchString(word):
+			if strings.Contains(word, "n") {
+				noexec = word[0] == '-'
+			}
+			if strings.Contains(word, "i") {
+				interactive = word[0] == '-'
+			}
 		}
 	}
-	return false
+	return noexec && !interactive
 }
 
 var shortOptions = regexp.MustCompile(`^[-+][A-Za-z]+$`)
@@ -414,6 +429,7 @@ func (k *walker) shell(words []string, env *envFx, st *state, s *syntax.Stmt) {
 		giveUp("a shell that runs a script it reads from a process substitution")
 	}
 	if readsPipedScript(words, st, s) {
+		k.notePipedText(s)
 		giveUp("a shell that runs a script it reads from a pipe")
 	}
 	k.noteShellRun(words, env, st, s)
@@ -574,6 +590,7 @@ func (k *walker) wrapper(words []string, env *envFx, st *state, s *syntax.Stmt) 
 		}
 	}
 	if shellAt >= 0 && st.piped && (viaXargs || readsPipedScript(words[shellAt:], st, nil)) {
+		k.notePipedText(s)
 		giveUp("a wrapped shell that runs a script it reads from a pipe")
 	}
 	for position, w := range words[1:] {

@@ -53,6 +53,7 @@ type fileWrite struct {
 	text     string
 	known    bool
 	copyOf   string
+	by       int
 }
 
 // fileLink is a file that is another one: a link or a copy of it, which a write to either shows in both.
@@ -91,7 +92,7 @@ func (a *analysis) parseText(text string) parsedText {
 }
 
 func (a *analysis) noteWrite(w fileWrite) {
-	key := fmt.Sprintf("%q|%q|%v|%q|%v|%q", w.path, w.cwd, w.cwdKnown, w.text, w.known, w.copyOf)
+	key := fmt.Sprintf("%q|%q|%v|%q|%v|%q|%d", w.path, w.cwd, w.cwdKnown, w.text, w.known, w.copyOf, w.by)
 	if a.writeKeys[key] {
 		return
 	}
@@ -211,6 +212,9 @@ func (k *walker) noteProgramRuns(words []string, st *state, env *envFx) {
 	if !programRunners[name] && !pythonName.MatchString(name) {
 		return
 	}
+	if inlineProgram.MatchString(strings.Join(optionWords(words[1:]), " ")) && name != "make" && name != "gmake" && name != "ninja" {
+		return
+	}
 	for _, word := range words[1:] {
 		if !strings.HasPrefix(word, "-") && !hasDyn(word) {
 			k.noteFileRun(word, st, env, false, true)
@@ -221,6 +225,20 @@ func (k *walker) noteProgramRuns(words []string, st *state, env *envFx) {
 			k.noteFileRun(file, st, env, false, true)
 		}
 	}
+}
+
+// inlineProgram is an option that gives the program as text (perl -e, ruby -e, node -e, python -c, php -r),
+// which makes every file operand data for it.
+var inlineProgram = regexp.MustCompile(`(?:^|\s)-[A-Za-z0-9]*[eEcr](?:\s|$)|(?:^|\s)--eval(?:\s|$)`)
+
+// optionWords are the words of a command line up to its first operand.
+func optionWords(words []string) []string {
+	for index, word := range words {
+		if !strings.HasPrefix(word, "-") {
+			return words[:index]
+		}
+	}
+	return words
 }
 
 // pathOperandWrappers are the wrappers that take a path of their own before the command they run.
@@ -352,11 +370,13 @@ func (k *walker) settle(run *scriptRun, st *state) {
 			continue
 		}
 		if !w.known || hasDyn(w.text) {
-			k.judgeSpelled(spelled{opens: k.a.scriptsOpens, bypass: k.a.scriptsBypass}, &run.st, &run.env)
+			k.judgeSpelled(spelled{opens: k.a.scriptsOpens, bypass: k.a.scriptsBypass}, &run.st, &run.env,
+				fmt.Sprintf("%s is written by this command with a text the hook cannot read, and run, while the command spells it", run.path))
 			continue
 		}
 		if raw := k.a.value(w.text); run.opaque || foreignShebang(raw) {
-			k.judgeSpelled(spellsIn(raw), &run.st, &run.env)
+			k.judgeSpelled(spellsIn(raw), &run.st, &run.env,
+				fmt.Sprintf("%s is written by this command and run by a program that is not a shell, with a text that spells it", run.path))
 			continue
 		}
 		run.texts = append(run.texts, w.text)
@@ -477,7 +497,7 @@ func foreignShebang(text string) bool {
 // echoPrintText is what an echo or printf call prints, and false when it cannot be told: a flag or a
 // conversion that is not read, a backslash escape that echo -e would decode, a glob.
 func (k *walker) echoPrintText(call *syntax.CallExpr) (string, bool) {
-	if len(call.Assigns) > 0 || len(call.Args) == 0 || k.a.shadowed {
+	if len(call.Assigns) > 0 || len(call.Args) == 0 || k.shadowsPrinting() {
 		return "", false
 	}
 	words := k.words(call.Args)
@@ -739,7 +759,7 @@ func (k *walker) printedText(s *syntax.Stmt) (string, bool) {
 	}
 	words := k.staticWords(call.Args)
 	switch {
-	case hasDyn(words[0]) || !plainProgram(words[0]) || k.a.shadowed || len(call.Assigns) > 0:
+	case hasDyn(words[0]) || !plainProgram(words[0]) || k.shadowsPrinting() || len(call.Assigns) > 0:
 		return "", false
 	case baseName(words[0]) == "echo" || baseName(words[0]) == "printf":
 		return k.echoPrintText(call)
@@ -801,7 +821,7 @@ func (k *walker) noteCommandWrites(words []string, st *state, s *syntax.Stmt) {
 		return
 	}
 	note := func(path, text string, known bool) {
-		k.a.noteWrite(fileWrite{path: k.expandUser(path), cwd: st.cwd, cwdKnown: st.cwdKnown, text: text, known: known})
+		k.a.noteWrite(fileWrite{path: k.expandUser(path), cwd: st.cwd, cwdKnown: st.cwdKnown, text: text, known: known, by: k.a.seq})
 	}
 	name, args := baseName(words[index]), words[index+1:]
 	var operands []string
@@ -823,7 +843,7 @@ func (k *walker) noteCommandWrites(words []string, st *state, s *syntax.Stmt) {
 		}
 	case "cp", "mv", "install", "ln":
 		noteCopies(args, operands, func(path, source string) {
-			k.a.noteWrite(fileWrite{path: k.expandUser(path), cwd: st.cwd, cwdKnown: st.cwdKnown, copyOf: k.expandUser(source)})
+			k.a.noteWrite(fileWrite{path: k.expandUser(path), cwd: st.cwd, cwdKnown: st.cwdKnown, copyOf: k.expandUser(source), by: k.a.seq})
 		}, func(target, source string) {
 			k.a.noteLink(fileLink{
 				target: fileWrite{path: k.expandUser(target), cwd: st.cwd, cwdKnown: st.cwdKnown},

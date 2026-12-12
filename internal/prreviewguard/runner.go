@@ -29,6 +29,7 @@ func fail(format string, args ...any) {
 type runner struct {
 	env      []string
 	deadline time.Time
+	spelled  spelled
 }
 
 func (r *runner) getenv(name string) string {

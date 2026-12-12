@@ -70,6 +70,7 @@ type entry struct {
 	hit      *hit
 	cwd      string
 	cwdKnown bool
+	origin   string
 }
 
 type funcDef struct {
@@ -94,6 +95,8 @@ type analysis struct {
 	scriptsBypass     bool
 	judged            map[string]bool
 	collectOnly       bool
+	seq               int
+	origin            string
 	ghRepoMentioned   bool
 	cdpath            bool
 	physical          bool
@@ -135,7 +138,7 @@ func (a *analysis) add(h *hit, cwd string, known bool) {
 	if len(a.entries) >= maxEntries {
 		giveUp("too many calls to judge (more than %d)", maxEntries)
 	}
-	a.entries = append(a.entries, entry{hit: h, cwd: cwd, cwdKnown: known})
+	a.entries = append(a.entries, entry{hit: h, cwd: cwd, cwdKnown: known, origin: a.origin})
 }
 
 type walker struct {
@@ -302,6 +305,10 @@ func (k *walker) script(text string, st state) {
 
 func (k *walker) stmtList(list []*syntax.Stmt, st *state) {
 	for _, s := range list {
+		if k.a.collectOnly {
+			k.collectStmt(s, st)
+			continue
+		}
 		k.stmt(s, st)
 	}
 }
@@ -358,6 +365,9 @@ func (k *walker) inner(s *syntax.Stmt, st *state) bool {
 func (k *walker) command(s *syntax.Stmt, st *state) bool {
 	switch c := s.Cmd.(type) {
 	case *syntax.CallExpr:
+		for _, assign := range c.Assigns {
+			k.noteEvaluation(assign, st)
+		}
 		return k.call(c, s, st)
 	case *syntax.DeclClause:
 		k.decl(c, st)

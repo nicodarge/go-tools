@@ -3,6 +3,7 @@ package prreviewguard
 import (
 	"fmt"
 	"path/filepath"
+	"regexp"
 	"slices"
 	"strings"
 	"unicode/utf8"
@@ -34,21 +35,36 @@ type cmdUse struct {
 	env   envFx
 	name  string
 	kind  useKind
+	id    int
+	// opaque is true for an expression whose words are named by variables, so any file may be the one it runs.
+	opaque bool
 }
 
 // inertCommands are the commands that cannot run a file given to them as an operand or as an option,
 // as long as none of their words is evaluated (see evaluating).
-var inertCommands = setOf("cat", "head", "tail", "more", "tac", "nl", "grep", "egrep", "fgrep", "rg", "ls", "stat",
+var inertCommands = setOf("cat", "head", "tail", "more", "tac", "nl", "grep", "egrep", "fgrep", "ls", "stat",
 	"file", "wc", "diff", "cmp", "sha1sum", "sha256sum", "sha512sum", "md5sum", "cksum", "chmod", "chown", "chgrp", "rm",
-	"rmdir", "mkdir", "touch", "mktemp", "cp", "mv", "ln", "install", "tee", "dd", "curl", "wget", "echo", "printf", "true",
+	"rmdir", "mkdir", "touch", "mktemp", "cp", "mv", "ln", "install", "tee", "dd", "curl", "echo", "printf", "true",
 	"false", ":", "test", "[", "cd", "pushd", "popd", "pwd", "export", "unset", "set", "shopt", "read", "readonly",
 	"local", "declare", "typeset", "let", "sleep", "date", "basename", "dirname", "realpath", "readlink", "which", "type",
 	"cut", "tr", "uniq", "jq", "id", "whoami", "uname", "hostname", "exit", "return", "wait", "kill",
 	"mkfifo", "sync", "umask", "ulimit", "hash", "trap", "alias", "unalias", "source", ".")
 
 // evaluators are the builtins that evaluate a word they are given as an arithmetic expression or a
-// subscript, which may run a command (`let 'a[$(cmd)]=1'`, `test -v 'a[`cmd`]'`).
-var evaluators = setOf("let", "test", "[", "declare", "typeset", "read", "unset", "export", "set", "local", "readonly", "printf")
+// subscript, which may run a command (`let 'a[$(cmd)]=1'`, `test -v 'a[`cmd`]'`, `printf -v`).
+var evaluators = setOf("let", "test", "[", "declare", "typeset", "read", "unset", "local", "readonly", "printf")
+
+// variableExpansion is a parameter expansion in a word.
+var variableExpansion = regexp.MustCompile(`\$[A-Za-z_{]`)
+
+// namerefOrInteger is a declare option that evaluates the value it is given as a name or an expression.
+var namerefOrInteger = regexp.MustCompile(`(?:^|\s)-[a-zA-Z]*[ni]`)
+
+// numericTest is a test operator that evaluates its operands as arithmetic, or as a variable name.
+var numericTest = regexp.MustCompile(`(?:^|\s)(?:-v|-eq|-ne|-lt|-gt|-le|-ge)(?:\s|$)`)
+
+// promptVariable is a variable whose value the shell expands, substitutions included, when it prints a prompt.
+var promptVariable = regexp.MustCompile(`(?:^|[\s;&|(])(?:export\s+|declare\s+(?:-\w+\s+)?)?(?:PS0|PS1|PS2|PS4|PROMPT_COMMAND)=`)
 
 // wellKnownRuns are the files that something runs on its own, or that a tool takes as its program.
 var wellKnownRuns = setOf(".bashrc", ".bash_profile", ".bash_login", ".bash_logout", ".profile", ".zshenv", ".zshrc",
@@ -73,13 +89,15 @@ func wellKnownRun(path string) bool {
 	if strings.HasSuffix(clean, ".sample") {
 		return false
 	}
-	if wellKnownRuns[baseName(clean)] {
+	if wellKnownRuns[baseName(clean)] || strings.HasPrefix(baseName(clean), ".lintstagedrc") || strings.HasPrefix(baseName(clean), ".huskyrc") {
 		return true
 	}
 	parts := strings.Split(clean, "/")
 	for index, part := range parts {
 		switch {
 		case part == ".husky" && index+1 < len(parts):
+			return true
+		case index+2 == len(parts) && strings.Contains(strings.ToLower(part), "hook") && gitHooks[parts[index+1]]:
 			return true
 		case part == "hooks" && index+1 < len(parts) && (gitHooks[parts[index+1]] || index > 0 && hasDyn(parts[index-1])):
 			return true
@@ -88,7 +106,7 @@ func wellKnownRun(path string) bool {
 	if hasDyn(slash) && strings.Contains(slash, "/hooks/") {
 		return true
 	}
-	for _, suffix := range []string{".git/hooks", ".git/config", ".git/info/attributes", ".config/git/config", ".config/git/attributes",
+	for _, suffix := range []string{".git/hooks", ".git/config", ".git/config.worktree", ".git/info/attributes", ".config/git/config", ".config/git/attributes",
 		".config/gh/config.yml", ".config/gh/hosts.yml", ".ssh/config", ".ssh/rc", ".claude/settings.json", ".claude/settings.local.json"} {
 		if clean == suffix || strings.HasSuffix(clean, "/"+suffix) || strings.Contains(clean, "/"+suffix+"/") ||
 			strings.HasPrefix(clean, suffix+"/") {
@@ -125,6 +143,13 @@ func evaluating(name string, args []string) bool {
 	if !evaluators[name] {
 		return false
 	}
+	if name == "printf" && (len(args) == 0 || !strings.HasPrefix(args[0], "-v")) {
+		return false
+	}
+	test := name == "test" || name == "["
+	if test && !numericTest.MatchString(strings.Join(args, " ")) {
+		return false
+	}
 	for _, arg := range args {
 		if hasDyn(arg) || strings.Contains(arg, "$(") || strings.ContainsAny(arg, "`[") {
 			return true
@@ -144,7 +169,7 @@ func (k *walker) noteUse(words []string, env *envFx, st *state) {
 	}
 	word := words[index]
 	name := baseName(word)
-	use := cmdUse{words: words[index:], st: *st, name: name, kind: useOther}
+	use := cmdUse{words: words[index:], st: *st, name: name, kind: useOther, id: k.a.seq}
 	if env != nil {
 		use.env = *env
 	}
@@ -176,16 +201,37 @@ func (k *walker) noteEvaluation(node syntax.Node, st *state) {
 	if k.a.dataBody || start < 0 || start > end || end > len(k.src) {
 		return
 	}
+	if declaration, isDecl := node.(*syntax.DeclClause); isDecl && declaration.Variant.Value == "export" {
+		return
+	}
 	text := k.src[start:end]
 	body := strings.TrimSuffix(strings.TrimPrefix(strings.TrimSpace(text), "[["), "]]")
-	if !strings.Contains(body, "$(") && !strings.ContainsAny(body, "`[") {
+	evaluated := strings.Contains(body, "$(") || strings.ContainsAny(body, "`[")
+	if !evaluated && strings.Contains(body, "$") {
+		switch node.(type) {
+		case *syntax.LetClause, *syntax.ArithmCmd:
+			evaluated = true
+		case *syntax.TestClause:
+			evaluated = numericTest.MatchString(body)
+		case *syntax.DeclClause:
+			evaluated = namerefOrInteger.MatchString(body)
+		}
+	}
+	if _, plain := node.(*syntax.Assign); plain {
+		evaluated = false
+	}
+	if promptVariable.MatchString(" "+text) && (strings.Contains(text, "$(") || strings.Contains(text, "`")) {
+		evaluated = true
+	}
+	if !evaluated {
 		return
 	}
 	if len(k.a.uses) >= maxUses {
 		k.a.usesOverflow = true
 		return
 	}
-	k.a.uses = append(k.a.uses, cmdUse{words: strings.Fields(text), st: *st, name: "an evaluated expression", kind: useOther})
+	k.a.uses = append(k.a.uses, cmdUse{words: strings.Fields(text), st: *st, name: "an evaluated expression", kind: useOther, id: -1,
+		opaque: variableExpansion.MatchString(text)})
 }
 
 // spelled is what a text spells that the guard refuses somewhere: a pull request to open, and a way
@@ -218,8 +264,8 @@ func plainPushOnly(text string) bool {
 
 // judgeSpelled judges what a file spells as if it were typed where a command that may run it runs: a
 // pull request to open counts where the typed call is refused, a way around the hooks where the clone is
-// one of ours, as it does for a shell that runs the text.
-func (k *walker) judgeSpelled(what spelled, st *state, env *envFx) {
+// one of ours. The calls are plain ones, so a cd or -C the text holds itself is not followed.
+func (k *walker) judgeSpelled(what spelled, st *state, env *envFx, cause string) {
 	if !what.any() {
 		return
 	}
@@ -235,6 +281,9 @@ func (k *walker) judgeSpelled(what spelled, st *state, env *envFx) {
 	if env != nil {
 		run.env = *env
 	}
+	wasOrigin := k.a.origin
+	k.a.origin = cause
+	defer func() { k.a.origin = wasOrigin }()
 	if what.opens {
 		k.runContent("gh pr create --fill", run, nil)
 	}
@@ -247,6 +296,15 @@ func (k *walker) judgeSpelled(what spelled, st *state, env *envFx) {
 // spell what the guard refuses is run by any use but a shell and a command that cannot run a file; one
 // whose text is not known only by a use with a word that could name it.
 func couldRun(w *fileWrite, u *cmdUse, known bool) bool {
+	if u.opaque && !documentFile(w.path) {
+		return true
+	}
+	if w.by != 0 && w.by == u.id {
+		return false
+	}
+	if documentFile(w.path) && !documentRunner(u) {
+		return false
+	}
 	if u.kind == useSlash && couldBeSame(w, &scriptRun{path: u.words[0], st: u.st}) {
 		return false
 	}
@@ -275,6 +333,14 @@ func documentFile(path string) bool {
 	return false
 }
 
+// documentRunners are the commands that run or evaluate a text file given to them.
+var documentRunners = setOf("sed", "less", "xargs", "find", "env", "nohup", "watch", "parallel")
+
+// documentRunner is true for a use that may run a document: an interpreter or a build tool, sed, less, xargs.
+func documentRunner(u *cmdUse) bool {
+	return programRunners[u.name] || pythonName.MatchString(u.name) || documentRunners[u.name]
+}
+
 // checkScripts judges a file the command writes that spells a pull request to open or a way around the
 // hooks, where another command may run it.
 func (k *walker) checkScripts() {
@@ -290,7 +356,8 @@ func (k *walker) checkScripts() {
 			continue
 		}
 		if wellKnownRun(w.path) {
-			k.judgeSpelled(what, &state{cwd: w.cwd, cwdKnown: w.cwdKnown}, nil)
+			k.judgeSpelled(what, &state{cwd: w.cwd, cwdKnown: w.cwdKnown}, nil,
+				fmt.Sprintf("%s is a file that something runs on its own or reads as a program, and this command writes it with a text that spells it", w.path))
 		}
 		if a.usesOverflow {
 			giveUp("the command runs too many commands to tell whether one runs a file it writes (%s), and it spells a pull request to "+
@@ -298,7 +365,8 @@ func (k *walker) checkScripts() {
 		}
 		for position := range a.uses {
 			if use := &a.uses[position]; couldRun(w, use, known) {
-				k.judgeSpelled(what, &use.st, &use.env)
+				k.judgeSpelled(what, &use.st, &use.env,
+					fmt.Sprintf("%s is written by this command with a text that spells it, and %s may run it", w.path, use.name))
 			}
 		}
 	}

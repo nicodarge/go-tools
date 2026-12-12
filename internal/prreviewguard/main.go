@@ -171,7 +171,7 @@ func (r *runner) run(stdin io.Reader, stdout, stderr io.Writer, cwd string, reco
 	if sessionCwd == "" || !isDir(sessionCwd) {
 		sessionCwd = cwd
 	}
-	if !mentions(command) && !r.writesSpelledText(command, sessionCwd) {
+	if flagged := r.writesSpelledText(command, sessionCwd); !flagged && !mentions(command) {
 		return exitAllowed
 	}
 	if message := r.judge(command, sessionCwd); message != "" {
@@ -237,9 +237,63 @@ func (k *walker) heredocMasked(command string, file *syntax.File) string {
 	return string(masked)
 }
 
-// messageArgument is the quoted text of an option that only carries a message, which says what a commit or
-// a pull request is about and runs nothing.
-var messageArgument = regexp.MustCompile(`(?:^|\s)(?:-[a-zA-Z]*m|--message|--title|-t|--body|-b)[\s=](?:'[^']*'|"[^"]*")`)
+var (
+	messageOption   = regexp.MustCompile(`^(?:-[a-zA-Z]*m|--message|--title|-t|--body|-b)$`)
+	messageAssigned = regexp.MustCompile(`^--(?:message|title|body)=`)
+	messageCommands = setOf("commit", "tag", "notes", "stash", "pr", "issue")
+)
+
+// messageMasked is the text with the quoted message of a git or gh call blanked: it says what a commit or a
+// pull request is about and runs nothing. Only a literal quoted message is blanked, and only in the argv of
+// the call, so a writer that carries the same words elsewhere stays read.
+func messageMasked(text string, file *syntax.File) string {
+	masked := []byte(text)
+	blank := func(word *syntax.Word, skip int) {
+		for _, part := range word.Parts {
+			switch part := part.(type) {
+			case *syntax.Lit, *syntax.SglQuoted:
+			case *syntax.DblQuoted:
+				for _, inner := range part.Parts {
+					if _, isLit := inner.(*syntax.Lit); !isLit {
+						return
+					}
+				}
+			default:
+				return
+			}
+		}
+		for i, end := int(word.Pos().Offset())+skip, int(word.End().Offset()); i >= 0 && i < end && i < len(masked); i++ {
+			masked[i] = ' '
+		}
+	}
+	syntax.Walk(file, func(n syntax.Node) bool {
+		call, ok := n.(*syntax.CallExpr)
+		if !ok || len(call.Args) < 3 {
+			return true
+		}
+		if tool := call.Args[0].Lit(); tool != "git" && tool != "gh" && tool != "hub" {
+			return true
+		}
+		known := false
+		for _, arg := range call.Args[1:min(len(call.Args), 5)] {
+			known = known || messageCommands[arg.Lit()]
+		}
+		if !known {
+			return true
+		}
+		for index, arg := range call.Args[1:] {
+			literal := arg.Lit()
+			switch {
+			case messageAssigned.MatchString(literal):
+				blank(arg, strings.Index(literal, "=")+1)
+			case messageOption.MatchString(literal) && index+2 < len(call.Args):
+				blank(call.Args[index+2], 0)
+			}
+		}
+		return true
+	})
+	return string(masked)
+}
 
 func (r *runner) newAnalysis(command string) *analysis {
 	return &analysis{keys: map[string]bool{}, funcs: map[string]funcDef{}, aliases: map[string]string{},
@@ -271,12 +325,14 @@ func (r *runner) analyze(command, sessionCwd string) (entries []entry, reason st
 	masked := hintText(root.heredocMasked(command, file))
 	a.pushMentioned = pushHint(masked)
 	a.prCreateMentioned = mentionsOpening(masked)
-	scriptText := messageArgument.ReplaceAllString(root.heredocMasked(command, file), " ")
+	scriptText := messageMasked(root.heredocMasked(command, file), file)
 	for _, text := range append([]string{scriptText}, printedVariants(scriptText)...) {
 		flat := hintText(text)
 		a.scriptsOpens = a.scriptsOpens || mentionsOpening(flat)
 		a.scriptsBypass = a.scriptsBypass || spellsBypass(flat)
 	}
+	a.scriptsOpens = a.scriptsOpens || r.spelled.opens
+	a.scriptsBypass = a.scriptsBypass || r.spelled.bypass
 	st := state{cwd: sessionCwd, cwdKnown: true}
 	root.stmtList(file.Stmts, &st)
 	root.settleAll()
@@ -297,6 +353,9 @@ func (r *runner) judge(command, sessionCwd string) string {
 	}
 	for _, e := range entries {
 		if refusal := r.check(e.hit, e.cwd, e.cwdKnown); refusal != "" {
+			if e.origin != "" {
+				refusal += " This is judged because " + e.origin + "."
+			}
 			return refusal
 		}
 	}
