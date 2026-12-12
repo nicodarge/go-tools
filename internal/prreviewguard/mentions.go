@@ -129,6 +129,31 @@ func mentionsOpening(flat string) bool {
 	return false
 }
 
+var (
+	writeMarker = regexp.MustCompile(`>|\btee\b`)
+	// shellRunMarker is a shell given a file, or a sourced file: how a script the command wrote is run.
+	shellRunMarker = regexp.MustCompile(`\b(?:sh|bash|zsh|dash|ksh|source)\b|(?:^|[\s;&|(])\.\s`)
+)
+
+// spellsBypass is true for a hint text that spells a way around the hooks: the words bypassHint holds, or
+// a push with an expansion on the same line, whose argument may be --no-verify.
+func spellsBypass(flat string) bool {
+	if bypassHint.MatchString(flat) {
+		return true
+	}
+	for _, segment := range segmentSplit.Split(flat, -1) {
+		if wordPush.MatchString(segment) && dynamicChars.MatchString(segment) {
+			return true
+		}
+	}
+	return false
+}
+
+// spellsOpeningOrBypass is true for a hint text that spells a pull request to open or a way around the hooks.
+func spellsOpeningOrBypass(flat string) bool {
+	return mentionsOpening(flat) || spellsBypass(flat)
+}
+
 // mentionsPullRequest is true for a hint text that spells opening or readying a pull request: the above,
 // or an api call with pulls or graphql.
 func mentionsPullRequest(flat string) bool {
@@ -142,7 +167,25 @@ func mentionsPullRequest(flat string) bool {
 // `p"r" cr""eate` still shows up. A command that does not parse is refused only when this is true, so
 // a parser fault never blocks an ordinary Bash call; a command that parses is read only when it is true.
 func mentions(command string) bool {
-	flat := hintText(command)
+	if mentionsFlat(command, hintText(command)) {
+		return true
+	}
+	printed, escaped := printedEscapes(command)
+	return escaped && mentionsFlat(command, hintText(printed))
+}
+
+var printsText = regexp.MustCompile(`\b(?:printf|echo)\b`)
+
+// printedEscapes is the command with the backslash escapes that echo -e and printf print written out, for a
+// command that has both: the text such a program prints is what a script it writes holds.
+func printedEscapes(command string) (string, bool) {
+	if !strings.Contains(command, `\`) || !printsText.MatchString(command) {
+		return "", false
+	}
+	return ansiFull(command), true
+}
+
+func mentionsFlat(command, flat string) bool {
 	if mentionsPullRequest(flat) || wordSendPack.MatchString(flat) || (wordHub.MatchString(flat) && wordPullReq.MatchString(flat)) {
 		return true
 	}
@@ -157,6 +200,10 @@ func mentions(command string) bool {
 		return true
 	}
 	if wordGit.MatchString(flat) && configHint.MatchString(flat) {
+		return true
+	}
+	if (wordPush.MatchString(flat) || wordGH.MatchString(flat) || wordHub.MatchString(flat)) &&
+		writeMarker.MatchString(flat) && shellRunMarker.MatchString(flat) {
 		return true
 	}
 	segments := segmentSplit.Split(flat, -1)
