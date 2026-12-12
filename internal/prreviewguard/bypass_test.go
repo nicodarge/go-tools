@@ -815,11 +815,31 @@ func TestAliasEndingInABlankExpandsTheNextWord(t *testing.T) {
 		"a value that ends on a quoted word":           on + "alias c='git push '\nalias x='a\\ b'\nalias h=--no-verify\nc x h origin feat",
 		"a value that ends on a quoted one":            on + "alias c='git push '\nalias x='\"a\"'\nalias h=--no-verify\nc x h origin feat",
 		"a repeated command end":                       on + "alias w='true;'\nalias g=git\nw w w w g push --no-verify origin feat",
+		"a double-quoted word before it":               on + "alias c='env '\nalias g=git\nc \"A=1\" g push --no-verify origin feat",
+		"a single-quoted word before it":               on + "alias c='env '\nalias g=git\nc 'A=1' g push --no-verify origin feat",
+		"an escaped word before it":                    on + "alias c='env '\nalias g=git\nc \\A=1 g push --no-verify origin feat",
+		"a dollar-quoted word before it":               on + "alias c='env '\nalias g=git\nc $'A=1' g push --no-verify origin feat",
+		"a word with a quote inside before it":         on + "alias c='env '\nalias g=git\nc A=\"1\" g push --no-verify origin feat",
+		"an empty quoted value before it":              on + "alias c='env '\nalias g=git\nc A='' g push --no-verify origin feat",
+		"two quoted words before it":                   on + "alias c='env '\nalias g=git\nc \"A=1\" \"B=2\" g push --no-verify origin feat",
+		"a quoted double dash":                         on + "alias c='command '\nalias g=git\nc \"--\" g push --no-verify origin feat",
+		"a quoted option of sudo":                      on + "alias c='sudo '\nalias g=git\nc \"-n\" g push --no-verify origin feat",
+		"a quoted duration":                            on + "alias c='timeout '\nalias g=git\nc \"5\" g push --no-verify origin feat",
+		"a quoted word, a hooks path":                  on + "alias c='env '\nalias g=git\nc \"A=1\" g -c core.hooksPath=/dev/null push origin feat",
+		"a quoted word in a value":                     on + "alias c='env '\nalias g=git\nalias d='c \"A=1\" g'\nd push --no-verify origin feat",
+		"a value that ends on a quoted arg":            on + "alias c='env '\nalias g=git\nalias d='c \"A=1\"'\nd g push --no-verify origin feat",
+		"a quoted word through an alias":               on + "alias c='env '\nalias g=git\nalias d=c\nd \"A=1\" g push --no-verify origin feat",
+		"a quoted word through a quoted alias":         on + "alias c='env '\nalias g=git\nalias d='c'\nd \"A=1\" g push --no-verify origin feat",
+		"a quoted name that is a real command":         on + "alias git=true\nalias c='env '\nc \"git\" push --no-verify origin feat",
+		"a single-quoted last word":                    on + "alias c='git push '\nalias x=\"'a'\"\nalias h=--no-verify\nc x h origin feat",
+		"a dollar-quoted last word":                    on + "alias c='git push '\nalias x=\"$'a'\"\nalias h=--no-verify\nc x h origin feat",
+		"a last word with empty quotes":                on + "alias c='git push '\nalias x='a\"\"'\nalias h=--no-verify\nc x h origin feat",
 	}, "@unreviewed@", refused, "Refused:")
 	runCases(t, fx, map[string]string{
 		"gh pr create behind a blank":      on + "alias c='command '\nalias g=gh\nc g pr create --fill",
 		"an alias that holds gh pr create": on + "alias c='command '\nalias g='gh pr create'\nc g --fill",
 		"gh pr create behind two blanks":   on + "alias c='command '\nalias d='c '\nalias g=gh\nd g pr create --fill",
+		"gh pr create, quoted word":        on + "alias c='env '\nalias h='gh pr'\nc \"A=1\" h create --fill",
 	}, "@unreviewed@", refused, "no pr-reviewer verdict")
 	runCases(t, fx, map[string]string{
 		"gh pr create behind a blank, reviewed":      on + "alias c='command '\nalias g=gh\nc g pr create --fill",
@@ -856,6 +876,10 @@ func TestAliasEndingInABlankExpandsTheNextWord(t *testing.T) {
 		"a value that ends on a redirected alias":   on + "alias c='command '\nalias g=git\nalias d='true; c >/dev/null'\nd d g push --no-verify origin master",
 		"a value that ends on a plain word":         on + "alias c='git push '\nalias x=ab\nalias h=--no-verify\nc x h origin feat",
 		"a command end that is not repeated":        on + "alias w='true;'\nalias g=git\nw g push origin feat",
+		"a quoted word, a plain push":               on + "alias c='env '\nalias g=git\nc \"A=1\" g push origin feat",
+		"a quoted word, a status":                   on + "alias c='env '\nalias g=git\nc \"A=1\" g status",
+		"a quoted word, then a plain word":          on + "alias c='env '\nalias g=git\nc \"A=1\" echo g push --no-verify origin feat",
+		"a quoted command word in a value":          on + "alias c='env '\nalias g=git\nalias d='\"x\" c'\nd g push --no-verify origin feat",
 	}, "@unreviewed@", allowed, "")
 }
 

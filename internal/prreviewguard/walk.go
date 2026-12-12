@@ -690,7 +690,11 @@ func (k *walker) call(c *syntax.CallExpr, s *syntax.Stmt, st *state) bool {
 		words[0] = k.a.addDyn(k.slice(c.Args[0]))
 	}
 	k.declThroughAWord(c, words, st)
-	return k.simple(words, env, st, s)
+	quoted := make([]bool, len(c.Args))
+	for i, w := range c.Args {
+		quoted[i] = quotedWord(w)
+	}
+	return k.simple(words, quoted, env, st, s)
 }
 
 // declarationBuiltins are the builtins that assign the variables they are given.

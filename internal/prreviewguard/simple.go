@@ -9,17 +9,17 @@ import (
 )
 
 // simple reads one command whose words are resolved; it reports a command that cannot fail.
-func (k *walker) simple(words []string, env *envFx, st *state, s *syntax.Stmt) bool {
+func (k *walker) simple(words []string, quoted []bool, env *envFx, st *state, s *syntax.Stmt) bool {
 	if len(words) > 1 && assignment.MatchString(words[0]) {
 		env.noteWord(words[0])
-		return k.simple(words[1:], env, st, s)
+		return k.simple(words[1:], tailOf(quoted), env, st, s)
 	}
 	first := baseName(words[0])
 	if def, ok := k.a.funcs[words[0]]; ok {
 		k.callFunc(def, st)
 	}
 	if text, ok := k.a.aliases[words[0]]; ok && !k.a.expanding[words[0]] {
-		k.expandAlias(words[0], text, words[1:], env, st)
+		k.expandAlias(words[0], text, words[1:], tailOf(quoted), env, st)
 	}
 	switch first {
 	case "cd", "pushd":
@@ -157,7 +157,7 @@ func (k *walker) find(words []string, st *state) {
 			}
 			if end > position+1 {
 				inner := *st
-				k.simple(words[position+1:end], &envFx{}, &inner, nil)
+				k.simple(words[position+1:end], nil, &envFx{}, &inner, nil)
 			}
 			position = end
 		}
@@ -200,12 +200,16 @@ func (k *walker) defineAliases(args []string, env *envFx, st *state) {
 	}
 }
 
-func (k *walker) expandAlias(name, text string, args []string, env *envFx, st *state) {
+// expandAlias runs an alias with its arguments as bash does. quoted says for each argument whether it has
+// a quote or a backslash in it (nil when that is not known): the flag of an alias that ends in a blank
+// survives such a word in bash. The guard looks it up as well, which bash does not.
+func (k *walker) expandAlias(name, text string, args []string, quoted []bool, env *envFx, st *state) {
 	var sb strings.Builder
 	expanded, next := k.aliasValue(text, map[string]bool{name: true})
 	sb.WriteString(expanded)
-	for _, w := range args {
+	for i, w := range args {
 		sb.WriteByte(' ')
+		keep := i < len(quoted) && quoted[i]
 		if next && !hasDyn(w) {
 			if expansion, again, ok := k.aliasWord(w, nil); ok {
 				sb.WriteString(expansion)
@@ -213,7 +217,9 @@ func (k *walker) expandAlias(name, text string, args []string, env *envFx, st *s
 				continue
 			}
 		}
-		next = false
+		if !keep {
+			next = false
+		}
 		if hasDyn(w) {
 			sb.WriteString(k.a.raw(w))
 		} else {
@@ -250,10 +256,10 @@ func (k *walker) aliasWord(w string, active map[string]bool) (expansion string, 
 
 // aliasValue is an alias value with the aliases that bash looks up in it written out, and whether the
 // word after it is looked up too. The first word of every command of the value is looked up, and a word
-// after an alias that asks for it; an alias being expanded is not. After a value that is empty, ends in a
-// blank, `;`, `&` or a newline, or whose last command ends on such an alias, a bare assignment or `time`,
-// bash looks up the next word as the start of a command, and so it does after a last word with a quote or
-// a backslash in it.
+// after an alias that asks for it, a quoted word between them not ending that; an alias being expanded is
+// not looked up. After a value that is empty, ends in a blank, `;`, `&` or a newline, or whose last command
+// ends on such an alias, a bare assignment or `time`, bash looks up the next word as the start of a
+// command, and so it does after a last word with a quote or a backslash in it.
 func (k *walker) aliasValue(value string, active map[string]bool) (expansion string, again bool) {
 	if strings.TrimSpace(value) == "" {
 		return value, true
@@ -292,7 +298,7 @@ func (k *walker) aliasValue(value string, active map[string]bool) (expansion str
 			return true
 		}
 		pending := true
-		for _, word := range call.Args {
+		for position, word := range call.Args {
 			from, to := int(word.Pos().Offset()), int(word.End().Offset())
 			if lit, plain := literalWord(word, value); pending && plain {
 				if replaced, more, ok := k.aliasWord(lit, active); ok {
@@ -300,6 +306,9 @@ func (k *walker) aliasValue(value string, active map[string]bool) (expansion str
 					pending = more
 					continue
 				}
+			}
+			if position > 0 && pending && quotedWord(word) {
+				continue
 			}
 			pending = false
 		}
@@ -324,6 +333,30 @@ func (k *walker) aliasValue(value string, active map[string]bool) (expansion str
 	}
 	sb.WriteString(value[pos:])
 	return sb.String(), again || lastPending || lastQuoted
+}
+
+// quotedWord is true for a word with a quote or a backslash of its own: bash does not look it up as an
+// alias, and it does not end the lookup of the words after an alias that ends in a blank.
+func quotedWord(word *syntax.Word) bool {
+	for _, part := range word.Parts {
+		switch p := part.(type) {
+		case *syntax.SglQuoted, *syntax.DblQuoted:
+			return true
+		case *syntax.Lit:
+			if strings.Contains(p.Value, `\`) {
+				return true
+			}
+		}
+	}
+	return false
+}
+
+// tailOf drops the first flag of a list that may be absent.
+func tailOf(flags []bool) []bool {
+	if len(flags) == 0 {
+		return nil
+	}
+	return flags[1:]
 }
 
 // literalWord is the text of a word made of one unquoted literal, the only kind bash looks up as an alias.

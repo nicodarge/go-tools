@@ -232,7 +232,7 @@ func (k *walker) gitRuns(sub string, rest []string, st *state, env *envFx) {
 	switch {
 	case sub == "bisect" && len(rest) > 1 && rest[0] == "run":
 		inner := *st
-		k.simple(rest[1:], &envFx{}, &inner, nil)
+		k.simple(rest[1:], nil, &envFx{}, &inner, nil)
 	case sub == "submodule":
 		for index, arg := range rest {
 			if arg == "foreach" {
