@@ -87,9 +87,12 @@ func hasExposedPart(word *syntax.Word, literal map[*syntax.SglQuoted]bool) bool 
 
 // literalQuotes finds the single quotes that the parser reads as quotes and a shell reads as plain
 // characters: in the word of `${v:-word}`, `${v:=word}`, `${v:+word}` (and without the colon) inside double
-// quotes, where `'$(cmd)'` runs the command. The word of any other operator keeps its quotes.
+// quotes or arithmetic, where `'$(cmd)'` runs the command. The word of any other operator keeps its quotes.
+// Arithmetic is `$(( ))`, `(( ))`, the parts of a C-style `for`, an index and the offset and length of a
+// slice; a quote written directly in arithmetic text is not read here.
 func literalQuotes(root syntax.Node) map[*syntax.SglQuoted]bool {
 	found := map[*syntax.SglQuoted]bool{}
+	arith := map[syntax.Node]bool{}
 	type state struct{ quoted, literal bool }
 	var stack []state
 	syntax.Walk(root, func(n syntax.Node) bool {
@@ -103,13 +106,27 @@ func literalQuotes(root syntax.Node) map[*syntax.SglQuoted]bool {
 		if len(stack) > 0 {
 			current = stack[len(stack)-1]
 		}
+		if arith[n] {
+			current.quoted = true
+		}
 		switch x := n.(type) {
 		case *syntax.CmdSubst, *syntax.ProcSubst:
 			current = state{}
-		case *syntax.DblQuoted:
+		case *syntax.DblQuoted, *syntax.ArithmExp, *syntax.ArithmCmd, *syntax.CStyleLoop:
 			current.quoted = true
 		case *syntax.ParamExp:
 			current.literal = current.quoted && quotedDefault(x)
+			if x.Index != nil {
+				arith[x.Index] = true
+			}
+			if x.Slice != nil {
+				if x.Slice.Offset != nil {
+					arith[x.Slice.Offset] = true
+				}
+				if x.Slice.Length != nil {
+					arith[x.Slice.Length] = true
+				}
+			}
 		case *syntax.SglQuoted:
 			if current.literal && !x.Dollar {
 				found[x] = true

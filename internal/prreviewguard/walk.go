@@ -253,7 +253,7 @@ func parseShell(text string, deadline time.Time) (*syntax.File, error) {
 func (a *analysis) parse(text string) *syntax.File {
 	file, err := parseShell(text, a.deadline)
 	if errors.Is(err, errTooManyExtGlobs) {
-		giveUp("the extended globs of the command would take more than %d bytes of padding to read", maxExtGlobPadding)
+		giveUp("the extended globs and single quotes of the command would take more than %d bytes of padding to read", maxExtGlobPadding)
 	}
 	if err != nil {
 		giveUp("the command does not parse (%v)", err)
