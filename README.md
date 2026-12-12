@@ -448,7 +448,7 @@ The global options before the subcommand (`-C`, `-c`, `--config-env`, `--git-dir
 
 ### gh
 
-`gh` is read as cobra and pflag read it: the command words are found with the rule cobra applies before it knows a command's flags, and the flags of the commands the rules judge are read against a table of their real flags (long, short, glued and clustered forms, `--flag=false` for the booleans). A flag that is not in the table is refused for those commands. A `gh` alias that expands to a command the rules judge is refused (the shim sees the alias name); a `!` alias runs a shell whose `gh` goes through the shim again.
+`gh` is read as cobra and pflag read it: the command words are found with the rule cobra applies before it knows a command's flags, and the flags of the commands the rules judge are read against a table of their real flags (long, short, glued and clustered forms, `--flag=false` for the booleans). A flag that is not in the table is refused for those commands. A user alias of `gh` is expanded the way `gh` expands it (the arguments fill `$1`, `$2`... when the expansion has a `$`, and are appended otherwise) and the resulting command line is judged as if it had been typed, global flags such as `-R x` at its start included; an alias the shim cannot expand (a placeholder its arguments do not fill, an unclosed quote) is refused. `gh` does not expand an alias twice. A `!` alias runs a shell whose `gh` goes through the shim again.
 
 | Command | Rule |
 | --- | --- |

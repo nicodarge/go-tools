@@ -231,22 +231,40 @@ func TestDecideGh(t *testing.T) {
 
 func TestDecideGhAliases(t *testing.T) {
 	aliases := "co: pr checkout\nprc:\tpr create\nsh: !echo hi\nw: pr view $1\nv: api repos/x/y\nmerge-it: pr merge\n" +
-		"var: $1 view\nsearcher: search issues --owner x\nstatus-me: pr status\nauthtok: auth token\n"
+		"var: $1 view\nsearcher: search issues --owner x\nstatus-me: pr status\nauthtok: auth token\n" +
+		"lead: -R nicodarge/x pr merge\nleadlong: --repo=nicodarge/x pr merge $1\nleadapi: -R x api -X PUT repos/o/r/pulls/5/merge\n" +
+		"leadview: -R x pr view 1\nmergeapi: api -X PUT repos/o/r/pulls/5/merge\nleadok: -R x pr merge 5 --squash --match-head-commit abc1234\nchain: prc\n" +
+		"two: pr view $1 --json $2\nmerge-sq: pr merge --squash --match-head-commit $1\nquoted: api -f 'q=a b' repos/x/y\n" +
+		"open: pr create --title 'x\n"
 	tests := []struct {
 		name    string
 		args    string
 		refused string
 	}{
 		{"a harmless alias", "co 5", ""},
-		{"an alias of pr create", "prc --title x", "cannot judge"},
+		{"an alias of pr create is judged", "prc --title x", "could not be checked"},
 		{"a shell alias", "sh", ""},
-		{"an alias of pr view with a placeholder", "w 1", "cannot judge"},
-		{"an alias of api", "v", "cannot judge"},
-		{"an alias of pr merge", "merge-it 5", "cannot judge"},
-		{"an alias that starts with a placeholder", "var", "cannot judge"},
-		{"an alias of a search", "searcher", "cannot judge"},
-		{"an alias of pr status", "status-me", "cannot judge"},
-		{"an alias of auth token", "authtok", "cannot judge"},
+		{"an alias of pr view with a placeholder", "w 1", "GraphQL"},
+		{"an alias of api", "v", ""},
+		{"an alias of pr merge", "merge-it 5", "needs --squash"},
+		{"an alias that starts with a placeholder", "var", "placeholder"},
+		{"an alias that starts with a placeholder it is given", "var pr", "GraphQL"},
+		{"an alias of a search", "searcher", "archived"},
+		{"an alias of pr status", "status-me", "GraphQL"},
+		{"an alias of auth token", "authtok", "credential"},
+		{"an expansion that starts with -R", "lead 5", "needs --squash"},
+		{"an expansion that starts with --repo=", "leadlong 5", "needs --squash"},
+		{"an expansion that starts with -R and runs api", "leadapi", "not one this shim knows"},
+		{"an expansion that runs the merge API", "mergeapi", "merges a pull request"},
+		{"an expansion that starts with -R and reads", "leadview", "GraphQL"},
+		{"an expansion that starts with -R and is allowed", "leadok", ""},
+		{"an alias with the flags in its arguments", "merge-it 5 --merge", "squash merged"},
+		{"an alias with the flags of its expansion", "merge-sq abc1234 5", ""},
+		{"an alias that cannot be filled", "two 1", "placeholder"},
+		{"an alias that is filled", "two 1 number", "GraphQL"},
+		{"an alias of an alias is not expanded again", "chain", ""},
+		{"an alias with a quoted word", "quoted", ""},
+		{"an alias with an unclosed quote", "open", "cannot be read"},
 		{"a name that is no alias", "frobnicate", ""},
 		{"a built-in command", "repo view", ""},
 	}

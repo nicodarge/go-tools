@@ -34,7 +34,10 @@ var (
 )
 
 // decideGh applies the gh rules to args (without argv[0]) and returns the refusal, or "".
-func (s *Shim) decideGh(args []string) string {
+func (s *Shim) decideGh(args []string) string { return s.judgeGh(args, true) }
+
+// judgeGh is decideGh; expandAlias is false for the expansion of an alias, which gh does not expand again.
+func (s *Shim) judgeGh(args []string, expandAlias bool) string {
 	words, rest := ghCommandWords(args, 1)
 	if len(words) == 0 {
 		return ""
@@ -50,10 +53,14 @@ func (s *Shim) decideGh(args []string) string {
 		}
 		return s.ghSubcommand(top, words[1], rest)
 	}
-	if ghBuiltins[top] {
+	if ghBuiltins[top] || !expandAlias {
 		return ""
 	}
-	return s.checkGhAlias(top)
+	expansion, reason := s.expandGhAlias(top, rest)
+	if reason != "" || expansion == nil {
+		return reason
+	}
+	return s.judgeGh(expansion, false)
 }
 
 func (s *Shim) ghSubcommand(top, sub string, rest []string) string {
@@ -265,19 +272,23 @@ func (s *Shim) ghPRMerge(rest []string) string {
 	return ""
 }
 
-// checkGhAlias refuses a user alias of gh that expands to a command the rules judge: the shim sees the
-// alias name, not what gh expands it to.
-func (s *Shim) checkGhAlias(name string) string {
+var lingeringPlaceholder = regexp.MustCompile(`\$\d`)
+
+// expandGhAlias is the command line a user alias of gh runs, expanded as gh does it: with a `$` in the
+// expansion the arguments replace `$1`, `$2`... one by one, without one they are appended. The shim
+// judges that command line as if it had been typed. It returns nil for a name that is no alias and for a
+// shell alias, whose `gh` goes through the shim again, and a refusal for an alias it cannot read.
+func (s *Shim) expandGhAlias(name string, caller []string) ([]string, string) {
 	ghPath, err := s.realBinary("gh")
 	if err != nil {
-		return err.Error()
+		return nil, err.Error()
 	}
 	out, code, err := s.run(ghLocalTimeout, s.Cwd, ghPath, "alias", "list")
 	switch {
 	case err != nil:
-		return "the gh aliases could not be read (" + err.Error() + "), so " + name + " cannot be told from an alias"
+		return nil, "the gh aliases could not be read (" + err.Error() + "), so " + name + " cannot be told from an alias"
 	case code != 0:
-		return "the gh aliases could not be read, so " + name + " cannot be told from an alias"
+		return nil, "the gh aliases could not be read, so " + name + " cannot be told from an alias"
 	}
 	for _, line := range strings.Split(out, "\n") {
 		alias, expansion, ok := strings.Cut(line, ":")
@@ -286,21 +297,24 @@ func (s *Shim) checkGhAlias(name string) string {
 		}
 		expansion = strings.TrimSpace(expansion)
 		if strings.HasPrefix(expansion, "!") {
-			return ""
+			return nil, ""
+		}
+		var extra []string
+		if strings.Contains(expansion, "$") {
+			for index, arg := range caller {
+				expansion = strings.ReplaceAll(expansion, fmt.Sprintf("$%d", index+1), arg)
+			}
+			if lingeringPlaceholder.MatchString(expansion) {
+				return nil, "the gh alias " + name + " has a placeholder that its arguments do not fill, so it cannot be read; run the command itself"
+			}
+		} else {
+			extra = caller
 		}
 		words, splitErr := splitCmdline(expansion)
 		if splitErr != nil || len(words) == 0 {
-			return "the gh alias " + name + " cannot be read"
+			return nil, "the gh alias " + name + " cannot be read; run the command itself"
 		}
-		second := ""
-		if len(words) > 1 {
-			second = words[1]
-		}
-		named, grouped := ghNamedCommands[words[0]]
-		if words[0] == "api" || strings.Contains(words[0], "$") ||
-			grouped && (second == "" || strings.ContainsAny(second[:1], "$-") || named[second]) {
-			return "the gh alias " + name + " expands to `" + expansion + "`, which the shim cannot judge; run the command itself"
-		}
+		return append(words, extra...), ""
 	}
-	return ""
+	return nil, ""
 }
