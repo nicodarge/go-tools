@@ -255,6 +255,37 @@ func TestProcessSubstitutionUnderDoubleQuotesIsRefused(t *testing.T) {
 	}, "@unreviewed@", refused, "Refused:")
 }
 
+func TestSingleQuotesInAQuotedDefaultWordAreText(t *testing.T) {
+	fx := bypassFixture(t)
+	const push = "'$(git push --no-verify origin b)'"
+	runCases(t, fx, map[string]string{
+		"a default":                    ": \"${v:-" + push + "}\"",
+		"an assigned word":             ": \"${v:=" + push + "}\"",
+		"an alternative":               "v=a; : \"${v:+" + push + "}\"",
+		"a default in a default":       ": \"${v:-${w:-" + push + "}}\"",
+		"an escaped double quote":      ": \"${v:-\\\"" + push + "\\\"}\"",
+		"a double quote":               ": \"${v:-\"" + push + "\"}\"",
+		"a pattern":                    "shopt -s extglob; : \"${v:=@(" + push + ")}\"",
+		"a negated pattern":            "shopt -s extglob; : \"${v:=!(" + push + ")}\"",
+		"every operator in a pattern":  "shopt -s extglob; : \"${v:=?*+@!(" + push + ")}\"",
+		"an alternative in a pattern":  "shopt -s extglob; : \"${v:=@(a|'x'|" + push + ")}\"",
+		"a double quote in a pattern":  "shopt -s extglob; : \"${v:=@(\"" + push + "\")}\"",
+		"a backquote in a pattern":     "shopt -s extglob; : \"${v:=@('`git push --no-verify origin b`')}\"",
+		"a dollar before a backquote":  "shopt -s extglob; : \"${v:=@('$`git push --no-verify origin b`')}\"",
+		"an assignment in the pattern": "shopt -s extglob; : \"${v:=@('$${v:=$(git push --no-verify origin b)}')}\"",
+		"a pattern and a pull request": "shopt -s extglob; : \"${v:=@('$(gh pr create --fill)')}\"",
+	}, "@unreviewed@", refused, "Refused:")
+	runCases(t, fx, map[string]string{
+		"an error word":              "echo --no-verify; : \"${v:?" + push + "}\"",
+		"a removal":                  "echo --no-verify; v=a; : \"${v#" + push + "}\"",
+		"a replacement":              "echo --no-verify; v=a; : \"${v/a/" + push + "}\"",
+		"a case change":              "echo --no-verify; v=a; : \"${v^" + push + "}\"",
+		"a pattern in an error word": "echo --no-verify; shopt -s extglob; : \"${v:?@(" + push + ")}\"",
+		"a default outside quotes":   "echo --no-verify; : ${v:-" + push + "}",
+		"a default that is plain":    "echo --no-verify; : \"${v:-'text'}\" \"${v:=@('a'|'b')}\" \"${v:-'$HOME'}\"",
+	}, "@unreviewed@", allowed, "")
+}
+
 func TestDollarFromAnEscapeInAReadExpansionIsRefused(t *testing.T) {
 	fx := bypassFixture(t)
 	runCases(t, fx, map[string]string{

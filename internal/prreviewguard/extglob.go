@@ -22,7 +22,8 @@ var errTooManyExtGlobs = errors.New("too many extended globs to read")
 // every expansion is live, which is more than bash does inside single quotes) and the result is added to
 // the word as a double-quoted part after the pattern, which stays as it is so the word is still one that
 // expands to unknown names. A pattern that does not read that way is an error: the shell would fail on it
-// or read it differently.
+// or read it differently. A single quote that is plain characters to the shell (see literalQuotes) is
+// read the same way.
 func exposeExtGlobs(file *syntax.File) error {
 	return exposeExtGlobsWithin(file, maxExtGlobPadding)
 }
@@ -33,9 +34,10 @@ func exposeExtGlobsWithin(file *syntax.File, budget int) error {
 		if err := unreadProcessSubstitution(queue[0]); err != nil {
 			return err
 		}
+		literal := literalQuotes(queue[0])
 		var words []*syntax.Word
 		syntax.Walk(queue[0], func(n syntax.Node) bool {
-			if word, ok := n.(*syntax.Word); ok && hasExtGlob(word) {
+			if word, ok := n.(*syntax.Word); ok && hasExposedPart(word, literal) {
 				words = append(words, word)
 			}
 			return true
@@ -45,16 +47,23 @@ func exposeExtGlobsWithin(file *syntax.File, budget int) error {
 			parts := make([]syntax.WordPart, 0, len(word.Parts)+1)
 			for _, part := range word.Parts {
 				parts = append(parts, part)
-				glob, ok := part.(*syntax.ExtGlob)
-				if !ok {
-					continue
+				var body *syntax.DblQuoted
+				var err error
+				switch x := part.(type) {
+				case *syntax.ExtGlob:
+					body, err = extGlobBody(x, &budget)
+				case *syntax.SglQuoted:
+					if literal[x] {
+						body, err = literalQuoteBody(x, &budget)
+					}
 				}
-				body, err := extGlobBody(glob, &budget)
 				if err != nil {
 					return err
 				}
-				parts = append(parts, body)
-				queue = append(queue, body)
+				if body != nil {
+					parts = append(parts, body)
+					queue = append(queue, body)
+				}
 			}
 			word.Parts = parts
 		}
@@ -62,29 +71,80 @@ func exposeExtGlobsWithin(file *syntax.File, budget int) error {
 	return nil
 }
 
-func hasExtGlob(word *syntax.Word) bool {
+func hasExposedPart(word *syntax.Word, literal map[*syntax.SglQuoted]bool) bool {
 	for _, part := range word.Parts {
-		if _, ok := part.(*syntax.ExtGlob); ok {
+		switch x := part.(type) {
+		case *syntax.ExtGlob:
 			return true
+		case *syntax.SglQuoted:
+			if literal[x] {
+				return true
+			}
 		}
 	}
 	return false
 }
 
+// literalQuotes finds the single quotes that the parser reads as quotes and a shell reads as plain
+// characters: in the word of `${v:-word}`, `${v:=word}`, `${v:+word}` (and without the colon) inside double
+// quotes, where `'$(cmd)'` runs the command. The word of any other operator keeps its quotes.
+func literalQuotes(root syntax.Node) map[*syntax.SglQuoted]bool {
+	found := map[*syntax.SglQuoted]bool{}
+	type state struct{ quoted, literal bool }
+	var stack []state
+	syntax.Walk(root, func(n syntax.Node) bool {
+		if n == nil {
+			if len(stack) > 0 {
+				stack = stack[:len(stack)-1]
+			}
+			return true
+		}
+		var current state
+		if len(stack) > 0 {
+			current = stack[len(stack)-1]
+		}
+		switch x := n.(type) {
+		case *syntax.CmdSubst, *syntax.ProcSubst:
+			current = state{}
+		case *syntax.DblQuoted:
+			current.quoted = true
+		case *syntax.ParamExp:
+			current.literal = current.quoted && quotedDefault(x)
+		case *syntax.SglQuoted:
+			if current.literal && !x.Dollar {
+				found[x] = true
+			}
+		}
+		stack = append(stack, current)
+		return true
+	})
+	return found
+}
+
 // extGlobBody reads the inside of a pattern as a double-quoted word whose parts sit at the offsets they
 // have in the text the pattern is in.
 func extGlobBody(glob *syntax.ExtGlob, budget *int) (*syntax.DblQuoted, error) {
-	start, end := int(glob.Pattern.Pos().Offset()), int(glob.Pattern.End().Offset())
-	text := glob.Pattern.Value
+	closing := glob.End()
+	return readAsText(glob.Pattern.Value, glob.Pattern.Pos(), glob.Pattern.End(), syntax.NewPos(closing.Offset()-1, closing.Line(), closing.Col()-1), glob.OpPos, "the extended glob", budget)
+}
+
+// literalQuoteBody is extGlobBody for the text of a single quote that is plain characters to the shell.
+func literalQuoteBody(quote *syntax.SglQuoted, budget *int) (*syntax.DblQuoted, error) {
+	from := syntax.NewPos(quote.Left.Offset()+1, quote.Left.Line(), quote.Left.Col()+1)
+	return readAsText(quote.Value, from, quote.Right, quote.Right, quote.Left, "the single quote", budget)
+}
+
+func readAsText(text string, from, to, right, at syntax.Pos, what string, budget *int) (*syntax.DblQuoted, error) {
+	start, end := int(from.Offset()), int(to.Offset())
 	if end-start != len(text) {
-		return nil, fmt.Errorf("%s: the extended glob holds text the parser changed", glob.OpPos)
+		return nil, fmt.Errorf("%s: %s holds text the parser changed", at, what)
 	}
 	if *budget -= start; *budget < 0 {
-		return nil, fmt.Errorf("%s: %w", glob.OpPos, errTooManyExtGlobs)
+		return nil, fmt.Errorf("%s: %w", at, errTooManyExtGlobs)
 	}
 	word, err := syntax.NewParser(syntax.Variant(syntax.LangBash)).Document(strings.NewReader(strings.Repeat(" ", start) + text))
 	if err != nil {
-		return nil, fmt.Errorf("%s: the extended glob does not read as an expansion (%w)", glob.OpPos, err)
+		return nil, fmt.Errorf("%s: %s does not read as an expansion (%w)", at, what, err)
 	}
 	var parts []syntax.WordPart
 	if word != nil {
@@ -98,18 +158,13 @@ func extGlobBody(glob *syntax.ExtGlob, budget *int) (*syntax.DblQuoted, error) {
 		}
 		if len(lit.Value) > pad {
 			lit.Value = lit.Value[pad:]
-			lit.ValuePos = glob.Pattern.Pos()
+			lit.ValuePos = from
 			break
 		}
 		pad -= len(lit.Value)
 		parts = parts[1:]
 	}
-	closing := glob.End()
-	return &syntax.DblQuoted{
-		Left:  glob.Pattern.Pos(),
-		Right: syntax.NewPos(closing.Offset()-1, closing.Line(), closing.Col()-1),
-		Parts: parts,
-	}, nil
+	return &syntax.DblQuoted{Left: from, Right: right, Parts: parts}, nil
 }
 
 const (
