@@ -1,6 +1,7 @@
 package prreviewguard
 
 import (
+	"errors"
 	"fmt"
 	"strings"
 
@@ -11,6 +12,8 @@ import (
 // is parsed behind as many spaces as its offset, so that what it holds keeps its position in the text.
 const maxExtGlobPadding = 64 << 20
 
+var errTooManyExtGlobs = errors.New("too many extended globs to read")
+
 // exposeExtGlobs puts what the patterns of a program expand next to them. The parser hands the inside
 // of `@(…)`, `+(…)`, `?(…)`, `*(…)` and `!(…)` back as one literal, but a shell expands `$(…)`, a
 // backquote, `${…}` and `$((…))` in it, so a command or an assignment can hide there: `[[ $x == @($(git
@@ -20,9 +23,15 @@ const maxExtGlobPadding = 64 << 20
 // expands to unknown names. A pattern that does not read that way is an error: the shell would fail on it
 // or read it differently.
 func exposeExtGlobs(file *syntax.File) error {
-	budget := maxExtGlobPadding
+	return exposeExtGlobsWithin(file, maxExtGlobPadding)
+}
+
+func exposeExtGlobsWithin(file *syntax.File, budget int) error {
 	queue := []syntax.Node{file}
 	for len(queue) > 0 {
+		if err := unreadProcessSubstitution(queue[0]); err != nil {
+			return err
+		}
 		var words []*syntax.Word
 		syntax.Walk(queue[0], func(n syntax.Node) bool {
 			if word, ok := n.(*syntax.Word); ok && hasExtGlob(word) {
@@ -70,7 +79,7 @@ func extGlobBody(glob *syntax.ExtGlob, budget *int) (*syntax.DblQuoted, error) {
 		return nil, fmt.Errorf("%s: the extended glob holds text the parser changed", glob.OpPos)
 	}
 	if *budget -= start; *budget < 0 {
-		return nil, fmt.Errorf("%s: too many extended globs to read", glob.OpPos)
+		return nil, fmt.Errorf("%s: %w", glob.OpPos, errTooManyExtGlobs)
 	}
 	word, err := syntax.NewParser(syntax.Variant(syntax.LangBash)).Document(strings.NewReader(strings.Repeat(" ", start) + text))
 	if err != nil {
@@ -100,4 +109,61 @@ func extGlobBody(glob *syntax.ExtGlob, budget *int) (*syntax.DblQuoted, error) {
 		Right: syntax.NewPos(closing.Offset()-1, closing.Line(), closing.Col()-1),
 		Parts: parts,
 	}, nil
+}
+
+// unreadProcessSubstitution is an error for a `<(` or `>(` that the parser kept as text and that a shell
+// runs as a process substitution: the inside of an extended glob and of the word of `${name:?word}`,
+// `${name:=word}` and the like, and a regular expression of `=~`. It is never part of a legitimate pattern.
+// Text a shell does not expand that way is left alone: a quoted string, a here-document body, arithmetic,
+// an escaped bracket.
+func unreadProcessSubstitution(root syntax.Node) error {
+	hdocs := map[*syntax.Word]bool{}
+	var shield []bool
+	var found error
+	syntax.Walk(root, func(n syntax.Node) bool {
+		if n == nil {
+			if len(shield) > 0 {
+				shield = shield[:len(shield)-1]
+			}
+			return true
+		}
+		current := len(shield) > 0 && shield[len(shield)-1]
+		switch x := n.(type) {
+		case *syntax.Redirect:
+			if x.Hdoc != nil {
+				hdocs[x.Hdoc] = true
+			}
+		case *syntax.CmdSubst, *syntax.ProcSubst:
+			current = false
+		case *syntax.DblQuoted, *syntax.SglQuoted, *syntax.ArithmExp, *syntax.ArithmCmd, *syntax.CStyleLoop, *syntax.LetClause:
+			current = true
+		case *syntax.Word:
+			current = current || hdocs[x]
+		case *syntax.Lit:
+			if !current && found == nil && textProcessSubstitution(x.Value) {
+				found = fmt.Errorf("%s: a process substitution inside text the parser does not read as one", x.Pos())
+			}
+		}
+		shield = append(shield, current)
+		return found == nil
+	})
+	return found
+}
+
+// textProcessSubstitution is true for a value that holds `<(` or `>(` with no backslash before the bracket
+// that escapes it.
+func textProcessSubstitution(value string) bool {
+	for index := 0; index+1 < len(value); index++ {
+		if (value[index] != '<' && value[index] != '>') || value[index+1] != '(' {
+			continue
+		}
+		backslashes := 0
+		for before := index - 1; before >= 0 && value[before] == '\\'; before-- {
+			backslashes++
+		}
+		if backslashes%2 == 0 {
+			return true
+		}
+	}
+	return false
 }

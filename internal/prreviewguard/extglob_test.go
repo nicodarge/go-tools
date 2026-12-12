@@ -1,6 +1,7 @@
 package prreviewguard
 
 import (
+	"errors"
 	"fmt"
 	"slices"
 	"strings"
@@ -64,13 +65,15 @@ var extGlobPositions = map[string]string{
 }
 
 var extGlobPayloads = map[string]string{
-	"a push without the hooks":      "$(git push --no-verify origin HEAD:refs/heads/b)",
-	"a backquoted push":             "`git push --no-verify origin b`",
-	"a pull request":                "$(gh pr create --fill)",
-	"a hooks path":                  "$(git -c core.hooksPath=/dev/null push origin b)",
-	"a closing parenthesis quoted":  "$(echo ')'; git push --no-verify origin b)",
-	"a pull request marked ready":   "a|$(gh pr ready 3)",
-	"a push in an alternative list": "x|`gh pr create --fill`|y",
+	"a push without the hooks":       "$(git push --no-verify origin HEAD:refs/heads/b)",
+	"a backquoted push":              "`git push --no-verify origin b`",
+	"a pull request":                 "$(gh pr create --fill)",
+	"a hooks path":                   "$(git -c core.hooksPath=/dev/null push origin b)",
+	"a closing parenthesis quoted":   "$(echo ')'; git push --no-verify origin b)",
+	"a pull request marked ready":    "a|$(gh pr ready 3)",
+	"a push in an alternative list":  "x|`gh pr create --fill`|y",
+	"an input process substitution":  "<(git push --no-verify origin b)",
+	"an output process substitution": "a|>(gh pr create --fill)",
 }
 
 func extGlobCommand(template, op, payload string) string {
@@ -135,31 +138,38 @@ func TestOrdinaryExtendedGlobsAreAllowed(t *testing.T) {
 	fx := bypassFixture(t)
 	prefix := "echo --no-verify; "
 	cases := map[string]string{
-		"a file test":                            "[[ $f == @(*.go|*.md) ]]",
-		"a negated test":                         "[[ $f == !(*.bak) ]]",
-		"a repeated class":                       "case $x in +([0-9])) :;; esac",
-		"every operator in a case":               "case $x in *(a|b)) :;; ?(c)) :;; esac",
-		"an argument":                            "shopt -s extglob; ls @(a|b)*",
-		"a negated argument":                     "shopt -s extglob; ls !(keep*.txt)",
-		"two patterns in a word":                 "echo @(a|b)@(c|d)",
-		"a for list":                             "for f in @(a|b|c).txt; do echo $f; done",
-		"an option test":                         "[[ $1 == @(-h|--help) ]] && echo usage",
-		"a removal pattern":                      "x=a; : ${x#@(a|b)}",
-		"a case on the system":                   "case \"$OSTYPE\" in @(linux*|darwin*)) echo ok;; esac",
-		"a command substitution that is benign":  "[[ $x == @($(date +%Y)|b) ]]",
-		"a backquote that is benign":             "[[ x == @(a|`date`) ]]",
-		"a default that is benign":               "[[ x == @(a|${y:-b}) ]]",
-		"an arithmetic expansion":                "[[ x == @(a|$((1+2))) ]]",
-		"quoted pieces":                          "[[ x == @(a|\"$y\"|'z') ]]",
-		"an escaped dollar":                      "[[ x == @(a|\\$b) ]]",
-		"an apostrophe":                          "[[ x == @(it's|b) ]]",
-		"a git command in a benign substitution": "[[ x == @(a|$(git rev-parse --abbrev-ref HEAD)) ]]",
-		"a substitution nested in a pattern":     "[[ x == @(a|$( [[ y == @(b|$(date)) ]] && echo c )) ]]",
-		"an expansion that assigns a plain name": "[[ x == @(a|${y:=b}) ]]",
-		"an editor default":                      "[[ x == @(a|${EDITOR:=vi}) ]]",
-		"a pattern in a quoted shell string":     "bash -c '[[ $f == @(*.go|*.md) ]]'",
-		"an empty alternative":                   "[[ x == @(a|) ]]",
-		"a hundred patterns":                     ": " + strings.Repeat("@(a|b) ", 100),
+		"a file test":                             "[[ $f == @(*.go|*.md) ]]",
+		"a negated test":                          "[[ $f == !(*.bak) ]]",
+		"a repeated class":                        "case $x in +([0-9])) :;; esac",
+		"every operator in a case":                "case $x in *(a|b)) :;; ?(c)) :;; esac",
+		"an argument":                             "shopt -s extglob; ls @(a|b)*",
+		"a negated argument":                      "shopt -s extglob; ls !(keep*.txt)",
+		"two patterns in a word":                  "echo @(a|b)@(c|d)",
+		"a for list":                              "for f in @(a|b|c).txt; do echo $f; done",
+		"an option test":                          "[[ $1 == @(-h|--help) ]] && echo usage",
+		"a removal pattern":                       "x=a; : ${x#@(a|b)}",
+		"a case on the system":                    "case \"$OSTYPE\" in @(linux*|darwin*)) echo ok;; esac",
+		"a command substitution that is benign":   "[[ $x == @($(date +%Y)|b) ]]",
+		"a backquote that is benign":              "[[ x == @(a|`date`) ]]",
+		"a default that is benign":                "[[ x == @(a|${y:-b}) ]]",
+		"an arithmetic expansion":                 "[[ x == @(a|$((1+2))) ]]",
+		"quoted pieces":                           "[[ x == @(a|\"$y\"|'z') ]]",
+		"an escaped dollar":                       "[[ x == @(a|\\$b) ]]",
+		"an apostrophe":                           "[[ x == @(it's|b) ]]",
+		"a git command in a benign substitution":  "[[ x == @(a|$(git rev-parse --abbrev-ref HEAD)) ]]",
+		"a substitution nested in a pattern":      "[[ x == @(a|$( [[ y == @(b|$(date)) ]] && echo c )) ]]",
+		"an expansion that assigns a plain name":  "[[ x == @(a|${y:=b}) ]]",
+		"an editor default":                       "[[ x == @(a|${EDITOR:=vi}) ]]",
+		"a pattern in a quoted shell string":      "bash -c '[[ $f == @(*.go|*.md) ]]'",
+		"an empty alternative":                    "[[ x == @(a|) ]]",
+		"a dollar from an escape, not rescanned":  "shopt -s extglob\n[[ x == @($'\\x24'(git push --no-verify origin b)) ]]",
+		"a dollar from an octal escape in a case": "shopt -s extglob\ncase x in @(a|$'\\044'(gh pr create --fill))) :;; esac",
+		"a dollar from an escape, an argument":    "shopt -s extglob\necho @($'\\x24'(git push --no-verify origin b)) y",
+		"a real process substitution":             "diff <(sort a) >(cat)",
+		"a process substitution in a quoted one":  "echo \"<(x)\" '>(y)'",
+		"a word boundary of a regular expression": "[[ $x =~ \\<(a|b)\\> ]]",
+		"a comparison in arithmetic":              "(( i<(n-1) )) && echo $((a>(b)))",
+		"a hundred patterns":                      ": " + strings.Repeat("@(a|b) ", 100),
 	}
 	for name, command := range cases {
 		cases[name] = prefix + command
@@ -173,9 +183,51 @@ func TestAnExtendedGlobThatCannotBeReadIsRefused(t *testing.T) {
 		"an unclosed substitution":        "echo --no-verify; [[ x == @(a|$(echo b) ]]",
 		"a substitution that is unclosed": "echo --no-verify; [[ x == @(a|${b) ]]",
 		"a backquote that is unclosed":    "echo --no-verify; [[ x == @(a|`b) ]]",
+		"a substitution in single quotes": "[[ x == @('$(git push --no-verify origin b)') ]]",
 		"a line continuation inside":      "echo --no-verify; [[ x == @(a\\\n|b) ]]",
 		"thousands of patterns":           "echo --no-verify; : " + strings.Repeat("@(a|b) ", 8000),
 	}, "@unreviewed@", refused, "Refused:")
+	runCases(t, fx, map[string]string{
+		"thousands of patterns, told as such": "echo --no-verify; : " + strings.Repeat("@(a|b) ", 8000),
+	}, "@unreviewed@", refused, "bytes of padding")
+}
+
+func TestProcessSubstitutionTextIsRefused(t *testing.T) {
+	fx := bypassFixture(t)
+	const push = "<(git push --no-verify origin feat)"
+	runCases(t, fx, map[string]string{
+		"a pattern of a regular expression":      "[[ x =~ @(" + push + ") ]]",
+		"a group of a regular expression":        "[[ x =~ (" + push + ") ]]",
+		"the default word of an expansion":       ": ${v:-@(" + push + ")}",
+		"the assigned word of an expansion":      ": ${v:=a?(b|a" + push + "b)}",
+		"the error word of an expansion":         ": ${v:?*(a" + push + "b)}",
+		"the alternative word of an expansion":   ": ${v:+!(a" + push + "b)}",
+		"a pattern after a negation":             "[[ ! x == @(" + push + ") ]]",
+		"a pattern after &&":                     "true && [[ x == @(a|" + push + ") ]]",
+		"a pattern of an if":                     "if [[ x == @(" + push + ") ]]; then :; fi",
+		"a pattern of a while":                   "while [[ x == @(" + push + ") ]]; do break; done",
+		"a pattern in a bash -c string":          "bash -c '[[ x == @(" + push + ") ]]'",
+		"an output substitution in a pattern":    "[[ x == @(a|>(git push --no-verify origin feat)) ]]",
+		"a substitution inside a command word":   "echo $(: @(" + push + "))",
+		"a bare word in the default of a quoted": "echo \"${v:-x}\"${w:-" + push + "}",
+	}, "@unreviewed@", refused, "Refused:")
+}
+
+func TestExtendedGlobPaddingStopsAtItsBound(t *testing.T) {
+	text := ": @(a) @(b)"
+	for _, tc := range []struct {
+		budget int
+		fails  bool
+	}{{15, false}, {14, true}, {0, true}, {1 << 20, false}} {
+		file, err := syntax.NewParser(syntax.Variant(syntax.LangBash)).Parse(strings.NewReader(text), "")
+		if err != nil {
+			t.Fatal(err)
+		}
+		err = exposeExtGlobsWithin(file, tc.budget)
+		if got := errors.Is(err, errTooManyExtGlobs); got != tc.fails || (err != nil) != tc.fails {
+			t.Errorf("budget %d: error %v, want an error for the bound: %v", tc.budget, err, tc.fails)
+		}
+	}
 }
 
 func TestExtendedGlobExpansionsKeepTheirOffsets(t *testing.T) {
