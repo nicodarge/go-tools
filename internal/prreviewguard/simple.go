@@ -1,6 +1,7 @@
 package prreviewguard
 
 import (
+	"sort"
 	"strings"
 	"unicode/utf8"
 
@@ -201,8 +202,8 @@ func (k *walker) defineAliases(args []string, env *envFx, st *state) {
 
 func (k *walker) expandAlias(name, text string, args []string, env *envFx, st *state) {
 	var sb strings.Builder
-	sb.WriteString(text)
-	next := k.aliasTail(text)
+	expanded, next := k.aliasValue(text, map[string]bool{name: true})
+	sb.WriteString(expanded)
 	for _, w := range args {
 		sb.WriteByte(' ')
 		if next && !hasDyn(w) {
@@ -230,29 +231,6 @@ func endsInBlank(text string) bool {
 	return strings.HasSuffix(text, " ") || strings.HasSuffix(text, "\t")
 }
 
-// aliasTail is true when the word after an alias value is looked up as an alias: the value ends in a
-// blank, is empty, ends a command (`;`, `&`, a newline, a bare assignment, `time`), so the next word
-// starts one, as bash reads it.
-func (k *walker) aliasTail(value string) bool {
-	if strings.TrimSpace(value) == "" || endsInBlank(value) {
-		return true
-	}
-	if last := strings.TrimRight(value, " \t"); strings.HasSuffix(last, ";") || strings.HasSuffix(last, "&") || strings.HasSuffix(last, "\n") {
-		return true
-	}
-	file, err := parseShell(value, k.a.deadline)
-	if err != nil || len(file.Stmts) == 0 {
-		return false
-	}
-	switch cmd := file.Stmts[len(file.Stmts)-1].Cmd.(type) {
-	case *syntax.CallExpr:
-		return len(cmd.Args) == 0 && len(cmd.Assigns) > 0
-	case *syntax.TimeClause:
-		return cmd.Stmt == nil
-	}
-	return false
-}
-
 // aliasWord is what bash puts in place of the word w when it is looked up as an alias, and whether the
 // word after it is looked up too. An alias being expanded in the same chain is left as it is.
 func (k *walker) aliasWord(w string, active map[string]bool) (expansion string, again, ok bool) {
@@ -270,50 +248,82 @@ func (k *walker) aliasWord(w string, active map[string]bool) (expansion string, 
 	return expansion, again, true
 }
 
-// aliasValue reads the words of the first command of an alias value that bash looks up in turn: the
-// first one, then each one that follows an alias whose own value asks for it.
+// aliasValue is an alias value with the aliases that bash looks up in it written out, and whether the
+// word after it is looked up too. The first word of every command of the value is looked up, and a word
+// after an alias that asks for it; an alias being expanded is not. After a value that is empty, ends in a
+// blank, `;`, `&` or a newline, or whose last command ends on such an alias, a bare assignment or `time`,
+// bash looks up the next word as the start of a command, and so it does after a last word with a quote or
+// a backslash in it.
 func (k *walker) aliasValue(value string, active map[string]bool) (expansion string, again bool) {
-	tail := k.aliasTail(value)
+	if strings.TrimSpace(value) == "" {
+		return value, true
+	}
+	again = endsInBlank(value)
+	if last := strings.TrimRight(value, " \t"); strings.HasSuffix(last, ";") || strings.HasSuffix(last, "&") || strings.HasSuffix(last, "\n") {
+		again = true
+	}
 	file, err := parseShell(value, k.a.deadline)
-	if err != nil || len(file.Stmts) == 0 {
-		return value, tail
+	if err != nil {
+		return value, again
 	}
-	stmt := file.Stmts[0]
-	for {
-		binary, isBinary := stmt.Cmd.(*syntax.BinaryCmd)
-		if !isBinary {
-			break
-		}
-		stmt = binary.X
-	}
-	call, isCall := stmt.Cmd.(*syntax.CallExpr)
-	if !isCall {
-		if _, aliased := k.a.aliases[firstField(value)]; aliased && !active[firstField(value)] {
-			giveUp("an alias chain this hook cannot read")
-		}
-		return value, tail
-	}
-	var sb strings.Builder
-	pos, end := 0, 0
-	pending := true
-	for _, word := range call.Args {
-		from, to := int(word.Pos().Offset()), int(word.End().Offset())
-		if from < pos || to > len(value) {
-			giveUp("an alias chain this hook cannot read")
-		}
-		end = to
-		if lit, plain := literalWord(word, value); pending && plain {
-			if replaced, more, ok := k.aliasWord(lit, active); ok {
-				sb.WriteString(value[pos:from])
-				sb.WriteString(replaced)
-				pos, pending = to, more
-				continue
+	if len(file.Stmts) > 0 {
+		leaf := file.Stmts[len(file.Stmts)-1]
+		for {
+			binary, isBinary := leaf.Cmd.(*syntax.BinaryCmd)
+			if !isBinary {
+				break
 			}
+			leaf = binary.Y
 		}
-		pending = false
+		if clause, isTime := leaf.Cmd.(*syntax.TimeClause); isTime && clause.Stmt == nil {
+			again = true
+		}
+	}
+	type edit struct {
+		from, to int
+		text     string
+	}
+	var edits []edit
+	lastEnd := -1
+	lastPending, lastQuoted := false, false
+	syntax.Walk(file, func(n syntax.Node) bool {
+		call, isCall := n.(*syntax.CallExpr)
+		if !isCall {
+			return true
+		}
+		pending := true
+		for _, word := range call.Args {
+			from, to := int(word.Pos().Offset()), int(word.End().Offset())
+			if lit, plain := literalWord(word, value); pending && plain {
+				if replaced, more, ok := k.aliasWord(lit, active); ok {
+					edits = append(edits, edit{from, to, replaced})
+					pending = more
+					continue
+				}
+			}
+			pending = false
+		}
+		if end := int(call.End().Offset()); end >= lastEnd {
+			lastEnd = end
+			closed := strings.TrimSpace(value[end:]) == ""
+			lastPending = pending && closed
+			lastQuoted = closed && len(call.Args) > 0 && strings.ContainsAny(value[call.Args[len(call.Args)-1].Pos().Offset():end], "\\'\"")
+		}
+		return true
+	})
+	sort.Slice(edits, func(i, j int) bool { return edits[i].from < edits[j].from })
+	var sb strings.Builder
+	pos := 0
+	for _, e := range edits {
+		if e.from < pos {
+			giveUp("an alias chain this hook cannot read")
+		}
+		sb.WriteString(value[pos:e.from])
+		sb.WriteString(e.text)
+		pos = e.to
 	}
 	sb.WriteString(value[pos:])
-	return sb.String(), tail || (pending && strings.TrimSpace(value[end:]) == "")
+	return sb.String(), again || lastPending || lastQuoted
 }
 
 // literalWord is the text of a word made of one unquoted literal, the only kind bash looks up as an alias.
@@ -327,15 +337,6 @@ func literalWord(word *syntax.Word, source string) (string, bool) {
 		return "", false
 	}
 	return lit.Value, true
-}
-
-// firstField is the first word of a text, up to a blank or a shell operator.
-func firstField(text string) string {
-	fields := strings.FieldsFunc(text, func(r rune) bool { return strings.ContainsRune(" \t\n;&|()<>", r) })
-	if len(fields) == 0 {
-		return ""
-	}
-	return fields[0]
 }
 
 // trap reads the action of `trap action signal...`, which the shell runs later.
