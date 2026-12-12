@@ -138,38 +138,41 @@ func TestOrdinaryExtendedGlobsAreAllowed(t *testing.T) {
 	fx := bypassFixture(t)
 	prefix := "echo --no-verify; "
 	cases := map[string]string{
-		"a file test":                             "[[ $f == @(*.go|*.md) ]]",
-		"a negated test":                          "[[ $f == !(*.bak) ]]",
-		"a repeated class":                        "case $x in +([0-9])) :;; esac",
-		"every operator in a case":                "case $x in *(a|b)) :;; ?(c)) :;; esac",
-		"an argument":                             "shopt -s extglob; ls @(a|b)*",
-		"a negated argument":                      "shopt -s extglob; ls !(keep*.txt)",
-		"two patterns in a word":                  "echo @(a|b)@(c|d)",
-		"a for list":                              "for f in @(a|b|c).txt; do echo $f; done",
-		"an option test":                          "[[ $1 == @(-h|--help) ]] && echo usage",
-		"a removal pattern":                       "x=a; : ${x#@(a|b)}",
-		"a case on the system":                    "case \"$OSTYPE\" in @(linux*|darwin*)) echo ok;; esac",
-		"a command substitution that is benign":   "[[ $x == @($(date +%Y)|b) ]]",
-		"a backquote that is benign":              "[[ x == @(a|`date`) ]]",
-		"a default that is benign":                "[[ x == @(a|${y:-b}) ]]",
-		"an arithmetic expansion":                 "[[ x == @(a|$((1+2))) ]]",
-		"quoted pieces":                           "[[ x == @(a|\"$y\"|'z') ]]",
-		"an escaped dollar":                       "[[ x == @(a|\\$b) ]]",
-		"an apostrophe":                           "[[ x == @(it's|b) ]]",
-		"a git command in a benign substitution":  "[[ x == @(a|$(git rev-parse --abbrev-ref HEAD)) ]]",
-		"a substitution nested in a pattern":      "[[ x == @(a|$( [[ y == @(b|$(date)) ]] && echo c )) ]]",
-		"an expansion that assigns a plain name":  "[[ x == @(a|${y:=b}) ]]",
-		"an editor default":                       "[[ x == @(a|${EDITOR:=vi}) ]]",
-		"a pattern in a quoted shell string":      "bash -c '[[ $f == @(*.go|*.md) ]]'",
-		"an empty alternative":                    "[[ x == @(a|) ]]",
-		"a dollar from an escape, not rescanned":  "shopt -s extglob\n[[ x == @($'\\x24'(git push --no-verify origin b)) ]]",
-		"a dollar from an octal escape in a case": "shopt -s extglob\ncase x in @(a|$'\\044'(gh pr create --fill))) :;; esac",
-		"a dollar from an escape, an argument":    "shopt -s extglob\necho @($'\\x24'(git push --no-verify origin b)) y",
-		"a real process substitution":             "diff <(sort a) >(cat)",
-		"a process substitution in a quoted one":  "echo \"<(x)\" '>(y)'",
-		"a word boundary of a regular expression": "[[ $x =~ \\<(a|b)\\> ]]",
-		"a comparison in arithmetic":              "(( i<(n-1) )) && echo $((a>(b)))",
-		"a hundred patterns":                      ": " + strings.Repeat("@(a|b) ", 100),
+		"a file test":                               "[[ $f == @(*.go|*.md) ]]",
+		"a negated test":                            "[[ $f == !(*.bak) ]]",
+		"a repeated class":                          "case $x in +([0-9])) :;; esac",
+		"every operator in a case":                  "case $x in *(a|b)) :;; ?(c)) :;; esac",
+		"an argument":                               "shopt -s extglob; ls @(a|b)*",
+		"a negated argument":                        "shopt -s extglob; ls !(keep*.txt)",
+		"two patterns in a word":                    "echo @(a|b)@(c|d)",
+		"a for list":                                "for f in @(a|b|c).txt; do echo $f; done",
+		"an option test":                            "[[ $1 == @(-h|--help) ]] && echo usage",
+		"a removal pattern":                         "x=a; : ${x#@(a|b)}",
+		"a case on the system":                      "case \"$OSTYPE\" in @(linux*|darwin*)) echo ok;; esac",
+		"a command substitution that is benign":     "[[ $x == @($(date +%Y)|b) ]]",
+		"a backquote that is benign":                "[[ x == @(a|`date`) ]]",
+		"a default that is benign":                  "[[ x == @(a|${y:-b}) ]]",
+		"an arithmetic expansion":                   "[[ x == @(a|$((1+2))) ]]",
+		"quoted pieces":                             "[[ x == @(a|\"$y\"|'z') ]]",
+		"an escaped dollar":                         "[[ x == @(a|\\$b) ]]",
+		"an apostrophe":                             "[[ x == @(it's|b) ]]",
+		"a git command in a benign substitution":    "[[ x == @(a|$(git rev-parse --abbrev-ref HEAD)) ]]",
+		"a substitution nested in a pattern":        "[[ x == @(a|$( [[ y == @(b|$(date)) ]] && echo c )) ]]",
+		"an expansion that assigns a plain name":    "[[ x == @(a|${y:=b}) ]]",
+		"an editor default":                         "[[ x == @(a|${EDITOR:=vi}) ]]",
+		"a pattern in a quoted shell string":        "bash -c '[[ $f == @(*.go|*.md) ]]'",
+		"an empty alternative":                      "[[ x == @(a|) ]]",
+		"a dollar from an escape, in a test":        "shopt -s extglob\n[[ x == @($'\\x24'(git push --no-verify origin b)) ]]",
+		"a dollar from an octal escape in a case":   "shopt -s extglob\ncase x in @(a|$'\\044'(gh pr create --fill))) :;; esac",
+		"a dollar from an escape, an argument":      "shopt -s extglob\necho @($'\\x24'(git push --no-verify origin b)) y",
+		"a dollar from an escape, unquoted default": "v=; : ${v:-$'\\x24'(git push --no-verify origin b)}",
+		"a quoted default that is plain text":       "v=; : \"${v:-<(x)}\" \"${v:=<(y)}\" \"${v:+>(z)}\" \"${v-<(x)}\" \"${v+<(x)}\"",
+		"a quoted default in single quotes":         "v=; : \"${v:-'<(x)'}\" \"${v:-$'<(x)'}\" '${v:?<(x)}'",
+		"a real process substitution":               "diff <(sort a) >(cat)",
+		"a process substitution in a quoted one":    "echo \"<(x)\" '>(y)'",
+		"a word boundary of a regular expression":   "[[ $x =~ \\<(a|b)\\> ]]",
+		"a comparison in arithmetic":                "(( i<(n-1) )) && echo $((a>(b)))",
+		"a hundred patterns":                        ": " + strings.Repeat("@(a|b) ", 100),
 	}
 	for name, command := range cases {
 		cases[name] = prefix + command
@@ -213,12 +216,63 @@ func TestProcessSubstitutionTextIsRefused(t *testing.T) {
 	}, "@unreviewed@", refused, "Refused:")
 }
 
+func TestProcessSubstitutionUnderDoubleQuotesIsRefused(t *testing.T) {
+	fx := bypassFixture(t)
+	const push = "<(git push --no-verify origin b)"
+	runCases(t, fx, map[string]string{
+		"an error word":                       ": \"${v:?" + push + "}\"",
+		"an error word without a colon":       ": \"${v?" + push + "}\"",
+		"a removal of a prefix":               "v=a; : \"${v#" + push + "}\"",
+		"a removal of the longest prefix":     "v=a; : \"${v##" + push + "}\"",
+		"a removal of a suffix":               "v=a; : \"${v%" + push + "}\"",
+		"a removal of the longest suffix":     "v=a; : \"${v%%" + push + "}\"",
+		"a replacement":                       "v=a; : \"${v/a/" + push + "}\"",
+		"a pattern of a replacement":          "v=a; : \"${v/" + push + "/a}\"",
+		"an upper case":                       "v=a; : \"${v^" + push + "}\"",
+		"a lower case of every letter":        "v=a; : \"${v,," + push + "}\"",
+		"an error word in a default":          ": \"${v:-${w:?" + push + "}}\"",
+		"a removal in a default":              "w=a; : \"${v:-${w#" + push + "}}\"",
+		"a quoted removal in a default":       "w=a; : \"${v:-\"${w#" + push + "}\"}\"",
+		"a removal in a slice":                "v=abc; : \"${v:0:${w:?" + push + "}}\"",
+		"a translated string":                 ": $\"${v:?" + push + "}\"",
+		"a pattern in an error word":          "shopt -s extglob; : \"${v:?@(" + push + ")}\"",
+		"an index":                            "a=(1 2); (( a[${v:-" + push + "}] ))",
+		"an index in an expansion":            "a=(1 2); : $(( a[${v:-" + push + "}] ))",
+		"an error word in arithmetic":         ": $(( ${v:?" + push + "} ))",
+		"a quoted error word in arithmetic":   ": $(( \"${v:?" + push + "}\" ))",
+		"a single quoted one in arithmetic":   ": $(( '${v:?" + push + "}' ))",
+		"an error word in a number test":      "[[ \"${v:?" + push + "}\" -eq 1 ]]",
+		"an index in a number test":           "[[ \"a[${v:-" + push + "}]\" -eq 1 ]]",
+		"a quoted argument of let":            "let \"i=${v:?" + push + "}\"",
+		"an argument of let":                  "let i=${v:?" + push + "}",
+		"an expansion in quotes":              ": \"$(( ${v:?" + push + "} ))\"",
+		"an unquoted default":                 "v=; : ${v:-" + push + "}",
+		"an unquoted error word":              ": ${v:?" + push + "}",
+		"a here-document":                     "cat <<E\n${v:?" + push + "}\nE",
+		"a word after a quoted default":       "echo \"${v:-x}\" ${w:-" + push + "}",
+		"a translated quote in an error word": ": \"${v:?$'" + push + "'}\"",
+		"a translated quote in a nested one":  ": \"${v:-${w:?$'" + push + "'}}\"",
+	}, "@unreviewed@", refused, "Refused:")
+}
+
+func TestDollarFromAnEscapeInAReadExpansionIsRefused(t *testing.T) {
+	fx := bypassFixture(t)
+	runCases(t, fx, map[string]string{
+		"a pattern in a quoted substitution": "shopt -s extglob\n: \"$(: @($'\\x24'(git push --no-verify origin b)))\"",
+		"a pattern in an assigned word":      "shopt -s extglob\n: \"${v:=@($'\\x24'(git push --no-verify origin b))}\"",
+		"a quoted default":                   ": \"${v:-$'\\x24'(git push --no-verify origin b)}\"",
+		"a pattern in a quoted default":      "shopt -s extglob\n: \"${v:-@($'\\x24'(git push --no-verify origin b))}\"",
+		"an error word":                      ": \"${v:?$'\\x24'(git push --no-verify origin b)}\"",
+		"a backquote in a pattern":           "shopt -s extglob\n: \"$(: @($'\\x60'git push --no-verify origin b$'\\x60'))\"",
+	}, "@unreviewed@", refused, "Refused:")
+}
+
 func TestExtendedGlobPaddingStopsAtItsBound(t *testing.T) {
 	text := ": @(a) @(b)"
 	for _, tc := range []struct {
 		budget int
 		fails  bool
-	}{{15, false}, {14, true}, {0, true}, {1 << 20, false}} {
+	}{{13, false}, {12, true}, {0, true}, {1 << 20, false}} {
 		file, err := syntax.NewParser(syntax.Variant(syntax.LangBash)).Parse(strings.NewReader(text), "")
 		if err != nil {
 			t.Fatal(err)

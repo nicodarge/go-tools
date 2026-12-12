@@ -3,6 +3,7 @@ package prreviewguard
 import (
 	"errors"
 	"fmt"
+	"regexp"
 	"strings"
 
 	"mvdan.cc/sh/v3/syntax"
@@ -111,14 +112,52 @@ func extGlobBody(glob *syntax.ExtGlob, budget *int) (*syntax.DblQuoted, error) {
 	}, nil
 }
 
-// unreadProcessSubstitution is an error for a `<(` or `>(` that the parser kept as text and that a shell
-// runs as a process substitution: the inside of an extended glob and of the word of `${name:?word}`,
-// `${name:=word}` and the like, and a regular expression of `=~`. It is never part of a legitimate pattern.
-// Text a shell does not expand that way is left alone: a quoted string, a here-document body, arithmetic,
-// an escaped bracket.
+const (
+	shieldOpen   = iota // a shell expands the text
+	shieldWeak          // inside double quotes: it expands `$` and a backquote, and `<(` is plain text
+	shieldStrong        // inside single quotes or a here-document body: it expands nothing
+)
+
+// shielding is what the text of a node is, to a shell: how far quotes protect it, whether it is read as
+// arithmetic, whether it is the word of an expansion inside double quotes, which a shell reads again, and
+// whether that word is one where `$'` is not a quote (the word of `${v:?word}` in double quotes).
+type shielding struct {
+	level  int
+	arith  bool
+	reread bool
+	inWord bool
+}
+
+// quotedDefault is true for the operators whose word is plain text under double quotes (`${v:-word}`,
+// `${v:=word}`, `${v:+word}` and the forms without a colon); the word of any other operator is read as a
+// pattern or a command, and a `<(` in it runs.
+func quotedDefault(x *syntax.ParamExp) bool {
+	if x.Exp == nil {
+		return false
+	}
+	switch x.Exp.Op {
+	case syntax.DefaultUnset, syntax.DefaultUnsetOrNull, syntax.AssignUnset, syntax.AssignUnsetOrNull,
+		syntax.AlternateUnset, syntax.AlternateUnsetOrNull:
+		return true
+	}
+	return false
+}
+
+// unreadProcessSubstitution is an error for text the parser kept whole that a shell reads as more than text:
+//
+//   - a `<(` or `>(` that it runs as a process substitution: the inside of an extended glob, the word of an
+//     expansion, a regular expression of `=~`, an index or an arithmetic text;
+//   - a `$'...'` that decodes to `$` or a backquote inside the word of an expansion, or in a pattern, that is
+//     in double quotes: the shell reads what it makes again as a substitution.
+//
+// Double quotes protect a `<(` only in plain text and in the word of `${v:-word}`, `${v:=word}`,
+// `${v:+word}` (and without the colon); the word of another operator, an index, a slice, a replacement and
+// arithmetic are read as the shell reads them unquoted. Single quotes and a here-document body protect it,
+// except in arithmetic and for a `$'...'` in the word of one of those operators, where `$'` is no quote. A
+// command, process or backquote substitution starts again with nothing protecting it.
 func unreadProcessSubstitution(root syntax.Node) error {
 	hdocs := map[*syntax.Word]bool{}
-	var shield []bool
+	var shield []shielding
 	var found error
 	syntax.Walk(root, func(n syntax.Node) bool {
 		if n == nil {
@@ -127,20 +166,61 @@ func unreadProcessSubstitution(root syntax.Node) error {
 			}
 			return true
 		}
-		current := len(shield) > 0 && shield[len(shield)-1]
+		var current shielding
+		if len(shield) > 0 {
+			current = shield[len(shield)-1]
+		}
 		switch x := n.(type) {
 		case *syntax.Redirect:
 			if x.Hdoc != nil {
 				hdocs[x.Hdoc] = true
 			}
-		case *syntax.CmdSubst, *syntax.ProcSubst:
-			current = false
-		case *syntax.DblQuoted, *syntax.SglQuoted, *syntax.ArithmExp, *syntax.ArithmCmd, *syntax.CStyleLoop, *syntax.LetClause:
-			current = true
+		case *syntax.CmdSubst:
+			current = shielding{reread: current.reread || current.level == shieldWeak}
+		case *syntax.ProcSubst:
+			current = shielding{reread: current.reread}
+		case *syntax.ParamExp:
+			current.reread = current.reread || current.level == shieldWeak
+			if current.level == shieldWeak && !quotedDefault(x) {
+				current.level = shieldOpen
+				current.inWord = true
+			}
+			current.arith = current.arith || x.Index != nil || x.Slice != nil
+		case *syntax.ArithmExp, *syntax.ArithmCmd, *syntax.CStyleLoop, *syntax.LetClause:
+			current.arith = true
+		case *syntax.BinaryTest:
+			switch x.Op {
+			case syntax.TsEql, syntax.TsNeq, syntax.TsLeq, syntax.TsGeq, syntax.TsLss, syntax.TsGtr:
+				current.arith = true
+			}
+		case *syntax.DblQuoted:
+			if current.level == shieldOpen && !current.arith && !x.Dollar {
+				current.level = shieldWeak
+			}
+		case *syntax.SglQuoted:
+			if current.reread && x.Dollar && rereadsAsExpansion(ansiFull(x.Value)) {
+				found = fmt.Errorf("%s: a $'...' that makes a dollar or a backquote inside a word the shell reads again", x.Pos())
+			}
+			if (current.arith || current.inWord && x.Dollar) && textProcessSubstitution(x.Value) {
+				found = fmt.Errorf("%s: a process substitution inside single quotes in arithmetic, which do not protect it", x.Pos())
+			}
+			if current.level == shieldOpen {
+				current.level = shieldStrong
+			}
+		case *syntax.ExtGlob:
+			if current.reread && ansiQuotedText.MatchString(x.Pattern.Value) {
+				for _, quoted := range ansiQuotedText.FindAllStringSubmatch(x.Pattern.Value, -1) {
+					if rereadsAsExpansion(ansiFull(quoted[1])) {
+						found = fmt.Errorf("%s: a $'...' that makes a dollar or a backquote in a pattern the shell reads again", x.OpPos)
+					}
+				}
+			}
 		case *syntax.Word:
-			current = current || hdocs[x]
+			if hdocs[x] {
+				current.level = shieldStrong
+			}
 		case *syntax.Lit:
-			if !current && found == nil && textProcessSubstitution(x.Value) {
+			if current.level == shieldOpen && found == nil && textProcessSubstitution(x.Value) {
 				found = fmt.Errorf("%s: a process substitution inside text the parser does not read as one", x.Pos())
 			}
 		}
@@ -148,6 +228,13 @@ func unreadProcessSubstitution(root syntax.Node) error {
 		return found == nil
 	})
 	return found
+}
+
+var ansiQuotedText = regexp.MustCompile(`\$'((?:[^'\\]|\\.)*)'`)
+
+// rereadsAsExpansion is true for the text a `$'...'` decodes to when it holds what starts an expansion.
+func rereadsAsExpansion(decoded string) bool {
+	return strings.ContainsAny(decoded, "$`")
 }
 
 // textProcessSubstitution is true for a value that holds `<(` or `>(` with no backslash before the bracket
