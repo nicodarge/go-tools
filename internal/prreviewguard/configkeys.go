@@ -189,6 +189,21 @@ func (k *walker) homeUnseen(name string, st *state, env *envFx) {
 // /dev/null is known to be empty, and only for the variables that name a file (a HOME there leaves git
 // without a global configuration, and so without its hooks path). The command that runs next is judged.
 func (k *walker) hiddenAssign(name string, appended bool, value string, w *syntax.Word, st *state, env *envFx) {
+	if name == "PROMPT_COMMAND" {
+		k.a.trapMentioned = true
+	}
+	if namedHome(k.a.raw(value)) {
+		if k.a.homeNamed == nil {
+			k.a.homeNamed = map[string]bool{}
+		}
+		k.a.homeNamed[name] = true
+	}
+	if k.a.namerefs[name] && (hasDyn(value) || namedHome(k.a.raw(value))) {
+		k.homeUnseen("HOME", st, env)
+	}
+	if k.a.integerMentioned && arithmeticWrite.MatchString(k.a.raw(value)) {
+		k.homeUnseen("HOME", st, env)
+	}
 	switch {
 	case (appended || (commandVars[name] && k.holdsOwn(name, value))) && (commandVars[name] || configPairVar.MatchString(name)):
 		k.hide("an append to "+name+" (or a value that holds its old one), which git or gh runs as a command or reads a setting from, hides what it runs from this hook; assign it once, whole", st, env)
@@ -224,8 +239,6 @@ func (k *walker) configCommand(key, value string, st *state, env *envFx) {
 	k.script(text, inherit(st, env, false))
 }
 
-var trapWord = regexp.MustCompile(`\b(?:trap|PROMPT_COMMAND)\b`)
-
 // trapped adds, at the end of the command, the hit of a hidden state a trap or PROMPT_COMMAND may run
 // under: the commands they hold run after the assignment, in a directory the hook does not follow.
 func (k *walker) trapped() {
@@ -238,19 +251,43 @@ func (k *walker) trapped() {
 // (`((HOME=1))`, `let HOME=1`, `for ((HOME=0; ...))`, `$((HOME++))`): a bare name in one is a variable the
 // expression may assign. A `$HOME` read inside it is not.
 func (k *walker) arithmeticHome(node syntax.Node, st *state) {
+	if node == nil {
+		return
+	}
 	syntax.Walk(node, func(n syntax.Node) bool {
 		switch x := n.(type) {
 		case *syntax.ParamExp:
 			return false
 		case *syntax.Lit:
-			name := x.Value
-			if index := strings.IndexByte(name, '['); index > 0 {
-				name = name[:index]
-			}
-			k.homeUnseen(name, st, nil)
+			k.namesInArithmetic(x.Value, st)
+		case *syntax.SglQuoted:
+			k.namesInArithmetic(x.Value, st)
 		}
 		return true
 	})
+}
+
+// namesInArithmetic reads the names in a text an arithmetic evaluation reads (`let "HOME=1"`, `a[HOME=1]`).
+func (k *walker) namesInArithmetic(text string, st *state) {
+	for _, name := range arithmeticName.FindAllString(text, -1) {
+		k.homeUnseen(name, st, nil)
+	}
+}
+
+var (
+	arithmeticName  = regexp.MustCompile(`[A-Za-z_][A-Za-z0-9_]*`)
+	integerDecl     = regexp.MustCompile(`\b(?:declare|typeset|local)\s+(?:-[A-Za-z]+\s+)*-[A-Za-z]*i|\binteger\b`)
+	arithmeticWrite = regexp.MustCompile(`(?:(?:\+\+|--)\s*(?:HOME|XDG_CONFIG_HOME)\b|\b(?:HOME|XDG_CONFIG_HOME)(?:\[[^\]]*\])?\s*(?:\+\+|--|(?:[-+*/%&|^]|<<|>>)?=(?:[^=]|$)))`)
+)
+
+// firstOperand is the first word that is not an option.
+func firstOperand(words []string) string {
+	for _, w := range words {
+		if !strings.HasPrefix(w, "-") {
+			return w
+		}
+	}
+	return ""
 }
 
 // namerefHome hides the hooks of a push when `declare -n r=HOME` makes a name of the variable that a later
@@ -263,9 +300,28 @@ func (k *walker) namerefHome(words []string, st *state, env *envFx) {
 	if !flagged {
 		return
 	}
+	if k.a.namerefs == nil {
+		k.a.namerefs = map[string]bool{}
+	}
 	for _, w := range words {
-		if _, value, ok := strings.Cut(w, "="); ok {
+		if strings.HasPrefix(w, "-") {
+			continue
+		}
+		name, value, bound := strings.Cut(w, "=")
+		k.a.namerefs[name] = true
+		if k.a.homeNamed[name] {
+			k.homeUnseen("HOME", st, env)
+		}
+		if bound {
 			k.homeUnseen(value, st, env)
 		}
 	}
+}
+
+// namedHome is true for a text that is the name HOME or XDG_CONFIG_HOME.
+func namedHome(text string) bool {
+	if index := strings.IndexByte(text, '['); index > 0 {
+		text = text[:index]
+	}
+	return homeVars[strings.TrimSpace(text)]
 }

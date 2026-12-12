@@ -14,6 +14,9 @@ func (k *walker) simple(words []string, env *envFx, st *state, s *syntax.Stmt) b
 		return k.simple(words[1:], env, st, s)
 	}
 	first := baseName(words[0])
+	if first == "trap" || ((first == "builtin" || first == "command") && firstOperand(words[1:]) == "trap") {
+		k.a.trapMentioned = true
+	}
 	if def, ok := k.a.funcs[words[0]]; ok {
 		k.callFunc(def, st)
 	}

@@ -97,6 +97,9 @@ type analysis struct {
 	ghRepoMentioned   bool
 	callMentioned     bool
 	trapMentioned     bool
+	integerMentioned  bool
+	namerefs          map[string]bool
+	homeNamed         map[string]bool
 	hiddenReason      string
 	ourMentioned      bool
 	cdpath            bool
@@ -318,6 +321,23 @@ func (k *walker) subs(node syntax.Node, st *state) {
 		case *syntax.ParamExp:
 			if x.Param != nil && x.Exp != nil && (x.Exp.Op == syntax.AssignUnset || x.Exp.Op == syntax.AssignUnsetOrNull) {
 				k.homeUnseen(x.Param.Value, st, nil)
+			}
+			if x.Index != nil {
+				k.arithmeticHome(x.Index, st)
+			}
+			if x.Slice != nil {
+				k.arithmeticHome(x.Slice.Offset, st)
+				k.arithmeticHome(x.Slice.Length, st)
+			}
+		case *syntax.Assign:
+			if x.Index != nil {
+				k.arithmeticHome(x.Index, st)
+			}
+		case *syntax.BinaryTest:
+			switch x.Op {
+			case syntax.TsEql, syntax.TsNeq, syntax.TsLeq, syntax.TsGeq, syntax.TsLss, syntax.TsGtr:
+				k.arithmeticHome(x.X, st)
+				k.arithmeticHome(x.Y, st)
 			}
 		case *syntax.ArithmExp, *syntax.ArithmCmd, *syntax.LetClause, *syntax.CStyleLoop:
 			k.arithmeticHome(n, st)

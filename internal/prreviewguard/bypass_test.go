@@ -1258,3 +1258,69 @@ func TestEveryWayToWriteTheHomeIsRead(t *testing.T) {
 		"a nameref in a plain directory": "declare -n r=HOME; r=@tmp@; git push origin feat",
 	}, "@plain@", allowed, "")
 }
+
+// TestArithmeticAndNamedWritesOfTheHomeAreRead pins the arithmetic evaluations and the names that write
+// HOME or XDG_CONFIG_HOME without an assignment of their own: a quoted `let`, a subscript, a slice, a
+// `[[ ... -eq ... ]]` operand, an integer variable, and a name reference bound before or after the
+// variable it names.
+func TestArithmeticAndNamedWritesOfTheHomeAreRead(t *testing.T) {
+	fx := bypassFixture(t)
+	runCases(t, fx, map[string]string{
+		"a quoted let":                "let \"HOME=1\"; git push origin feat",
+		"a single-quoted let, spaces": "let 'HOME = 2'; git push origin feat",
+		"a quoted XDG let":            "let \"XDG_CONFIG_HOME=1\"; git push origin feat",
+		"an ANSI-C let":               "let $'HOME=1'; git push origin feat",
+		"a let of two":                "let \"n=1\" \"HOME=2\"; git push origin feat",
+		"a subscript":                 "a[HOME=1]=x; git push origin feat",
+		"a subscript read":            "echo ${a[HOME=1]}; git push origin feat",
+		"a slice offset":              "echo ${x:HOME=1}; git push origin feat",
+		"a slice length":              "echo ${x:1:HOME=1}; git push origin feat",
+		"a test operand":              "[[ HOME=5 -eq 5 ]]; git push origin feat",
+		"a test, the other side":      "[[ 5 -le XDG_CONFIG_HOME=5 ]]; git push origin feat",
+		"an integer variable":         "declare -i x; x=HOME=1; git push origin feat",
+		"an integer declared valued":  "declare -i x=HOME=1; git push origin feat",
+		"an integer increment":        "declare -i x; x=HOME++; git push origin feat",
+		"integer":                     "integer x; x=HOME=1; git push origin feat",
+		"a nameref bound after":       "r=HOME; declare -n r; r=@tmp@; git push origin feat",
+		"a nameref assigned after":    "declare -n r; r=HOME; r=@tmp@; git push origin feat",
+		"a nameref, then an unset":    "declare -n r=HOME; unset r; git push origin feat",
+		"a nameref of a parameter":    "f() { local -n ref=$1; ref=x; }; f v; git push origin feat",
+	}, "@unreviewed@", refused, "is removed or given a value this hook does not read")
+	runCases(t, fx, map[string]string{
+		"a read in a let":           "let \"n=1+$HOME\"; git push origin feat",
+		"a test of a read":          "[[ $HOME == x ]]; git push origin feat",
+		"a test of another":         "[[ $n -eq 5 ]]; git push origin feat",
+		"a plain slice":             "echo ${x:1}; git push origin feat",
+		"an assignment, no integer": "x=HOME=1; git push origin feat",
+		"an integer, a read":        "declare -i x; x=HOME; git push origin feat",
+		"an integer, a number":      "declare -i x; x=1; git push origin feat",
+		"a nameref to another":      "declare -n r; r=other; git push origin feat",
+	}, "@unreviewed@", allowed, "")
+	runCases(t, fx, map[string]string{
+		"a quoted let in a plain directory": "let \"HOME=1\"; git push origin feat",
+		"a nameref in a plain directory":    "r=HOME; declare -n r; r=@tmp@; git push origin feat",
+	}, "@plain@", allowed, "")
+}
+
+// TestATrapIsACommandNotAWord pins that a trap or PROMPT_COMMAND next to a hidden state is refused at an
+// unknown directory only when the command defines one: the word in a message, a pattern or a comment is
+// not one.
+func TestATrapIsACommandNotAWord(t *testing.T) {
+	fx := bypassFixture(t)
+	runCases(t, fx, map[string]string{
+		"a trap":                     "trap 'git push origin feat' EXIT; HOME=@tmp@",
+		"builtin trap":               "builtin trap 'git push origin feat' EXIT; HOME=@tmp@",
+		"command trap":               "command trap 'git push origin feat' EXIT; HOME=@tmp@",
+		"command -- trap":            "command -- trap 'git push origin feat' EXIT; HOME=@tmp@",
+		"a quoted trap":              "\"trap\" 'git push origin feat' EXIT; HOME=@tmp@",
+		"a split trap":               "t\"\"rap 'git push origin feat' EXIT; HOME=@tmp@",
+		"PROMPT_COMMAND":             "PROMPT_COMMAND='git push origin feat'; HOME=@tmp@",
+		"an exported PROMPT_COMMAND": "export PROMPT_COMMAND='git push origin feat'; HOME=@tmp@",
+	}, "@plain@", refused, "cannot determine")
+	runCases(t, fx, map[string]string{
+		"trap in a message": "git commit -m 'trap the error'; HOME=@tmp@ git status; git push origin feat",
+		"trap in a pattern": "HOME=@tmp@ git status; sed -n '/trap/p' f; git push origin feat",
+		"trap in an echo":   "git push origin feat; HOME=@tmp@ git status; echo 'no trap here'",
+		"trap in a comment": "HOME=@tmp@ git status # trap\ngit push origin feat",
+	}, "@plain@", allowed, "")
+}
