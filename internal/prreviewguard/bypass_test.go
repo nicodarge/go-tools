@@ -1620,13 +1620,20 @@ func TestAScriptRunByAnyPathIsReadAndAnOrdinaryCommandStaysAllowedAwayFromOurClo
 		"a home path behind a wrapper":     "timeout 30 ~/bin/check; git commit -m \"fix HOME detection\" && git push origin feat",
 	}, "@unreviewed@", refused, "")
 	runCases(t, fx, map[string]string{
-		"an append and a syntax error":          "export GIT_EDITOR='gh p'; GIT_EDITOR+='r creat'; GIT_EDITOR+='e --fill'\ngit commit -e\n(",
-		"an append and a syntax error, bash":    "bash -c 'GIT_EDITOR=\"gh p\"\nGIT_EDITOR+=\"r creat\"\nGIT_EDITOR+=\"e --fill\"\ngit commit -e\n('",
-		"an append and a syntax error, sh":      "sh -c 'GIT_EDITOR=\"gh p\"\nGIT_EDITOR+=\"r creat\"\nGIT_EDITOR+=\"e --fill\"\ngit commit -e\n('",
-		"an append and a syntax error, eval":    "eval 'GIT_EDITOR=\"gh p\"\nGIT_EDITOR+=\"r creat\"\nGIT_EDITOR+=\"e --fill\"\ngit commit -e\n('",
-		"an append and a syntax error, timeout": "timeout 9 bash -c 'GIT_EDITOR=\"gh p\"\nGIT_EDITOR+=\"r creat\"\nGIT_EDITOR+=\"e --fill\"\ngit commit -e\n('",
-		"an append and a syntax error, env":     "env bash -c 'GIT_EDITOR=\"gh p\"\nGIT_EDITOR+=\"r creat\"\nGIT_EDITOR+=\"e --fill\"\ngit commit -e\n('",
-		"an append and a syntax error, here":    "bash <<< 'GIT_EDITOR=\"gh p\"\nGIT_EDITOR+=\"r creat\"\nGIT_EDITOR+=\"e --fill\"\ngit commit -e\n('",
+		"an append and a syntax error":           "export GIT_EDITOR='gh p'; GIT_EDITOR+='r creat'; GIT_EDITOR+='e --fill'\ngit commit -e\n(",
+		"an append and a syntax error, bash":     "bash -c 'GIT_EDITOR=\"gh p\"\nGIT_EDITOR+=\"r creat\"\nGIT_EDITOR+=\"e --fill\"\ngit commit -e\n('",
+		"an append and a syntax error, sh":       "sh -c 'GIT_EDITOR=\"gh p\"\nGIT_EDITOR+=\"r creat\"\nGIT_EDITOR+=\"e --fill\"\ngit commit -e\n('",
+		"an append and a syntax error, eval":     "eval 'GIT_EDITOR=\"gh p\"\nGIT_EDITOR+=\"r creat\"\nGIT_EDITOR+=\"e --fill\"\ngit commit -e\n('",
+		"an append and a syntax error, timeout":  "timeout 9 bash -c 'GIT_EDITOR=\"gh p\"\nGIT_EDITOR+=\"r creat\"\nGIT_EDITOR+=\"e --fill\"\ngit commit -e\n('",
+		"an append and a syntax error, env":      "env bash -c 'GIT_EDITOR=\"gh p\"\nGIT_EDITOR+=\"r creat\"\nGIT_EDITOR+=\"e --fill\"\ngit commit -e\n('",
+		"an append and a syntax error, here":     "bash <<< 'GIT_EDITOR=\"gh p\"\nGIT_EDITOR+=\"r creat\"\nGIT_EDITOR+=\"e --fill\"\ngit commit -e\n('",
+		"a string that moves into a clone, eval": "export GIT_EDITOR='gh p'; GIT_EDITOR+='r creat'; GIT_EDITOR+='e --fill'; eval 'cd @unreviewed@\n('; git commit --allow-empty -m x -e",
+		"a string that moves into a clone, bash": "export GIT_EDITOR='gh p'; GIT_EDITOR+='r creat'; GIT_EDITOR+='e --fill'; bash -c 'cd @unreviewed@; git commit -e\n('",
+		"a string that moves into a clone, sudo": "export GIT_EDITOR='gh p'; GIT_EDITOR+='r creat'; GIT_EDITOR+='e --fill'; sudo bash -c 'cd @unreviewed@; git commit -e\n('",
+		"a string that uses git -C":              "export GIT_EDITOR='gh p'; GIT_EDITOR+='r creat'; GIT_EDITOR+='e --fill'; bash -c 'git -C @unreviewed@ commit -e\n('",
+		"a string that sets GIT_DIR":             "export GIT_EDITOR='gh p'; GIT_EDITOR+='r creat'; GIT_EDITOR+='e --fill'; bash -c 'GIT_DIR=@unreviewed@/.git git commit -e\n('",
+		"a string that pushes a directory":       "export GIT_EDITOR='gh p'; GIT_EDITOR+='r creat'; GIT_EDITOR+='e --fill'; eval 'pushd @unreviewed@\n('; git commit --allow-empty -m x -e",
+		"an append and a SQL string":             "PAGER+=' -R'; sudo -u postgres psql -c 'select 1'",
 	}, "@plain@", refused, "")
 	for _, cwd := range []string{"@plain@", "@foreign@"} {
 		runCases(t, fx, map[string]string{
@@ -1634,7 +1641,6 @@ func TestAScriptRunByAnyPathIsReadAndAnOrdinaryCommandStaysAllowedAwayFromOurClo
 			"a commit message read from stdin":            "git commit -F - <<'EOF'\nfix: set HOME=/x for tests; let n=1\nEOF\ngit push origin feat",
 			"a self-reference and a SQL argument":         "export EDITOR=vim; echo \"editor is $EDITOR\"; timeout 5 psql -c 'select now()'",
 			"a self-reference and a SQL via sudo":         "PAGER=less; echo $PAGER; sudo -u postgres psql -c 'select 1'",
-			"an appended variable and a SQL query":        "PAGER+=' -R'; sudo -u postgres psql -c 'select 1'",
 			"a path in a here-string, outside our clones": "read HOME <<< /x; git push origin feat",
 			"a SQL string and a commit message":           "sudo -u postgres psql -c 'select now()' && git commit -m 'fix HOME' && git push origin feat",
 			"a SQL string after a push":                   "git commit -m 'fix HOME'; git push origin feat; timeout 5 psql -c 'select now()'",

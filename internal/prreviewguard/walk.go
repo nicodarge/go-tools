@@ -279,16 +279,37 @@ func (a *analysis) harmlessWhenUnread(text string) bool {
 }
 
 // parse reads text; a command that does not parse is refused, but a script string given to another
-// command (nested) that is harmless when unread is skipped.
+// command (nested) that is harmless when unread is skipped, and the file is nil.
 func (a *analysis) parse(text string, nested bool) *syntax.File {
 	file, err := parseShell(text, a.deadline)
 	if err != nil {
 		if nested && a.harmlessWhenUnread(text) {
-			return &syntax.File{}
+			return nil
 		}
 		giveUp("the command does not parse (%v)", err)
 	}
 	return file
+}
+
+// skipped is the reading of a script string that was not parsed: while the state is hidden, what it runs
+// may change the directory or the repository (`cd`, `git -C`, `GIT_DIR=`) before the call that is
+// judged, so the call is judged at a directory that is not known, here and after the string.
+func (k *walker) skipped(st *state) {
+	if st.hidden == "" && k.a.textFallback() == "" {
+		return
+	}
+	st.cwdKnown = false
+	k.hiddenCall(st, &envFx{})
+}
+
+// runParsed reads text as the script string it is, or marks it skipped.
+func (k *walker) runParsed(text string, st *state) {
+	file := k.a.parse(text, true)
+	if file == nil {
+		k.skipped(st)
+		return
+	}
+	k.nested(text).stmtList(file.Stmts, st)
 }
 
 func (k *walker) tick() {
@@ -313,7 +334,7 @@ func (k *walker) runScript(text string, st *state) {
 		giveUp("shell strings nested too deeply")
 	}
 	raw := k.a.value(text)
-	k.nested(raw).stmtList(k.a.parse(raw, true).Stmts, st)
+	k.runParsed(raw, st)
 }
 
 // script reads text as a script run by a child shell: nothing it does reaches the caller's state.
@@ -822,5 +843,5 @@ func (k *walker) declThroughAWord(c *syntax.CallExpr, words []string, st *state)
 		giveUp("a declaration whose arguments cannot be read")
 	}
 	text := words[index] + " " + k.src[start:end]
-	k.nested(text).stmtList(k.a.parse(text, true).Stmts, st)
+	k.runParsed(text, st)
 }
