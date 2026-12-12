@@ -246,5 +246,7 @@ func TestAGitConfigNameOrFunctionPrefixBesideAPushIsRefused(t *testing.T) {
 		"a prefix of GIT_WORK_TREE before a function, then a pull request": "f() { echo; }; GIT_WORK_TREE=. f; gh pr create --fill",
 		"an indirect default assignment beside a push":                     "n=FOO; : ${!n:=x}; git push origin feat_x",
 		"an indirect default assignment beside an echoed push word":        "n=FOO; : ${!n:=x}; echo push",
+		"a function that only reads GH_REPO, called with a prefix of it":   "export GH_REPO=nicodarge/reviewed; f() { echo \"$GH_REPO\"; }; GH_REPO=nicodarge/reviewed f; gh pr create --fill",
+		"a function that calls another, called with a prefix of GH_REPO":   "export GH_REPO=nicodarge/reviewed; g() { :; }; f() { g; }; GH_REPO=nicodarge/reviewed f; gh pr create --fill",
 	}, "@reviewed@", refused, "")
 }
