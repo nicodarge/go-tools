@@ -528,17 +528,19 @@ var (
 	uniqFlag      = regexp.MustCompile(`^-(?:[cdiuzD]+|[fsw][0-9]+)$`)
 	yqFlag        = regexp.MustCompile(`^-(?:[rcejnPNCyYx]+|[op]=?[a-z]+|I=?[0-9]+)$|^--(?:(?:output-format|input-format|indent|unwrapScalar)=[a-z0-9]+|null-input|raw-output|exit-status|prettyPrint|no-colors|colors)$`)
 	xargsFlag     = regexp.MustCompile(`^(?:-[0rt]+|-[nPLs][0-9]+|-I\{\}|--null|--no-run-if-empty|--verbose|--max-args=[0-9]+|--max-procs=[0-9]+)$`)
-	applyFlag     = regexp.MustCompile(`^(?:-|-3|-R|-p[0-9]+|--(?:check|stat|numstat|summary|index|cached|3way|reverse))$`)
 	kubectlFlag   = regexp.MustCompile(`^(?:--dry-run=(?:client|server|none)|--namespace=[a-z0-9-]+)$`)
 	numberWord    = regexp.MustCompile(`^[0-9]+$`)
 	namespaceWord = regexp.MustCompile(`^[a-z0-9-]+$`)
 )
 
-// textProgram is true for a command that takes its standard input as text and can neither run it nor write a
+// textProgram is true for a command that takes its standard input as text that no shell reads, and writes no
 // file of its own accord: a program of textPrograms, sort, uniq, yq, sed and awk with a program that runs
-// nothing (filterReadsData), mapfile and readarray without a callback, git hash-object and apply, kubectl
-// apply, and xargs of one of these. words are the command and its arguments, behind the wrappers that
-// run them as they are. Any other program, or one of these with a flag that is not listed, may run it.
+// nothing (filterReadsData), mapfile and readarray without a callback, kubectl apply, gh pr, issue and api,
+// and xargs of one of the programs of xargsPrograms. "Text" means that no shell reads it, not that nothing
+// happens: gh api and kubectl apply send it to a server. words are the command and its arguments, behind the
+// wrappers that run them as they are. Any other program, or one of these with a flag that is not listed,
+// may run it. A program that writes the files its input describes (git apply, tar, patch, unzip) is not
+// one, since a command after it may run what it wrote.
 func textProgram(words []string) bool {
 	if len(words) == 0 || hasDyn(words[0]) || !plainProgram(words[0]) {
 		return false
@@ -560,8 +562,6 @@ func textProgram(words []string) bool {
 		return ok && operands == 0
 	case awkNames[name]:
 		return filterReadsData(append([]string{name}, withoutAwkVariables(args)...))
-	case name == "git":
-		return gitTextCommand(args)
 	case name == "kubectl":
 		return kubectlTextCommand(args)
 	case name == "gh":
@@ -651,36 +651,6 @@ func withoutAwkVariables(args []string) []string {
 	return rest
 }
 
-// gitTextCommand is true for git hash-object --stdin and git apply with the flags that only check or place a
-// patch, with no option in front of the subcommand.
-func gitTextCommand(args []string) bool {
-	if len(args) == 0 {
-		return false
-	}
-	switch args[0] {
-	case "hash-object":
-		stdin := false
-		for _, a := range args[1:] {
-			switch a {
-			case "--stdin":
-				stdin = true
-			case "-w", "--no-filters":
-			default:
-				return false
-			}
-		}
-		return stdin
-	case "apply":
-		for _, a := range args[1:] {
-			if !applyFlag.MatchString(a) {
-				return false
-			}
-		}
-		return true
-	}
-	return false
-}
-
 // kubectlTextCommand is true for `kubectl apply -f -`, with a dry run and a namespace as the only other
 // options.
 func kubectlTextCommand(args []string) bool {
@@ -710,13 +680,17 @@ func ghTextCommand(args []string) bool {
 	return len(positionals) > 0 && ghPlain[positionals[0]] && !opensAnEditor(args)
 }
 
-// xargsPrograms are the programs xargs may give the lines it reads as arguments: none takes an argument for
-// a command to run.
-var xargsPrograms = setOf("basename", "dirname", "rm", "ls", "mkdir", "touch", "realpath", "readlink", "stat", "du", "file")
+// xargsPrograms are the programs xargs may give the lines it reads as arguments: they print what they are
+// given or read the files they are told to, and have no flag that writes a file or runs a command. The
+// lines are arguments, so a line may be an option: sort, uniq, sed and the like, whose flags are what keeps
+// them text, are not among them.
+var xargsPrograms = setOf("echo", "printf", "true", "false", "basename", "dirname", "ls", "cat", "head", "tail", "wc", "grep",
+	"egrep", "fgrep", "cut", "nl", "tac", "rev", "fold", "fmt", "paste", "column", "cksum", "md5sum", "sha1sum", "sha224sum",
+	"sha256sum", "sha384sum", "sha512sum", "b2sum")
 
-// xargsPlain is true for xargs with its counting and substitution flags and a program of textProgram or
-// xargsPrograms, or `git add`, `git rm`, `gh pr view` and `gh issue view`: a shell, an interpreter or any
-// other program is one that may run the text it is handed as an argument.
+// xargsPlain is true for xargs with its counting and substitution flags and a program of xargsPrograms, or
+// `gh pr view` and `gh issue view`: a shell, an interpreter or any other program is one that may run the
+// text it is handed as an argument.
 func xargsPlain(args []string) bool {
 	for i := 0; i < len(args); i++ {
 		switch a := args[i]; {
@@ -728,22 +702,18 @@ func xargsPlain(args []string) bool {
 		case strings.HasPrefix(a, "-"):
 			return false
 		default:
-			return textProgram(args[i:]) || xargsProgram(args[i:])
+			return xargsProgram(args[i:])
 		}
 	}
 	return true
 }
 
-// xargsProgram is true for a program of xargsPrograms, or a git or gh subcommand that only stages, removes or
-// shows what it is given.
+// xargsProgram is true for a program of xargsPrograms, or gh pr and issue view.
 func xargsProgram(command []string) bool {
 	if len(command) == 0 || hasDyn(command[0]) || !plainProgram(command[0]) {
 		return false
 	}
-	switch baseName(command[0]) {
-	case "git":
-		return len(command) > 1 && (command[1] == "add" || command[1] == "rm")
-	case "gh":
+	if baseName(command[0]) == "gh" {
 		return len(command) > 2 && (command[1] == "pr" || command[1] == "issue") && command[2] == "view"
 	}
 	return xargsPrograms[baseName(command[0])]
@@ -765,7 +735,7 @@ func (k *walker) bodyIsText(s *syntax.Stmt, st *state) bool {
 	case *syntax.WhileClause, *syntax.ForClause, *syntax.IfClause, *syntax.CaseClause, *syntax.Block, *syntax.Subshell:
 		reads = k.allText(c, st)
 	}
-	return reads && !k.outputReachesShell(s, st)
+	return reads && !k.outputReachesShell(s, st) && !k.reachesEvaluation(s)
 }
 
 // receivesText is true for a call of a textProgram, behind wrappers that run it as it is, with no
@@ -971,3 +941,90 @@ func (k *walker) writesToARunnableFile(s *syntax.Stmt, st *state) bool {
 	}
 	return !k.nothingRuns(s, files...)
 }
+
+// reachesEvaluation is true when a variable that the read or mapfile of s sets is used, anywhere in the
+// command, where the shell evaluates its value: arithmetic (`(( ))`, `$(( ))`, a C-style loop, `let`), a
+// numeric or `-v` test, a subscript or a slice offset, or an integer declaration. The value is a line of the
+// text the body feeds, and a subscript in it (`x[$(cmd)]`) runs there, so the text is code that a shell
+// runs.
+func (k *walker) reachesEvaluation(s *syntax.Stmt) bool {
+	names := map[string]bool{}
+	syntax.Walk(s, func(n syntax.Node) bool {
+		if call, ok := n.(*syntax.CallExpr); ok {
+			words := k.staticWords(call.Args)
+			words = words[min(wrapperLength(words), len(words)):]
+			if len(words) > 0 {
+				switch name := baseName(words[0]); name {
+				case "read", "mapfile", "readarray":
+					written := writtenNames(name, words[1:])
+					for _, w := range written {
+						names[strings.SplitN(w, "[", 2)[0]] = true
+					}
+					if len(written) == 0 {
+						names["REPLY"], names["MAPFILE"] = true, true
+					}
+				}
+			}
+		}
+		return true
+	})
+	if len(names) == 0 || k.a.file == nil {
+		return false
+	}
+	var patterns []*regexp.Regexp
+	for name := range names {
+		patterns = append(patterns, regexp.MustCompile(`(?:^|[^A-Za-z0-9_])`+regexp.QuoteMeta(name)+`(?:[^A-Za-z0-9_]|$)`))
+	}
+	uses := func(n syntax.Node) bool {
+		start, end := int(n.Pos().Offset()), int(n.End().Offset())
+		if start < 0 || start > end || end > len(k.src) {
+			return true
+		}
+		return slices.ContainsFunc(patterns, func(p *regexp.Regexp) bool { return p.MatchString(k.src[start:end]) })
+	}
+	integers := false
+	syntax.Walk(k.a.file, func(n syntax.Node) bool {
+		if d, ok := n.(*syntax.DeclClause); ok && integerOpt.MatchString(" "+k.src[d.Pos().Offset():d.End().Offset()]) {
+			integers = true
+		}
+		return !integers
+	})
+	found := false
+	syntax.Walk(k.a.file, func(n syntax.Node) bool {
+		if found {
+			return false
+		}
+		switch x := n.(type) {
+		case *syntax.ArithmCmd, *syntax.ArithmExp, *syntax.CStyleLoop, *syntax.LetClause:
+			found = uses(x)
+		case *syntax.TestClause:
+			found = numericTest.MatchString(k.src[x.Pos().Offset():x.End().Offset()]) && uses(x)
+		case *syntax.DeclClause:
+			found = namerefOrInteger.MatchString(" "+k.src[x.Pos().Offset():x.End().Offset()]) && uses(x)
+		case *syntax.ParamExp:
+			if x.Index != nil {
+				found = uses(x.Index)
+			}
+			if x.Slice != nil {
+				found = found || uses(x.Slice.Offset) || (x.Slice.Length != nil && uses(x.Slice.Length))
+			}
+		case *syntax.Assign:
+			if x.Index != nil {
+				found = uses(x.Index)
+			}
+			if integers && x.Value != nil {
+				found = found || uses(x.Value)
+			}
+		case *syntax.CallExpr:
+			words := k.staticWords(x.Args)
+			if len(words) > 0 && (words[0] == "test" || words[0] == "[") {
+				found = numericTest.MatchString(strings.Join(words, " ")) && uses(x)
+			}
+		}
+		return !found
+	})
+	return found
+}
+
+// integerOpt is a declare option that makes a variable evaluate what it is assigned as an expression.
+var integerOpt = regexp.MustCompile(`(?:^|\s)-[a-zA-Z]*i`)

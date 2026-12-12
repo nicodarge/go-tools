@@ -3578,8 +3578,6 @@ func TestAHereDocumentBodyTheShellDoesNotRunIsTextBesideAPullRequest(t *testing.
 		"sha256sum":                      "sha256sum <<< \"$Y\"; gh pr create --fill",
 		"yq":                             "yq . <<< \"$Y\"; gh pr create --fill",
 		"diff from the input":            "diff - f <<< \"$Y\"; gh pr create --fill",
-		"git hash-object":                "git hash-object --stdin <<< \"$Y\"; gh pr create --fill",
-		"git apply":                      "git apply <<< \"$Y\"; gh pr create --fill",
 		"kubectl apply":                  "kubectl apply -f - <<< \"$Y\"; gh pr create --fill",
 		"xargs of echo":                  "xargs -n1 echo <<< \"$Y\"; gh pr create --fill",
 		"printf":                         "printf '%s' <<< \"$Y\"; gh pr create --fill",
@@ -3597,13 +3595,9 @@ func TestAHereDocumentBodyTheShellDoesNotRunIsTextBesideAPullRequest(t *testing.
 		"command -v":                 "command -v sh <<< \"$Y\"; gh pr create --fill",
 		"xargs echo of a shell name": "xargs echo sh <<< \"$Y\"; gh pr create --fill",
 		// programs that take their input as arguments or data, and the wrappers that run them as they are
-		"xargs rm":                    "xargs rm -f <<< \"$Y\"; gh pr create --fill",
-		"xargs git add":               "xargs git add <<< \"$Y\"; gh pr create --fill",
 		"xargs basename":              "xargs -n1 basename <<< \"$Y\"; gh pr create --fill",
 		"xargs gh pr view":            "xargs -I{} gh pr view {} <<< \"$Y\"; gh pr create --fill",
 		"gh api with a field":         "gh api repos/nicodarge/x/issues -F body=@- <<< \"$Y\"; gh pr create --fill",
-		"git hash-object -w":          "git hash-object -w --stdin <<< \"$Y\"; gh pr create --fill",
-		"git apply --check":           "git apply --check <<< \"$Y\"; gh pr create --fill",
 		"kubectl dry run":             "kubectl apply -f - --dry-run=client <<< \"$Y\"; gh pr create --fill",
 		"timeout sort":                "timeout 5 sort -k2 <<< \"$Y\"; gh pr create --fill",
 		"a locale and sort":           "LC_ALL=C sort <<< \"$Y\"; gh pr create --fill",
@@ -3623,6 +3617,12 @@ func TestAHereDocumentBodyTheShellDoesNotRunIsTextBesideAPullRequest(t *testing.
 	runCases(t, fx, everyday, "@reviewed@", allowed, "")
 	runCases(t, fx, everyday, "@plain@", allowed, "")
 	runCases(t, fx, map[string]string{
+		"git hash-object, which may write a file that is then run":    "git hash-object --stdin <<< \"$Y\"; gh pr create --fill",
+		"git apply, which may write a file that is then run":          "git apply <<< \"$Y\"; gh pr create --fill",
+		"xargs rm, which may write a file that is then run":           "xargs rm -f <<< \"$Y\"; gh pr create --fill",
+		"xargs git add, which may write a file that is then run":      "xargs git add <<< \"$Y\"; gh pr create --fill",
+		"git hash-object -w, which may write a file that is then run": "git hash-object -w --stdin <<< \"$Y\"; gh pr create --fill",
+		"git apply --check, which may write a file that is then run":  "git apply --check <<< \"$Y\"; gh pr create --fill",
 		"bash, a here-string":              "bash <<< \"$Y\"; gh pr create --fill",
 		"sh, a here-string":                "sh <<< \"$Y\"; gh pr create --fill",
 		"source, a here-string":            "source /dev/stdin <<< \"$Y\"; gh pr create --fill",
@@ -3842,4 +3842,33 @@ func TestABuiltinSpelledWithQuotesOrEscapesInAStringIsRead(t *testing.T) {
 	runCases(t, fx, map[string]string{
 		"a string with quotes that names nothing": "bash -c 'u\"n\"x y' ; echo ok",
 	}, "@unreviewed@", allowed, "")
+}
+
+// TestATextBodyIsNotReadAsCodeWhenALineReachesEvaluation pins bodies that read and mapfile take as text, and that are code once a line they set reaches arithmetic, a numeric or -v test, a subscript or an integer variable.
+func TestATextBodyIsNotReadAsCodeWhenALineReachesEvaluation(t *testing.T) {
+	fx := bypassFixture(t)
+	runCases(t, fx, map[string]string{
+		"an arithmetic command":             "while read -r l; do (( n += l )); done <<< \"$LIST\"; gh pr create --fill",
+		"a C-style loop":                    "while read -r l; do for ((i=0; i<l; i++)); do :; done; done <<< \"$LIST\"; gh pr create --fill",
+		"a numeric test":                    "while read -r l; do [[ $l -eq 1 ]]; done <<< \"$LIST\"; gh pr create --fill",
+		"a -v test":                         "while read -r l; do [[ -v $l ]]; done <<< \"$LIST\"; gh pr create --fill",
+		"a test -v":                         "while read -r l; do test -v \"$l\"; done <<< \"$LIST\"; gh pr create --fill",
+		"a bracket -v":                      "while read -r l; do [ -v \"$l\" ]; done <<< \"$LIST\"; gh pr create --fill",
+		"an arithmetic expansion":           "while read -r l; do echo $(( l )); done <<< \"$LIST\"; gh pr create --fill",
+		"a subscript read":                  "while read -r l; do echo \"${a[$l]}\"; done <<< \"$LIST\"; gh pr create --fill",
+		"a subscript assignment":            "while read -r l; do a[$l]=1; done <<< \"$LIST\"; gh pr create --fill",
+		"let":                               "while read -r l; do let l; done <<< \"$LIST\"; gh pr create --fill",
+		"an integer declaration":            "declare -i n; while read -r l; do n=$l; done <<< \"$LIST\"; gh pr create --fill",
+		"mapfile and an arithmetic command": "mapfile -t arr <<< \"$LIST\"; (( n = arr[0] )); gh pr create --fill",
+		"git log of a line which may be an option":    "while read -r l; do git log -1 \"$l\"; done <<< \"$LIST\"; gh pr create --fill",
+		"git show of a line which may be an option":   "while read -r l; do git show \"$l\"; done <<< \"$LIST\"; gh pr create --fill",
+		"git add of a line which may be an option":    "while read -r l; do git add \"$l\"; done <<< \"$LIST\"; gh pr create --fill",
+		"xargs sed with a line that may be an option": "xargs sed s/a/b/ <<< \"$LIST\"; gh pr create --fill",
+	}, "@reviewed@", refused, "Refused:")
+	runCases(t, fx, map[string]string{
+		"a line that is echoed":                     "while read -r l; do echo \"$l\"; done <<< \"$LIST\"; gh pr create --fill",
+		"a line that is compared as text":           "while read -r l; do [[ $l == x ]]; done <<< \"$LIST\"; gh pr create --fill",
+		"a line that is compared by test":           "while read -r l; do [ \"$l\" = x ]; done <<< \"$LIST\"; gh pr create --fill",
+		"a loop whose arithmetic uses another name": "while read -r l; do (( n += 1 )); done <<< \"$LIST\"; gh pr create --fill",
+	}, "@reviewed@", allowed, "")
 }
