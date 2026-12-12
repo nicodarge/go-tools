@@ -50,6 +50,8 @@ type Shim struct {
 	Run RunFunc
 	// ReadFile reads a body file; the default is os.ReadFile.
 	ReadFile func(path string) ([]byte, error)
+
+	listed map[string]map[string]bool
 }
 
 // Decide judges the call argv (argv[0] included) and returns what to do with it.

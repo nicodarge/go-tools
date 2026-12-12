@@ -62,7 +62,8 @@ func (g *ghArgs) boolean(name string) (value, set bool, err error) {
 }
 
 // parseGhFlags reads args as pflag does for the command whose flags are specs. A flag that is not in specs
-// is an error, since its arity is unknown.
+// is an error, since its arity is unknown, except -h, which cobra adds as the shorthand of --help to every
+// command that does not take -h for something else.
 func parseGhFlags(specs []flagSpec, args []string) (*ghArgs, error) {
 	parsed := &ghArgs{}
 	long := map[string]flagSpec{}
@@ -103,6 +104,11 @@ func parseGhFlags(specs []flagSpec, args []string) (*ghArgs, error) {
 			cluster := arg[1:]
 			for cluster != "" {
 				spec, ok := short[cluster[0]]
+				if !ok && cluster[0] == 'h' {
+					parsed.flags = append(parsed.flags, flagValue{name: "help", value: "true"})
+					cluster = cluster[1:]
+					continue
+				}
 				if !ok {
 					return nil, fmt.Errorf("gh flag -%c is not one this shim knows", cluster[0])
 				}
@@ -150,7 +156,7 @@ func ghCommandWords(args []string, n int) (words, rest []string) {
 			}
 		case strings.HasPrefix(arg, "-") && len(arg) > 1:
 			kept = append(kept, arg)
-			if len(arg) == 2 && index < len(args) {
+			if len(arg) == 2 && arg != "-h" && index < len(args) {
 				kept = append(kept, args[index])
 				index++
 			}

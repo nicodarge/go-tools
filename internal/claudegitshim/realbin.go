@@ -72,10 +72,15 @@ func ExecRunWithin(timeout time.Duration, dir string, env []string, path string,
 
 // run runs a real tool and gives it timeout; a Run the shim was given is answerable for its own bound.
 func (s *Shim) run(timeout time.Duration, dir, path string, args ...string) (string, int, error) {
+	return s.runWith(s.Env, timeout, dir, path, args...)
+}
+
+// runWith is run with another environment.
+func (s *Shim) runWith(env []string, timeout time.Duration, dir, path string, args ...string) (string, int, error) {
 	if s.Run != nil {
-		return s.Run(dir, s.Env, path, args...)
+		return s.Run(dir, env, path, args...)
 	}
-	return ExecRunWithin(timeout, dir, s.Env, path, args...)
+	return ExecRunWithin(timeout, dir, env, path, args...)
 }
 
 func (s *Shim) isSelf(info os.FileInfo) bool {

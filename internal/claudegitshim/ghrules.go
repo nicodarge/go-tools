@@ -80,9 +80,9 @@ func (s *Shim) ghSubcommand(top, sub string, rest []string) string {
 	case "search issues", "search prs":
 		return ghSearch(top+" "+sub, rest)
 	}
-	if top == "pr" && ghReadCommands[sub] {
+	if top == "pr" && ghReadCommands[sub] && !s.Profile.Sandbox {
 		for _, arg := range rest {
-			if arg == "--help" || arg == "--help=true" {
+			if arg == "--help" || arg == "--help=true" || arg == "-h" {
 				return ""
 			}
 		}

@@ -11,18 +11,19 @@ type gitCmd struct {
 	globals  []string // the global options as typed, with their values
 	sub      string
 	rest     []string
-	execPath bool // --exec-path=<path> was given
-	info     bool // an informational option (--version, --help, ...) ended the global options
+	execPath bool   // --exec-path=<path> was given
+	execDir  string // its value
+	info     bool   // an informational option (--version, --help, ...) ended the global options
 }
 
 var (
 	gitValueGlobals = map[string]bool{"-C": true, "-c": true, "--git-dir": true, "--work-tree": true, "--namespace": true,
-		"--super-prefix": true, "--attr-source": true, "--config-env": true}
+		"--super-prefix": true, "--attr-source": true, "--config-env": true, "--shallow-file": true}
 	gitGluedGlobals = map[string]bool{"--git-dir": true, "--work-tree": true, "--namespace": true, "--super-prefix": true,
 		"--attr-source": true, "--config-env": true}
 	gitFlagGlobals = map[string]bool{"--bare": true, "--no-replace-objects": true, "--literal-pathspecs": true,
 		"--no-literal-pathspecs": true, "--glob-pathspecs": true, "--noglob-pathspecs": true, "--icase-pathspecs": true,
-		"--no-optional-locks": true, "--no-lazy-fetch": true, "--no-advice": true, "--no-global-excludes": true}
+		"--no-optional-locks": true, "--no-lazy-fetch": true, "--no-advice": true}
 	gitPagerGlobals = map[string]bool{"-p": true, "--paginate": true, "-P": true, "--no-pager": true}
 	gitInfoGlobals  = map[string]bool{"--version": true, "-v": true, "--help": true, "-h": true, "--html-path": true,
 		"--man-path": true, "--info-path": true, "--exec-path": true}
@@ -55,6 +56,7 @@ func parseGitGlobals(args []string) (gitCmd, error) {
 			index++
 		case glued && name == "--exec-path":
 			cmd.execPath = true
+			cmd.execDir = strings.TrimPrefix(arg, "--exec-path=")
 			cmd.globals = append(cmd.globals, arg)
 			index++
 		case glued && name == "--list-cmds":
@@ -114,15 +116,6 @@ func splitCmdline(text string) ([]string, error) {
 	return words, nil
 }
 
-// builtinCommands are git commands that are built in for certain: git ignores an alias with their name,
-// so it is not looked up.
-var builtinCommands = setOf("add", "am", "apply", "archive", "bisect", "blame", "branch", "bundle", "cat-file", "checkout",
-	"cherry", "cherry-pick", "clean", "clone", "commit", "config", "count-objects", "describe", "diff", "fetch",
-	"for-each-ref", "format-patch", "fsck", "gc", "grep", "hash-object", "help", "init", "log", "ls-files", "ls-remote",
-	"ls-tree", "maintenance", "merge", "merge-base", "mv", "notes", "pull", "push", "rebase", "reflog", "remote", "reset",
-	"restore", "rev-list", "rev-parse", "revert", "rm", "shortlog", "show", "show-ref", "sparse-checkout", "stash",
-	"status", "submodule", "switch", "symbolic-ref", "tag", "update-ref", "version", "worktree")
-
 func setOf(items ...string) map[string]bool {
 	out := make(map[string]bool, len(items))
 	for _, item := range items {
@@ -143,8 +136,12 @@ func (s *Shim) resolveGit(gitPath string, args []string) (gitCmd, error) {
 		if err != nil {
 			return cmd, err
 		}
-		if cmd.info || cmd.sub == "" || builtinCommands[cmd.sub] || seen[cmd.sub] {
+		if cmd.info || cmd.sub == "" || seen[cmd.sub] {
 			return cmd, nil
+		}
+		builtin, listErr := s.isBuiltin(gitPath, cmd.sub)
+		if listErr != nil || builtin {
+			return cmd, listErr
 		}
 		if depth >= maxAliasDepth {
 			return cmd, errors.New("git aliases nest too deep to read")
@@ -174,8 +171,39 @@ func (s *Shim) resolveGit(gitPath string, args []string) (gitCmd, error) {
 	}
 }
 
+// listCommands is `git --list-cmds=groups` of the git the call runs: one command name per line.
+func (s *Shim) listCommands(gitPath, groups string) (map[string]bool, error) {
+	if known, ok := s.listed[groups]; ok {
+		return known, nil
+	}
+	out, code, err := s.run(gitTimeout, s.Cwd, gitPath, "--list-cmds="+groups)
+	switch {
+	case err != nil:
+		return nil, fmt.Errorf("could not run git to list its commands: %w", err)
+	case code != 0:
+		return nil, fmt.Errorf("git could not list its commands (exit %d)", code)
+	}
+	known := setOf(strings.Fields(out)...)
+	if s.listed == nil {
+		s.listed = map[string]map[string]bool{}
+	}
+	s.listed[groups] = known
+	return known, nil
+}
+
+// isBuiltin reports whether name is a built-in command of git, which git runs before it looks at an
+// alias of that name. The commands the rules judge are built in for certain and need no list.
+func (s *Shim) isBuiltin(gitPath, name string) (bool, error) {
+	if hookedCommands[name] {
+		return true, nil
+	}
+	builtins, err := s.listCommands(gitPath, "builtins")
+	return builtins[name], err
+}
+
 // checkAutocorrect refuses a subcommand git does not know when help.autocorrect would run a command
-// it guesses, which may be a push.
+// it guesses, which may be a push. The commands git knows are the ones it lists: its built-ins, those in
+// its exec path and the git-* programs in PATH.
 func (s *Shim) checkAutocorrect(gitPath string, cmd gitCmd) error {
 	value, _, err := s.gitConfigValue(gitPath, cmd, "help.autocorrect")
 	if err != nil {
@@ -183,6 +211,13 @@ func (s *Shim) checkAutocorrect(gitPath string, cmd gitCmd) error {
 	}
 	switch strings.ToLower(strings.TrimSpace(value)) {
 	case "", "never", "show", "prompt", "0", "false", "no", "off":
+		return nil
+	}
+	known, err := s.listCommands(gitPath, "builtins,main,others")
+	if err != nil {
+		return err
+	}
+	if known[cmd.sub] {
 		return nil
 	}
 	return fmt.Errorf("git %s is not a command and help.autocorrect would run the one it guesses", cmd.sub)

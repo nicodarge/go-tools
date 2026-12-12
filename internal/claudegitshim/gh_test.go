@@ -133,7 +133,7 @@ func TestDecideGh(t *testing.T) {
 		{"api PUT merge by fields", "api repos/o/r/pulls/5/merge -X PUT -f merge_method=squash", "merges a pull request"},
 		{"api GET merge status", "api repos/o/r/pulls/5/merge", ""},
 		{"api method override header", "api -X POST -H X-HTTP-Method-Override:PUT repos/o/r/pulls/5/merge", "changes the method"},
-		{"api -h is no flag", "api -h x repos/o/r", "not one this shim knows"},
+		{"api -h is help", "api -h x repos/o/r", ""},
 		{"api with an unknown flag", "api --frobnicate repos/o/r", "not one this shim knows"},
 		{"api help", "api --help", ""},
 		{"api create mutation", "api graphql -f query=mutation{createPullRequest(input:{}){x}}", "createPullRequest"},
@@ -211,6 +211,17 @@ func TestDecideGh(t *testing.T) {
 		{"edit labels", "pr edit 1 --add-label x", ""},
 		{"edit with an unknown flag", "pr edit 1 --frobnicate", "not one this shim knows"},
 		{"create help", "pr create --help", ""},
+		{"create -h", "pr create -h", ""},
+		{"create -h with a body prints help", "pr create -h --body x", ""},
+		{"merge -h", "pr merge -h", ""},
+		{"merge -dh", "pr merge -dh", ""},
+		{"edit -h", "pr edit -h", ""},
+		{"ready -h", "pr ready -h", ""},
+		{"pr view -h", "pr view -h", ""},
+		{"search issues -h", "search issues -h --owner x", ""},
+		{"api -h before the endpoint", "api -h", ""},
+		{"-h before the command words", "-h pr create", ""},
+		{"auth status -h is the host", "auth status -h github.com --show-token", "credential"},
 	}
 	for _, tc := range tests {
 		t.Run(tc.name, func(t *testing.T) {
@@ -311,6 +322,8 @@ func TestGhCommandWords(t *testing.T) {
 		{"one word", "api repos/o/r -X POST", 1, "api", "repos/o/r -X POST"},
 		{"-- ends the search", "pr -- create", 2, "pr", "-- create"},
 		{"short cluster takes no value", "-abc pr view", 2, "pr view", "-abc"},
+		{"-h takes no value", "-h pr view", 2, "pr view", "-h"},
+		{"another short flag takes one", "-x pr view", 2, "view", "-x pr"},
 		{"nothing", "", 2, "", ""},
 	}
 	for _, tc := range tests {
@@ -350,6 +363,8 @@ func TestParseGhFlags(t *testing.T) {
 		{"missing short value", "-t", "", nil, true},
 		{"unknown long", "--nope", "", nil, true},
 		{"unknown short", "-Z", "", nil, true},
+		{"-h is help", "-h", "", func(g *ghArgs) bool { h, _, _ := g.boolean("help"); return h }, false},
+		{"-h in a cluster", "-dh", "", func(g *ghArgs) bool { h, _, _ := g.boolean("help"); d, _, _ := g.boolean("draft"); return h && d }, false},
 		{"a lone dash is a positional", "-", "-", func(g *ghArgs) bool { return true }, false},
 	}
 	for _, tc := range tests {
@@ -393,5 +408,57 @@ func TestAttribution(t *testing.T) {
 				t.Fatalf("attribution(%q) found = %v, want %v", tc.text, got, tc.want)
 			}
 		})
+	}
+}
+
+// TestDecideGhProfiles holds that the GraphQL-reading pr commands are refused on a workstation, where
+// the quota is the owner's shared one, and allowed in the sandbox, where an agent's installation token
+// has a quota of its own, and that every other rule is the same in both profiles.
+func TestDecideGhProfiles(t *testing.T) {
+	tests := []struct {
+		name        string
+		args        string
+		workstation string // a substring of the refusal; "" lets the call through
+		sandbox     string
+	}{
+		{"pr view", "pr view 1 --json number", "GraphQL", ""},
+		{"pr list", "pr list --state open", "GraphQL", ""},
+		{"pr ls", "pr ls", "GraphQL", ""},
+		{"pr checks", "pr checks 3", "GraphQL", ""},
+		{"pr diff", "pr diff 3", "GraphQL", ""},
+		{"pr status", "pr status", "GraphQL", ""},
+		{"pr view behind -R", "-R o/r pr view 1", "GraphQL", ""},
+		{"pr view -h", "pr view -h", "", ""},
+		{"a search by owner", "search prs --owner nicodarge foo", "archived", "archived"},
+		{"a search by owner without archived repositories", "search prs --owner nicodarge --archived=false foo", "", ""},
+		{"a search by user qualifier", "search issues user:nicodarge is:open", "archived", "archived"},
+		{"a search by user qualifier without archived repositories", "search issues user:nicodarge archived:false", "", ""},
+		{"api search of an owner", "api search/issues?q=org%3Aacme", "archived", "archived"},
+		{"api search of an owner without archived repositories", "api search/issues?q=org%3Aacme+archived%3Afalse", "", ""},
+		{"pr merge without the flags", "pr merge 5", "--squash", "--squash"},
+		{"pr create with --body", "pr create --body x", "--body", "--body"},
+		{"auth token", "auth token", "credential", "credential"},
+	}
+	for _, tc := range tests {
+		for _, profile := range []struct {
+			name string
+			p    Profile
+			want string
+		}{{"workstation", Profile{}, tc.workstation}, {"sandbox", Profile{Sandbox: true}, tc.sandbox}} {
+			t.Run(profile.name+": "+tc.name, func(t *testing.T) {
+				s, _ := ghShim(nil, "")
+				s.Profile = profile.p
+				got := s.decideGh(splitArgs(tc.args))
+				if profile.want == "" {
+					if got != "" {
+						t.Fatalf("refused: %s", got)
+					}
+					return
+				}
+				if !strings.Contains(got, profile.want) {
+					t.Fatalf("got %q, want a refusal containing %q", got, profile.want)
+				}
+			})
+		}
 	}
 }

@@ -1,6 +1,7 @@
 package claudegitshim
 
 import (
+	"os"
 	"slices"
 	"strings"
 	"testing"
@@ -49,6 +50,7 @@ func TestDecideGit(t *testing.T) {
 	showing := w.repo("showing", "https://github.com/other/showing.git")
 	w.run(showing, "config", "help.autocorrect", "show")
 
+	execPath := w.run(work, "--exec-path")
 	tests := []struct {
 		name    string
 		cwd     string
@@ -57,6 +59,21 @@ func TestDecideGit(t *testing.T) {
 		refused string // a substring of the refusal; "" lets the call through
 		wantEnv []string
 	}{
+		{name: "GIT_EXEC_PATH of the real git, as git exports it", cwd: work, args: "push", env: []string{"GIT_EXEC_PATH=" + execPath},
+			wantEnv: []string{"CLAUDECODE=1"}},
+		{name: "GIT_EXEC_PATH of the real git with a trailing slash", cwd: work, args: "commit -m x", env: []string{"GIT_EXEC_PATH=" + execPath + "/"}},
+		{name: "--exec-path= of the real git", cwd: work, args: "--exec-path=" + execPath + " push"},
+		{name: "--exec-path= of another directory", cwd: work, args: "--exec-path=" + execPath + "/x push", refused: "git --exec-path="},
+		{name: "an empty --exec-path=", cwd: work, args: "--exec-path= push", refused: "git --exec-path="},
+		{name: "GIT_EXEC_PATH of the real git next to a wrong --exec-path=", cwd: work, args: "--exec-path=/x push",
+			env: []string{"GIT_EXEC_PATH=" + execPath}, refused: "git --exec-path="},
+		{name: "--shallow-file takes a value", cwd: work, args: "--shallow-file /tmp/s status"},
+		{name: "--shallow-file before a push", cwd: work, args: "--shallow-file /tmp/s push --no-verify", refused: "skips the managed hooks"},
+		{name: "--no-global-excludes is not a git option", cwd: work, args: "--no-global-excludes status", refused: "not one this shim knows"},
+		{name: "a command in the exec path under autocorrect", cwd: autocorrect, args: "credential-store --help"},
+		{name: "a built-in plumbing command under autocorrect", cwd: autocorrect, args: "diff-tree HEAD"},
+		{name: "a command that git has built in but the shim never listed", cwd: autocorrect, args: "rev-list HEAD"},
+		{name: "a command of PATH under autocorrect", cwd: autocorrect, args: "frobnicate-me", env: []string{"PATH=" + os.Getenv("PATH")}, refused: "help.autocorrect"},
 		{name: "a plain push goes through with CLAUDECODE set", cwd: work, args: "push origin feat",
 			wantEnv: []string{"CLAUDECODE=1", "CLAUDE_GIT_SHIM_HOPS=1"}},
 		{name: "an empty CLAUDECODE is replaced", cwd: work, args: "push", env: []string{"CLAUDECODE="}, wantEnv: []string{"CLAUDECODE=1"}},

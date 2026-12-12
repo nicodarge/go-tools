@@ -2,6 +2,7 @@ package claudegitshim
 
 import (
 	"fmt"
+	"path/filepath"
 	"strings"
 )
 
@@ -36,13 +37,11 @@ func (s *Shim) decideGit(args []string) (reason string, extra []string) {
 	if !managedCommands[cmd.sub] {
 		return "", nil
 	}
-	if cmd.execPath {
-		return "git --exec-path=<dir> replaces the directory git finds its helper programs in", nil
+	if reason = s.checkExecPath(gitPath, cmd); reason != "" {
+		return reason, nil
 	}
-	for _, name := range []string{"GIT_EXEC_PATH", "GIT_TEMPLATE_DIR"} {
-		if _, set := lookupEnv(s.Env, name); set {
-			return name + " is set, which replaces the helper programs or the hook templates of git; unset it", nil
-		}
+	if _, set := lookupEnv(s.Env, "GIT_TEMPLATE_DIR"); set {
+		return "GIT_TEMPLATE_DIR is set, which replaces the hook templates of git; unset it", nil
 	}
 	if reason = s.checkHooksPath(gitPath, cmd); reason != "" {
 		return reason, nil
@@ -82,6 +81,39 @@ func (s *Shim) checkHooksPath(gitPath string, cmd gitCmd) string {
 	case strings.TrimSpace(value) != s.hooksDir():
 		return fmt.Sprintf("core.hooksPath is %q here, not the managed hooks directory %s; "+
 			"a -c, --config-env, GIT_CONFIG_*, HOME or repository setting replaces the hooks", value, s.hooksDir())
+	}
+	return ""
+}
+
+// checkExecPath refuses a GIT_EXEC_PATH or --exec-path=<dir> that names another directory than the one
+// the real git finds its helper programs in. Git exports GIT_EXEC_PATH to everything it starts, so the
+// variable is only a problem when it differs from `git --exec-path` run without it.
+func (s *Shim) checkExecPath(gitPath string, cmd gitCmd) string {
+	var candidates []struct{ what, value string }
+	if cmd.execPath {
+		candidates = append(candidates, struct{ what, value string }{"git --exec-path=", cmd.execDir})
+	}
+	if value, set := lookupEnv(s.Env, "GIT_EXEC_PATH"); set {
+		candidates = append(candidates, struct{ what, value string }{"GIT_EXEC_PATH=", value})
+	}
+	if len(candidates) == 0 {
+		return ""
+	}
+	env := make([]string, 0, len(s.Env))
+	for _, kv := range s.Env {
+		if key, _, _ := strings.Cut(kv, "="); key != "GIT_EXEC_PATH" {
+			env = append(env, kv)
+		}
+	}
+	out, code, err := s.runWith(env, gitTimeout, s.Cwd, gitPath, "--exec-path")
+	if err != nil || code != 0 {
+		return "could not read the exec path of the real git, so a replaced one cannot be checked"
+	}
+	actual := strings.TrimSpace(out)
+	for _, c := range candidates {
+		if c.value == "" || filepath.Clean(c.value) != filepath.Clean(actual) {
+			return fmt.Sprintf("%s%q replaces the directory git finds its helper programs in (the real one is %s)", c.what, c.value, actual)
+		}
 	}
 	return ""
 }
