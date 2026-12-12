@@ -10,6 +10,7 @@ import (
 )
 
 func main() {
+	prreviewguard.WatchMemory(os.Stderr, os.Exit)
 	wd, err := os.Getwd()
 	if err != nil {
 		wd = ""

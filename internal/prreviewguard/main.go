@@ -60,11 +60,17 @@ func Run(stdin io.Reader, stdout, stderr io.Writer, env []string, cwd string) (c
 			code = refuse(stderr, fmt.Sprintf("claude-pr-review-guard failed (%v); the call is refused rather than let through.", describe(recovered)))
 		}
 	}()
-	data, err := io.ReadAll(stdin)
+	data, err := io.ReadAll(io.LimitReader(stdin, maxPayloadBytes+1))
 	if err != nil {
 		return refuse(stderr, fmt.Sprintf("claude-pr-review-guard failed (%v); the call is refused rather than let through.", err))
 	}
 	raw := lossyUTF8(data)
+	if len(data) > maxPayloadBytes {
+		if subagentStop.MatchString(raw) {
+			return exitAllowed
+		}
+		return refuse(stderr, fmt.Sprintf("the hook payload is larger than %d bytes; split the command into smaller commands.", maxPayloadBytes))
+	}
 	var payload any
 	if err = json.Unmarshal([]byte(raw), &payload); err != nil {
 		if subagentStop.MatchString(raw) {
@@ -86,6 +92,9 @@ func Run(stdin io.Reader, stdout, stderr io.Writer, env []string, cwd string) (c
 	command, isString := input["command"].(string)
 	if !isString {
 		return refuse(stderr, "the call carries no command.")
+	}
+	if len(command) > maxCommandBytes {
+		return refuse(stderr, fmt.Sprintf("the command is %d bytes, more than the %d the guard reads; split it into smaller commands or write its text to a file.", len(command), maxCommandBytes))
 	}
 	if !mentions(command) {
 		return exitAllowed
