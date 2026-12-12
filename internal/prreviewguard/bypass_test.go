@@ -1397,3 +1397,24 @@ func TestAPrefixOfGHRepoBeforeAFunctionThatRunsAPullRequestIsRefused(t *testing.
 		"an earlier export, another prefix":     "export GH_REPO=nicodarge/other; f() { echo; }; GH_REPO=nicodarge/reviewed f",
 	}, "@reviewed@", allowed, "")
 }
+
+func TestAGateBesideAPullRequestOutsideAHereDocumentBodyAlsoReadsTheBody(t *testing.T) {
+	fx := bypassFixture(t)
+	wrap := func(body string) string { return "source /dev/stdin <<'EOF'\n" + body + "\nEOF\ngh pr create --fill" }
+	runCases(t, fx, map[string]string{
+		"a declaration of all the arguments":        wrap(`export "$@"`),
+		"a declaration built at run time":           wrap("export $VARS"),
+		"a declaration with a glob":                 wrap("export *.env"),
+		"a read into a name built at run time":      wrap("read $n"),
+		"a printf -v into a name built at run time": wrap("printf -v $n x"),
+		"a printf with a format built at run time":  wrap("printf $f"),
+		"an indirect default assignment":            wrap("n=FOO; : ${!n:=x}"),
+		"an alias called with a glob":               wrap("alias e='ls -l;'; e *.go"),
+		"a declaration in a bash here-document":     "bash <<'EOF'\nexport $VARS\nEOF\ngh pr create --fill",
+		"a declaration in a here-string":            "bash <<< 'export $VARS'; gh pr create --fill",
+	}, "@reviewed@", refused, "")
+	runCases(t, fx, map[string]string{
+		"a declaration built at run time, no pull request": "source /dev/stdin <<'EOF'\nexport $VARS\nEOF\nls",
+		"a GIT_CONFIG_ name built by an expansion":         "export GIT_CONFIG_$X=1; gh pr create --fill",
+	}, "@reviewed@", allowed, "")
+}

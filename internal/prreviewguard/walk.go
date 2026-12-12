@@ -517,9 +517,9 @@ func (k *walker) funcDecl(c *syntax.FuncDecl, st *state) {
 // call. The flags they set stay on the state afterwards, since they cannot be told from what the function
 // set itself; that can refuse a later push the assignment never reached. A prefix assignment of GH_REPO is
 // not applied, since the function table cannot tell which definition the shell runs: beside a push or a pull
-// request of the whole command the call is refused, elsewhere the function is read with the GH_REPO the shell had.
+// request anywhere in the command the call is refused, elsewhere the function is read with the GH_REPO the shell had.
 func (k *walker) callFuncWith(def funcDef, env *envFx, st *state) {
-	if env.ghRepoSet && (k.mentionsPushOrPR() || k.a.openingMentioned) {
+	if env.ghRepoSet && k.mentionsPushOrPR() {
 		giveUp("a prefix assignment of GH_REPO before a function call")
 	}
 	folded := *env
