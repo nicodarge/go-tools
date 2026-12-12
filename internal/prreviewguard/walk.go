@@ -909,9 +909,6 @@ func (k *walker) decl(c *syntax.DeclClause, st *state) {
 				words = append(words, name+"="+value)
 				continue
 			}
-			if (globbed(arg.Value) || k.dynDeclaredName(word)) && k.mentionsPushOrPR() {
-				giveUp("a declaration operand built at run time or with a glob, which may name a GIT_CONFIG_* variable")
-			}
 			if hasDyn(word) && strings.Contains(k.a.raw(word), "=") {
 				scoped.clear = true
 				scoped.cmdVar = true

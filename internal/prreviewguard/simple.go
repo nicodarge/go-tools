@@ -1280,8 +1280,8 @@ func (k *walker) emitHub(args []string, st *state, env *envFx) {
 
 func (k *walker) emit(args []string, st *state, env *envFx, tool string) {
 	k.rerunTraps(st)
-	if (st.cmdVar || env.cmdVar) && (k.a.pushMentioned || k.a.prCreateMentioned) {
-		giveUp("a variable that %s runs as a command is set from a name or a value built at run time", tool)
+	if (st.cmdVar || env.cmdVar) && k.mentionsPushOrPR() {
+		giveUp("a variable that %s runs as a command or reads as configuration is set from a name or a value built at run time", tool)
 	}
 	if tool == "gh" {
 		h := k.ghHit(args)

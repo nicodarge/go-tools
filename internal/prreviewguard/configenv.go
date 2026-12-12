@@ -358,13 +358,6 @@ func (k *walker) mentionsPushOrPR() bool {
 	return k.a.pushMentioned || k.a.prCreateMentioned || (k.a.openingMentioned && !k.a.dataBody)
 }
 
-// dynDeclaredName is true for a declaration operand that may name any variable: a word built at run time
-// with no `=` in it, or one whose name starts at run time (a name with a literal start, such as the index
-// of GIT_CONFIG_KEY_<n>, is read as before).
-func (k *walker) dynDeclaredName(word string) bool {
-	return hasDyn(word) && (startsDyn(word) || !strings.Contains(k.a.raw(word), "="))
-}
-
 // dynNamedAssignment reads the value of a declaration word `name=value` whose name is built at run time:
 // the name may be a variable git runs as a command or a GIT_CONFIG_* one, which the guard cannot tell.
 func (k *walker) dynNamedAssignment(word string, st *state, env *envFx) {

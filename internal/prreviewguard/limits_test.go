@@ -227,11 +227,15 @@ func TestARunTimeNameOrFormatBesideAPullRequestIsRefused(t *testing.T) {
 		"readonly, a name built at run time":         "readonly \"$v\"; gh pr create --fill",
 		"export, a glob":                             "export *.env; gh pr create --fill",
 		"export, a glob beside a bare push word":     "export *.env; git push origin HEAD",
-		"export, a glob beside an echoed push word":  "export *.env; echo push",
 		"export, a substitution":                     "export $(cat .env | xargs); gh pr create --fill",
 		"export, an assignment named at run time":    "export \"$name=$value\"; gh pr create --fill",
 		"env, a glob":                                "env *.x gh pr create --fill",
 	}, "@reviewed@", refused, "cannot be read reliably")
+	runCases(t, fx, map[string]string{
+		"export, a glob, an echoed push word":                   "export *.env; echo push",
+		"export, a name built at run time, no call after it":    "export \"$name=vim\"; echo push",
+		"export, a name built at run time, a pull request only": ": gh pr create --fill; export \"$name=vim\"",
+	}, "@reviewed@", allowed, "")
 }
 
 // TestAGitConfigNameOrFunctionPrefixBesideAPushIsRefused pins what is refused though the real command does no
