@@ -85,11 +85,36 @@ func hasExposedPart(word *syntax.Word, literal map[*syntax.SglQuoted]bool) bool 
 	return false
 }
 
+// subscripts are the arithmetic texts of a node a shell expands before it uses them: the index of an
+// array reference or an assignment, and the offset and length of a slice.
+func subscripts(n syntax.Node) []syntax.ArithmExpr {
+	var found []syntax.ArithmExpr
+	add := func(e syntax.ArithmExpr) {
+		if e != nil {
+			found = append(found, e)
+		}
+	}
+	switch x := n.(type) {
+	case *syntax.ParamExp:
+		add(x.Index)
+		if x.Slice != nil {
+			add(x.Slice.Offset)
+			add(x.Slice.Length)
+		}
+	case *syntax.Assign:
+		add(x.Index)
+	case *syntax.ArrayElem:
+		add(x.Index)
+	}
+	return found
+}
+
 // literalQuotes finds the single quotes that the parser reads as quotes and a shell reads as plain
 // characters: in the word of `${v:-word}`, `${v:=word}`, `${v:+word}` (and without the colon) inside double
 // quotes or arithmetic, where `'$(cmd)'` runs the command. The word of any other operator keeps its quotes.
-// Arithmetic is `$(( ))`, `(( ))`, the parts of a C-style `for`, an index and the offset and length of a
-// slice; a quote written directly in arithmetic text is not read here.
+// Arithmetic is `$(( ))`, `(( ))`, the parts of a C-style `for`, the index of a reference, an assignment or an
+// array element, and the offset and length of a slice; a quote written directly in arithmetic text is not
+// read here.
 func literalQuotes(root syntax.Node) map[*syntax.SglQuoted]bool {
 	found := map[*syntax.SglQuoted]bool{}
 	arith := map[syntax.Node]bool{}
@@ -116,21 +141,13 @@ func literalQuotes(root syntax.Node) map[*syntax.SglQuoted]bool {
 			current.quoted = true
 		case *syntax.ParamExp:
 			current.literal = current.quoted && quotedDefault(x)
-			if x.Index != nil {
-				arith[x.Index] = true
-			}
-			if x.Slice != nil {
-				if x.Slice.Offset != nil {
-					arith[x.Slice.Offset] = true
-				}
-				if x.Slice.Length != nil {
-					arith[x.Slice.Length] = true
-				}
-			}
 		case *syntax.SglQuoted:
 			if current.literal && !x.Dollar {
 				found[x] = true
 			}
+		}
+		for _, e := range subscripts(n) {
+			arith[e] = true
 		}
 		stack = append(stack, current)
 		return true
@@ -229,6 +246,7 @@ func quotedDefault(x *syntax.ParamExp) bool {
 // command, process or backquote substitution starts again with nothing protecting it.
 func unreadProcessSubstitution(root syntax.Node) error {
 	hdocs := map[*syntax.Word]bool{}
+	subscript := map[syntax.Node]bool{}
 	var shield []shielding
 	var found error
 	syntax.Walk(root, func(n syntax.Node) bool {
@@ -241,6 +259,13 @@ func unreadProcessSubstitution(root syntax.Node) error {
 		var current shielding
 		if len(shield) > 0 {
 			current = shield[len(shield)-1]
+		}
+		if subscript[n] {
+			current.arith = true
+			current.reread = true
+		}
+		for _, e := range subscripts(n) {
+			subscript[e] = true
 		}
 		switch x := n.(type) {
 		case *syntax.Redirect:
@@ -260,6 +285,7 @@ func unreadProcessSubstitution(root syntax.Node) error {
 			current.arith = current.arith || x.Index != nil || x.Slice != nil
 		case *syntax.ArithmExp, *syntax.ArithmCmd, *syntax.CStyleLoop, *syntax.LetClause:
 			current.arith = true
+			current.reread = true
 		case *syntax.BinaryTest:
 			switch x.Op {
 			case syntax.TsEql, syntax.TsNeq, syntax.TsLeq, syntax.TsGeq, syntax.TsLss, syntax.TsGtr:
