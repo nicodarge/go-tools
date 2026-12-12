@@ -110,6 +110,12 @@ type analysis struct {
 	runKeys           map[string]bool
 	writesOverflow    bool
 	runsOverflow      bool
+	uses              []cmdUse
+	usesOverflow      bool
+	links             []fileLink
+	generation        int
+	parsed            map[string]parsedText
+	relevant          map[string]relevance
 }
 
 func entryKey(h *hit, cwd string, known bool) string {
@@ -338,6 +344,7 @@ func (k *walker) inner(s *syntax.Stmt, st *state) bool {
 	}
 	k.stdinBodies(s, st)
 	k.noteRedirectWrites(s, st)
+	k.noteRedirectReads(s, st)
 	if s.Cmd == nil {
 		return true
 	}

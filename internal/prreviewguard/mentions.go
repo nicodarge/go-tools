@@ -29,7 +29,7 @@ var (
 	dynamicChars = regexp.MustCompile("[$`]")
 	dynamicLead  = regexp.MustCompile("^[ \t({!]*(?:[A-Za-z_][A-Za-z0-9_]*=\\S*[ \t]+)*[$`]")
 	segmentSplit = regexp.MustCompile(`[\n;&|]`)
-	bypassHint   = regexp.MustCompile(`(?:^|[^\w-])--no-v(?:e(?:r(?:i(?:fy?)?)?)?)?(?:[^\w-]|$)` +
+	bypassHint   = regexp.MustCompile(`(?:^|[^\w-])--no-(?:v(?:e(?:r(?:i(?:fy?)?)?)?)?)?(?:[^\w-]|$)` +
 		`|(?i:\bhookspath\b)` +
 		`|\bGIT_CONFIG_(?:COUNT|KEY_\d+|VALUE_\d+|PARAMETERS|GLOBAL|SYSTEM|NOSYSTEM)\b` +
 		`|\bCLAUDECODE\b` +
@@ -129,12 +129,6 @@ func mentionsOpening(flat string) bool {
 	return false
 }
 
-var (
-	writeMarker = regexp.MustCompile(`>|\btee\b`)
-	// shellRunMarker is a shell given a file, or a sourced file: how a script the command wrote is run.
-	shellRunMarker = regexp.MustCompile(`\b(?:sh|bash|zsh|dash|ksh|source)\b|(?:^|[\s;&|(])\.\s`)
-)
-
 // spellsBypass is true for a hint text that spells a way around the hooks: the words bypassHint holds, or
 // a push with an expansion on the same line, whose argument may be --no-verify.
 func spellsBypass(flat string) bool {
@@ -170,20 +164,15 @@ func mentions(command string) bool {
 	if mentionsFlat(command, hintText(command)) {
 		return true
 	}
-	printed, escaped := printedEscapes(command)
-	return escaped && mentionsFlat(command, hintText(printed))
+	for _, printed := range printedVariants(command) {
+		if mentionsFlat(command, hintText(printed)) {
+			return true
+		}
+	}
+	return false
 }
 
 var printsText = regexp.MustCompile(`\b(?:printf|echo)\b`)
-
-// printedEscapes is the command with the backslash escapes that echo -e and printf print written out, for a
-// command that has both: the text such a program prints is what a script it writes holds.
-func printedEscapes(command string) (string, bool) {
-	if !strings.Contains(command, `\`) || !printsText.MatchString(command) {
-		return "", false
-	}
-	return ansiFull(command), true
-}
 
 func mentionsFlat(command, flat string) bool {
 	if mentionsPullRequest(flat) || wordSendPack.MatchString(flat) || (wordHub.MatchString(flat) && wordPullReq.MatchString(flat)) {
@@ -200,10 +189,6 @@ func mentionsFlat(command, flat string) bool {
 		return true
 	}
 	if wordGit.MatchString(flat) && configHint.MatchString(flat) {
-		return true
-	}
-	if (wordPush.MatchString(flat) || wordGH.MatchString(flat) || wordHub.MatchString(flat)) &&
-		writeMarker.MatchString(flat) && shellRunMarker.MatchString(flat) {
 		return true
 	}
 	segments := segmentSplit.Split(flat, -1)

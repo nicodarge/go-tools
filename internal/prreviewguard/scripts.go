@@ -33,12 +33,15 @@ const anyPath = string(rune(dynBase))
 var (
 	echoFlags     = regexp.MustCompile(`^-[neE]+$`)
 	dynPathTokens = regexp.MustCompile("[\\s\"'$()<>;&|`]+")
-	inPlaceFlag   = regexp.MustCompile(`^-[A-Za-z]*i`)
+	sedInPlace    = regexp.MustCompile(`^-[A-Za-z]*i|^--in-place`)
+	perlInPlace   = regexp.MustCompile(`^-[nplasSTtuUvwWx0-9]*i`)
+	sedWrites     = regexp.MustCompile(`(?:^|[;{}\s0-9$])w\s+\S|[/|#,:][gpiIeEmM0-9]*w[^/|#,:]*$`)
 	cluster       = regexp.MustCompile(`^-[A-Za-z]+$`)
 )
 
 // writerNames are the commands whose operands may be written files.
-var writerNames = setOf("tee", "cp", "mv", "install", "ln", "dd", "curl", "wget", "sed", "perl")
+var writerNames = setOf("tee", "cp", "mv", "install", "ln", "dd", "curl", "wget", "sed", "perl", "split", "patch", "rsync", "scp",
+	"tar", "unzip")
 
 type fileWrite struct {
 	path     string
@@ -46,20 +49,46 @@ type fileWrite struct {
 	cwdKnown bool
 	text     string
 	known    bool
+	copyOf   string
+}
+
+// fileLink is a file that is another one: a link or a copy of it, which a write to either shows in both.
+type fileLink struct {
+	target, source fileWrite
 }
 
 type scriptRun struct {
-	path    string
-	opaque  bool
-	st      state
-	env     envFx
-	inPlace bool
-	seen    int
-	texts   []string
+	path       string
+	opaque     bool
+	st         state
+	env        envFx
+	inPlace    bool
+	generation int
+	matched    map[int]bool
+	texts      []string
+}
+
+type parsedText struct {
+	file *syntax.File
+	err  error
+}
+
+// parseText is parseShell with the result kept for the text, which the matching of many writes with many
+// runs reads again and again.
+func (a *analysis) parseText(text string) parsedText {
+	if cached, ok := a.parsed[text]; ok {
+		return cached
+	}
+	file, err := parseShell(text, a.deadline)
+	if a.parsed == nil {
+		a.parsed = map[string]parsedText{}
+	}
+	a.parsed[text] = parsedText{file, err}
+	return a.parsed[text]
 }
 
 func (a *analysis) noteWrite(w fileWrite) {
-	key := fmt.Sprintf("%q|%q|%v|%q|%v", w.path, w.cwd, w.cwdKnown, w.text, w.known)
+	key := fmt.Sprintf("%q|%q|%v|%q|%v|%q", w.path, w.cwd, w.cwdKnown, w.text, w.known, w.copyOf)
 	if a.writeKeys[key] {
 		return
 	}
@@ -72,6 +101,51 @@ func (a *analysis) noteWrite(w fileWrite) {
 		return
 	}
 	a.writes = append(a.writes, w)
+	a.generation++
+}
+
+func (a *analysis) noteLink(link fileLink) {
+	if len(a.links) >= maxWrites {
+		a.writesOverflow = true
+		return
+	}
+	a.links = append(a.links, link)
+	a.generation++
+}
+
+// copySourceWritten is true when another write may have put the file a copy is made from there.
+func (a *analysis) copySourceWritten(copy *fileWrite) bool {
+	source := &scriptRun{path: copy.copyOf, st: state{cwd: copy.cwd, cwdKnown: copy.cwdKnown}}
+	for index := range a.writes {
+		if other := &a.writes[index]; other.copyOf == "" && couldBeSame(other, source) {
+			return true
+		}
+	}
+	return false
+}
+
+// reaches is true when a run of the path may run what the write put in a file, directly or through the
+// links and the copies the command makes.
+func (a *analysis) reaches(w *fileWrite, run *scriptRun) bool {
+	if couldBeSame(w, run) {
+		return true
+	}
+	seen := []fileWrite{{path: run.path, cwd: run.st.cwd, cwdKnown: run.st.cwdKnown}}
+	for index := 0; index < len(seen) && index < 64; index++ {
+		at := &scriptRun{path: seen[index].path, st: state{cwd: seen[index].cwd, cwdKnown: seen[index].cwdKnown}}
+		if couldBeSame(w, at) {
+			return true
+		}
+		for _, link := range a.links {
+			switch {
+			case couldBeSame(&link.target, at):
+				seen = append(seen, link.source)
+			case couldBeSame(&link.source, at):
+				seen = append(seen, link.target)
+			}
+		}
+	}
+	return false
 }
 
 // noteRun notes a run of path in the state st; the run is settled against the writes noted so far, and
@@ -167,7 +241,10 @@ func (k *walker) noteWrapped(words []string, env *envFx, st *state, s *syntax.St
 			moved := *st
 			moved.cwd, moved.cwdKnown = "", false
 			from = &moved
-		case strings.HasPrefix(word, "-") || assignment.MatchString(word) || durationWord.MatchString(word) || wrappers[name] || hasDyn(word):
+		case assignment.MatchString(word):
+			variable, value, _ := strings.Cut(word, "=")
+			k.noteStartupFile(variable, value, from, env)
+		case strings.HasPrefix(word, "-") || durationWord.MatchString(word) || wrappers[name] || hasDyn(word):
 		case shells[name]:
 			k.noteShellRun(words[index:], env, from, s)
 			return
@@ -228,26 +305,35 @@ func couldBeSame(w *fileWrite, r *scriptRun) bool {
 // settle reads what the writes noted since the last time say a run may hold. st is the state the run
 // changes when it is a source, and nil when the run is settled after the command has been read.
 func (k *walker) settle(run *scriptRun, st *state) {
+	if run.matched == nil {
+		run.matched = map[int]bool{}
+	}
 	var fresh []fileWrite
-	for ; run.seen < len(k.a.writes); run.seen++ {
-		if w := k.a.writes[run.seen]; couldBeSame(&w, run) {
+	for index := range k.a.writes {
+		if run.matched[index] {
+			continue
+		}
+		if w := k.a.writes[index]; k.a.reaches(&w, run) {
+			run.matched[index] = true
 			fresh = append(fresh, w)
 		}
 	}
+	run.generation = k.a.generation
 	added := 0
 	for _, w := range fresh {
+		if w.copyOf != "" && k.a.copySourceWritten(&w) {
+			continue
+		}
 		if !w.known || hasDyn(w.text) {
 			if k.a.scriptsMentioned {
 				giveUp("a file this command writes with a text the hook cannot read is run as a script (%s), and the command mentions "+
 					"opening a pull request or a way around the hooks; write the text out with echo, printf or a here-document, "+
 					"or run the calls without a script file", run.path)
 			}
-			if !w.known {
-				continue
-			}
+			continue
 		}
-		if run.opaque {
-			if raw := k.a.value(w.text); mentions(raw) || spellsBypass(hintText(raw)) || mentionsProgram(raw) {
+		if raw := k.a.value(w.text); run.opaque || foreignShebang(raw) {
+			if scriptSpells(raw) {
 				giveUp("a file this command writes and runs with a program of another language than shell (%s) spells a pull request "+
 					"or a way around the hooks; run the calls without a script file", run.path)
 			}
@@ -269,6 +355,32 @@ func (k *walker) settle(run *scriptRun, st *state) {
 	k.runContent(strings.Join(run.texts, ""), run, nil)
 }
 
+// worthReading is true for a script text that may hold a call to judge: it mentions what the guard looks
+// for or a push, holds an expansion or a glob that may name a command or a file, or names a file the
+// command writes, which it may run.
+func (a *analysis) worthReading(raw string) bool {
+	if cached, ok := a.relevant[raw]; ok && cached.writes == len(a.writes) {
+		return cached.worth
+	}
+	flat := hintText(raw)
+	worth := mentions(raw) || spellsOpeningOrBypass(flat) || pushHint(flat) || strings.ContainsAny(raw, "$`*?[{")
+	for index := 0; !worth && index < len(a.writes); index++ {
+		if path := a.writes[index].path; path != "" && !hasDyn(path) {
+			worth = strings.Contains(raw, baseName(path))
+		}
+	}
+	if a.relevant == nil {
+		a.relevant = map[string]relevance{}
+	}
+	a.relevant[raw] = relevance{worth: worth, writes: len(a.writes)}
+	return worth
+}
+
+type relevance struct {
+	worth  bool
+	writes int
+}
+
 // settleAll reads the writes noted after a run for the runs noted before them, until nothing is left.
 func (k *walker) settleAll() {
 	a := k.a
@@ -284,7 +396,7 @@ func (k *walker) settleAll() {
 		for pending := true; pending; {
 			pending = false
 			for index := 0; index < len(a.runs); index++ {
-				if run := a.runs[index]; run.seen < len(a.writes) {
+				if run := a.runs[index]; run.generation < a.generation {
 					pending = true
 					k.settle(run, nil)
 				}
@@ -302,8 +414,12 @@ func (k *walker) settleAll() {
 // first it cannot parse.
 func (k *walker) runContent(text string, run *scriptRun, st *state) {
 	raw := k.a.value(text)
-	file, err := parseShell(raw, k.a.deadline)
-	if err != nil {
+	if !k.a.worthReading(raw) {
+		return
+	}
+	parsed := k.a.parseText(raw)
+	file := parsed.file
+	if err := parsed.err; err != nil {
 		if mentions(raw) || pushHint(hintText(raw)) {
 			giveUp("a file this command writes and runs does not parse (%v) and mentions a pull request or a push", err)
 		}
@@ -323,6 +439,19 @@ func (k *walker) runContent(text string, run *scriptRun, st *state) {
 	if st != nil && run.inPlace {
 		carryBack(before, inner, st)
 	}
+}
+
+// foreignShebang is true for a script whose first line names an interpreter that is not a shell.
+func foreignShebang(text string) bool {
+	if !strings.HasPrefix(text, "#!") {
+		return false
+	}
+	line, _, _ := strings.Cut(text[2:], "\n")
+	fields := strings.Fields(line)
+	for len(fields) > 0 && (baseName(fields[0]) == "env" || strings.HasPrefix(fields[0], "-") || assignment.MatchString(fields[0])) {
+		fields = fields[1:]
+	}
+	return len(fields) > 0 && !shells[baseName(fields[0])]
 }
 
 // echoPrintText is what an echo or printf call prints, and false when it cannot be told: a flag or a
@@ -365,8 +494,12 @@ func echoText(args []string) (string, bool) {
 		args = args[1:]
 	}
 	text := strings.Join(args, " ")
-	if escapes && strings.Contains(text, `\`) {
-		return "", false
+	if escapes {
+		decoded, whole := decodePrinted(text, echoEscapes)
+		if !whole {
+			return "", false
+		}
+		text = decoded
 	}
 	if newline {
 		text += "\n"
@@ -374,8 +507,8 @@ func echoText(args []string) (string, bool) {
 	return text, true
 }
 
-// printfText is what printf prints for a format of literal text, `%s`, `%b` and `%%` over arguments
-// with no backslash in them.
+// printfText is what printf prints for a format of literal text, `%s`, `%b` and `%%` over arguments,
+// with the escapes of the format and of the `%b` operands decoded as bash does.
 func printfText(args []string) (string, bool) {
 	if len(args) > 0 && args[0] == "--" {
 		args = args[1:]
@@ -386,7 +519,7 @@ func printfText(args []string) (string, bool) {
 	format, operands := args[0], args[1:]
 	type piece struct {
 		text       string
-		conversion bool
+		conversion byte
 	}
 	var pieces []piece
 	conversions := 0
@@ -396,11 +529,12 @@ func printfText(args []string) (string, bool) {
 		if next >= 0 {
 			literal = format[index : index+next]
 		}
-		if strings.Contains(literal, `\c`) {
+		decoded, whole := decodePrinted(literal, formatEscapes)
+		if !whole {
 			return "", false
 		}
 		if literal != "" {
-			pieces = append(pieces, piece{text: ansiFull(literal)})
+			pieces = append(pieces, piece{text: decoded})
 		}
 		if next < 0 {
 			break
@@ -413,17 +547,12 @@ func printfText(args []string) (string, bool) {
 		case '%':
 			pieces = append(pieces, piece{text: "%"})
 		case 's', 'b':
-			pieces = append(pieces, piece{conversion: true})
+			pieces = append(pieces, piece{conversion: format[index]})
 			conversions++
 		default:
 			return "", false
 		}
 		index++
-	}
-	for _, operand := range operands {
-		if strings.Contains(operand, `\`) {
-			return "", false
-		}
 	}
 	rounds := 1
 	if conversions > 0 {
@@ -434,15 +563,80 @@ func printfText(args []string) (string, bool) {
 	for round := 0; round < rounds; round++ {
 		for _, p := range pieces {
 			switch {
-			case !p.conversion:
+			case p.conversion == 0:
 				sb.WriteString(p.text)
 			case used < len(operands):
-				sb.WriteString(operands[used])
+				operand := operands[used]
+				if p.conversion == 'b' {
+					decoded, whole := decodePrinted(operand, operandEscapes)
+					if !whole {
+						return "", false
+					}
+					operand = decoded
+				}
+				sb.WriteString(operand)
 				used++
 			}
 		}
 	}
 	return sb.String(), true
+}
+
+// noteRedirectReads notes the file a statement reads its standard input from as a script a shell may
+// run, or as a program when the command is not a shell; a command that only reads data does not run it.
+func (k *walker) noteRedirectReads(s *syntax.Stmt, st *state) {
+	for _, r := range s.Redirs {
+		if (r.Op != syntax.RdrIn && r.Op != syntax.RdrInOut) || r.Word == nil {
+			continue
+		}
+		path := k.staticWords([]*syntax.Word{r.Word})[0]
+		if path == "" || strings.HasPrefix(path, "/dev/") {
+			continue
+		}
+		switch k.readerOf(s) {
+		case readsProgram:
+			k.noteFileRun(path, st, nil, false, true)
+		case readsShell:
+			k.noteRun(path, st, nil, false)
+		}
+	}
+}
+
+type readerKind int
+
+const (
+	readsData readerKind = iota
+	readsShell
+	readsProgram
+)
+
+// readerOf is what the statement does with its standard input: a shell may run it, another program may
+// run it, or the command only reads it as data.
+func (k *walker) readerOf(s *syntax.Stmt) readerKind {
+	switch cmd := s.Cmd.(type) {
+	case nil:
+		return readsData
+	case *syntax.CallExpr:
+		if len(cmd.Args) == 0 {
+			return readsData
+		}
+		words := k.staticWords(cmd.Args)
+		index := wrappedAt(words)
+		if index >= len(words) {
+			return readsShell
+		}
+		name := baseName(words[index])
+		switch {
+		case hasDyn(words[index]):
+			return readsProgram
+		case shells[name]:
+			return readsShell
+		case inertCommands[name] || readers[name]:
+			return readsData
+		}
+		return readsProgram
+	}
+	return readsShell
 }
 
 // pipeSource is the stage of a pipeline that feeds the statement, when it is one.
@@ -595,7 +789,16 @@ func (k *walker) noteCommandWrites(words []string, st *state, s *syntax.Stmt) {
 			note(file, text, known)
 		}
 	case "cp", "mv", "install", "ln":
-		noteCopies(args, operands, note)
+		noteCopies(args, operands, func(path, source string) {
+			k.a.noteWrite(fileWrite{path: k.expandUser(path), cwd: st.cwd, cwdKnown: st.cwdKnown, copyOf: k.expandUser(source)})
+		}, func(target, source string) {
+			k.a.noteLink(fileLink{
+				target: fileWrite{path: k.expandUser(target), cwd: st.cwd, cwdKnown: st.cwdKnown},
+				source: fileWrite{path: k.expandUser(source), cwd: st.cwd, cwdKnown: st.cwdKnown},
+			})
+		})
+	case "split", "patch", "rsync", "scp", "tar", "unzip":
+		note(anyPath, "", false)
 	case "dd":
 		for _, arg := range args {
 			if strings.HasPrefix(arg, "of=") {
@@ -644,12 +847,19 @@ func (k *walker) noteCommandWrites(words []string, st *state, s *syntax.Stmt) {
 		if len(operands) > 0 && name == "sed" && !slices.Contains(args, "-e") && !slices.Contains(args, "-f") {
 			operands = operands[1:]
 		}
+		inPlace := sedInPlace
+		if name == "perl" {
+			inPlace = perlInPlace
+		}
 		for _, arg := range args {
-			if inPlaceFlag.MatchString(arg) || strings.HasPrefix(arg, "--in-place") {
+			if inPlace.MatchString(arg) {
 				for _, file := range operands {
 					note(file, "", false)
 				}
 				return
+			}
+			if name == "sed" && sedWrites.MatchString(arg) {
+				note(anyPath, "", false)
 			}
 		}
 	}
@@ -657,7 +867,7 @@ func (k *walker) noteCommandWrites(words []string, st *state, s *syntax.Stmt) {
 
 // noteCopies notes the files cp, mv, install and ln may create: the target, and the target as a
 // directory holding the name of each source.
-func noteCopies(args, operands []string, note func(path, text string, known bool)) {
+func noteCopies(args, operands []string, note func(path, source string), link func(target, source string)) {
 	var sources []string
 	target := ""
 	for position, arg := range args {
@@ -678,12 +888,18 @@ func noteCopies(args, operands []string, note func(path, text string, known bool
 	default:
 		return
 	}
-	note(target, "", false)
+	only := ""
+	if len(sources) == 1 {
+		only = sources[0]
+	}
+	note(target, only)
 	for _, source := range sources {
-		note(target+"/"+baseName(source), "", false)
+		note(target+"/"+baseName(source), source)
+		link(target, source)
+		link(target+"/"+baseName(source), source)
 	}
 	if len(sources) == 0 {
-		note(anyPath, "", false)
+		note(anyPath, "")
 	}
 }
 

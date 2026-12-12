@@ -15,6 +15,7 @@ func (k *walker) simple(words []string, env *envFx, st *state, s *syntax.Stmt) b
 	}
 	first := baseName(words[0])
 	k.noteCommandWrites(words, st, s)
+	k.noteUse(words, st)
 	if def, ok := k.a.funcs[words[0]]; ok {
 		k.callFunc(def, st)
 	}
@@ -496,7 +497,6 @@ func (k *walker) wrapper(words []string, env *envFx, st *state, s *syntax.Stmt) 
 		if shells[tool] && shellAt < 0 {
 			shellAt = position
 		}
-
 		if resetters[tool] {
 			resets = true
 		}
