@@ -3765,3 +3765,64 @@ func TestACoprocAfterAnAliasThatEndsACommandKeepsTheLookup(t *testing.T) {
 		"a plain assignment after the alias": "shopt -s expand_aliases\nalias g=git\nalias x='true;'\nx A=1 g push origin feat",
 	}, "@unreviewed@", allowed, "")
 }
+
+// TestAnythingThatMayFailKeepsTheDirectoryOfAChain pins calls that bash runs with a failure the guard read as success, so the cd after && did not run: invalid options, redirections, shadowed builtins, declarations that fail, a carriage return, an option word after --, and a sourced here-document or a run-time enable that moves the directory.
+func TestAnythingThatMayFailKeepsTheDirectoryOfAChain(t *testing.T) {
+	fx := bypassFixture(t)
+	runCases(t, fx, map[string]string{
+		"trap with an invalid option":                "trap -x INT && cd @reviewed@\ngh pr create --fill",
+		"trap -l with an invalid option":             "trap -l -x && cd @reviewed@\ngh pr create --fill",
+		"alias with a failing redirection":           "alias a=b >/nonexistent/x && cd @reviewed@\ngh pr create --fill",
+		"unset with a failing redirection":           "unset zz >/nonexistent/x && cd @reviewed@\ngh pr create --fill",
+		"set -o to a full device":                    "set -o >/dev/full && cd @reviewed@\ngh pr create --fill",
+		"true with a failing input":                  "true </nonexistent && cd @reviewed@\ngh pr create --fill",
+		"colon with a failing output":                ": >/nonexistent/x && cd @reviewed@\ngh pr create --fill",
+		"a bare failing redirection":                 ">/nonexistent/x && cd @reviewed@\ngh pr create --fill",
+		"true as a path that does not exist":         "/nonexistent/true && cd @reviewed@\ngh pr create --fill",
+		"true as a relative path":                    "./true && cd @reviewed@\ngh pr create --fill",
+		"a function named true":                      "true() { return 1; }; true && cd @reviewed@\ngh pr create --fill",
+		"an alias named true":                        "shopt -s expand_aliases\nalias true=false\ntrue && cd @reviewed@\ngh pr create --fill",
+		"a function named unset":                     "unset() { return 1; }; unset zz && cd @reviewed@\ngh pr create --fill",
+		"a function named shopt":                     "shopt() { return 1; }; shopt -s nullglob && cd @reviewed@\ngh pr create --fill",
+		"a function named trap":                      "trap() { return 1; }; trap '' INT && cd @reviewed@\ngh pr create --fill",
+		"a function named colon":                     ":() { return 1; }; : && cd @reviewed@\ngh pr create --fill",
+		"a function named set":                       "set() { return 1; }; set -u && cd @reviewed@\ngh pr create --fill",
+		"local outside a function":                   "local zz && cd @reviewed@\ngh pr create --fill",
+		"export of an invalid name":                  "export 1x && cd @reviewed@\ngh pr create --fill",
+		"export -f of no function":                   "export -f nofunc && cd @reviewed@\ngh pr create --fill",
+		"export of a name with a blank":              "export \"a b\" && cd @reviewed@\ngh pr create --fill",
+		"declare -p of a missing name":               "declare -p nonexistent && cd @reviewed@\ngh pr create --fill",
+		"declare -f of no function":                  "declare -f nofunc && cd @reviewed@\ngh pr create --fill",
+		"a second readonly value":                    "readonly zz=1; readonly zz=2 && cd @reviewed@\ngh pr create --fill",
+		"export of a read-only variable":             "export UID=5 && cd @reviewed@\ngh pr create --fill",
+		"an assignment with a failing substitution":  "x=$(false) && cd @reviewed@\ngh pr create --fill",
+		"cd after -- with an option word":            "cd -- -L @reviewed@\ngh pr create --fill",
+		"a carriage return after the directory":      "cd @reviewed@\r; gh pr create --fill",
+		"a carriage return before a line feed":       "cd @reviewed@\r\ngh pr create --fill",
+		"a carriage return after a quoted directory": "cd \"@reviewed@\"\r; gh pr create --fill",
+		"a carriage return after true":               "true\r && cd @reviewed@\ngh pr create --fill",
+		"a carriage return in an alias definition":   "shopt -s expand_aliases\nalias c='cd @reviewed@'\r\nc\ngh pr create --fill",
+		"enable -n cd through a variable":            "e=enable; $e -n cd; cd @reviewed@\ngh pr create --fill",
+	}, "@unreviewed@", refused, "Refused:")
+	runCases(t, fx, map[string]string{
+		"source of a here-document that changes directory":  "source /dev/stdin <<'EOF'\ncd @unreviewed@\nEOF\ngh pr create --fill",
+		"dot of a here-document that changes directory":     ". /dev/stdin <<'EOF'\ncd @unreviewed@\nEOF\ngh pr create --fill",
+		"source of a here-string that changes directory":    "source /dev/stdin <<<\"cd @unreviewed@\"\ngh pr create --fill",
+		"source of a here-string with a run-time directory": "d=@unreviewed@; source /dev/stdin <<<\"cd $d\"\ngh pr create --fill",
+		"source of a here-document with an eval":            "source /dev/stdin <<'EOF'\neval \"cd @unreviewed@\"\nEOF\ngh pr create --fill",
+	}, "@reviewed@", refused, "Refused:")
+	runCases(t, fx, map[string]string{
+		"colon to /dev/null":                                    ": >/dev/null && cd @reviewed@\ngh pr create --fill",
+		"a here-document on a builtin":                          ": <<'EOF' && cd @reviewed@\nx\nEOF\ngh pr create --fill",
+		"export with a value":                                   "export FOO=1 && cd @reviewed@\ngh pr create --fill",
+		"a plain assignment":                                    "x=1 && cd @reviewed@\ngh pr create --fill",
+		"cd after --":                                           "cd -- @reviewed@\ngh pr create --fill",
+		"cd -L before --":                                       "cd -L -- @reviewed@\ngh pr create --fill",
+		"a carriage return in single quotes":                    "cd @reviewed@; echo 'a\rb'; gh pr create --fill",
+		"a carriage return in a here-document body":             "cd @reviewed@; cat <<'EOF' > /dev/null\nx\r\ny\nEOF\ngh pr create --fill",
+		"source of a here-document that moves to a clean clone": "source /dev/stdin <<'EOF'\ncd @reviewed@\nEOF\ngh pr create --fill",
+	}, "@unreviewed@", allowed, "")
+	runCases(t, fx, map[string]string{
+		"source of a here-document that does not move": "source /dev/stdin <<'EOF'\nexport X=1\nEOF\ngh pr create --fill",
+	}, "@reviewed@", allowed, "")
+}

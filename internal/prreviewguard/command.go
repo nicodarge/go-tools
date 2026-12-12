@@ -85,19 +85,21 @@ func relativeToCDPATH(target string) bool {
 }
 
 func (k *walker) changeDir(args []string, st *state) bool {
-	var rest []string
-	for _, w := range args {
-		if w != "--" {
-			rest = append(rest, w)
-		}
-	}
+	rest := args
 	physical, explicit := false, false
-	for len(rest) > 0 && (rest[0] == "-L" || rest[0] == "-P" || rest[0] == "-e") {
+options:
+	for len(rest) > 0 {
 		switch rest[0] {
 		case "-L":
 			physical, explicit = false, true
 		case "-P":
 			physical, explicit = true, true
+		case "-e":
+		case "--":
+			rest = rest[1:]
+			break options
+		default:
+			break options
 		}
 		rest = rest[1:]
 	}

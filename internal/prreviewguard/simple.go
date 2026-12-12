@@ -41,9 +41,11 @@ func (k *walker) simple(words []string, quoted []bool, env *envFx, st *state, s 
 	bwords := unwrapBuiltin(words)
 	aliased := k.a.aliasDead || k.aliasedAmong(words[:len(words)-len(bwords)+1], quotedFirst)
 	name := bwords[0]
-	if native := baseName(name); native == "find" || native == "printf" || native == "true" || native == ":" {
+	if native := baseName(name); native == "find" || native == "printf" {
 		name = native
 	}
+	// a function or an alias of the name of a builtin, or a call that may not run the builtin, can fail
+	shadowed := aliased || k.a.shadowNames[name]
 	k.builtinStrings(words, env, st)
 	switch name {
 	case "let":
@@ -67,7 +69,7 @@ func (k *walker) simple(words []string, quoted []bool, env *envFx, st *state, s 
 			}
 			k.homeUnseen(w, st, nil)
 		}
-		return k.unsetCannotFail(bwords[1:])
+		return !shadowed && k.unsetCannotFail(bwords[1:])
 	case "read", "mapfile", "readarray", "getopts", "printf":
 		for _, written := range writtenNames(name, bwords[1:]) {
 			if base, _, _ := strings.Cut(written, "["); base == claudeCode || hasDyn(written) {
@@ -80,7 +82,7 @@ func (k *walker) simple(words []string, quoted []bool, env *envFx, st *state, s 
 		return false
 	case "set":
 		k.setOptions(bwords[1:], st)
-		return setCannotFail(bwords[1:])
+		return !shadowed && setCannotFail(bwords[1:])
 	case "shopt":
 		for _, w := range bwords[1:] {
 			if strings.Contains(w, "lastpipe") {
@@ -90,10 +92,10 @@ func (k *walker) simple(words []string, quoted []bool, env *envFx, st *state, s 
 		if shoptUnsetsAliases(bwords[1:]) {
 			k.a.aliasOff = true
 		}
-		return shoptCannotFail(bwords[1:])
+		return !shadowed && shoptCannotFail(bwords[1:])
 	case "alias":
 		k.defineAliases(bwords[1:], env, st, s)
-		return aliasCannotFail(bwords[1:])
+		return !shadowed && aliasCannotFail(bwords[1:])
 	case "unalias":
 		for _, w := range bwords[1:] {
 			if w == "-a" || hasDyn(w) {
@@ -101,10 +103,10 @@ func (k *walker) simple(words []string, quoted []bool, env *envFx, st *state, s 
 			}
 			k.a.aliasAt[w] = deadAlias
 		}
-		return len(bwords) == 2 && bwords[1] == "-a"
+		return !shadowed && len(bwords) == 2 && bwords[1] == "-a"
 	case "trap":
 		k.trap(bwords[1:], env, st)
-		return trapCannotFail(bwords[1:])
+		return !shadowed && trapCannotFail(bwords[1:])
 	case "eval":
 		for _, w := range bwords[1:] {
 			if hasDyn(w) {
@@ -128,6 +130,9 @@ func (k *walker) simple(words []string, quoted []bool, env *envFx, st *state, s 
 		if len(bwords) > 1 && (k.procSubstitution(bwords[1]) || (stdinLike(bwords[1]) && st.piped && !hasStdinRedirect(s))) {
 			giveUp("source of a script it reads from a pipe or a process substitution")
 		}
+		if len(bwords) > 1 && stdinLike(bwords[1]) {
+			k.sourceStdin(s, env, st)
+		}
 		if operands := withoutDashes(bwords[1:]); len(operands) > 0 {
 			path := operands[0]
 			if stdinLike(path) {
@@ -141,7 +146,7 @@ func (k *walker) simple(words []string, quoted []bool, env *envFx, st *state, s 
 		k.find(bwords, env, st)
 		return false
 	case ":", "true":
-		return true
+		return !shadowed && name == bwords[0]
 	}
 	if first != "git" {
 		k.hiddenCall(st, env)
@@ -1338,4 +1343,25 @@ func hasDotSegment(path string) bool {
 		}
 	}
 	return false
+}
+
+// sourceStdin reads the here-document or here-string that `source /dev/stdin` runs as code of the current
+// shell, so a cd in it moves the directory of the commands after it.
+func (k *walker) sourceStdin(s *syntax.Stmt, env *envFx, st *state) {
+	if s == nil {
+		return
+	}
+	for _, r := range s.Redirs {
+		if r.N != nil && r.N.Value != "0" {
+			continue
+		}
+		switch r.Op {
+		case syntax.Hdoc, syntax.DashHdoc:
+			k.runInShell(k.heredocText(r), env, st)
+			return
+		case syntax.WordHdoc:
+			k.runInShell(k.word(r.Word)+"\n", env, st)
+			return
+		}
+	}
 }

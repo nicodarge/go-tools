@@ -343,6 +343,9 @@ func (r *runner) analyze(command, sessionCwd string) (entries []entry, reason st
 	a.aliasUnread = wordAliasTab.MatchString(masked)
 	a.wholeMention = pushHint(flatText) || mentionsOpening(flatText)
 	a.readonlyMention = readonlyWords.MatchString(flatText)
+	if (a.pushMentioned || a.prCreateMentioned) && bareCarriageReturn(file, command) {
+		giveUp("a carriage return outside quotes, a here-document and a comment, which the parser reads as a blank and bash reads as part of the word (`cd dir\\r` does not change directory); use a line feed")
+	}
 	scriptText := messageMasked(root.heredocMasked(command, file), file)
 	for _, text := range append([]string{scriptText}, printedVariants(scriptText)...) {
 		flat := hintText(text)
@@ -398,4 +401,39 @@ func (r *runner) judge(command, sessionCwd string) string {
 		}
 	}
 	return ""
+}
+
+// bareCarriageReturn is true for a carriage return outside every quoted text, here-document and comment.
+func bareCarriageReturn(file *syntax.File, command string) bool {
+	if !strings.Contains(command, "\r") {
+		return false
+	}
+	var spans [][2]int
+	syntax.Walk(file, func(n syntax.Node) bool {
+		switch x := n.(type) {
+		case *syntax.SglQuoted, *syntax.DblQuoted, *syntax.Comment:
+			spans = append(spans, [2]int{int(x.Pos().Offset()), int(x.End().Offset())})
+		case *syntax.Redirect:
+			if x.Hdoc != nil {
+				spans = append(spans, [2]int{int(x.Hdoc.Pos().Offset()), int(x.Hdoc.End().Offset())})
+			}
+		}
+		return true
+	})
+	for index := 0; index < len(command); index++ {
+		if command[index] != '\r' {
+			continue
+		}
+		covered := false
+		for _, span := range spans {
+			if index >= span[0] && index < span[1] {
+				covered = true
+				break
+			}
+		}
+		if !covered {
+			return true
+		}
+	}
+	return false
 }

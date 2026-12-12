@@ -557,10 +557,10 @@ func (k *walker) inner(s *syntax.Stmt, st *state) bool {
 	k.noteRedirectWrites(s, st)
 	k.noteRedirectReads(s, st)
 	if s.Cmd == nil {
-		return true
+		return !redirectsMayFail(s)
 	}
 	sure := k.command(s, st)
-	return sure && !s.Negated
+	return sure && !s.Negated && !redirectsMayFail(s)
 }
 
 func (k *walker) command(s *syntax.Stmt, st *state) bool {
@@ -573,7 +573,7 @@ func (k *walker) command(s *syntax.Stmt, st *state) bool {
 	case *syntax.DeclClause:
 		k.decl(c, st)
 		k.noteEvaluation(c, st)
-		return true
+		return k.declCannotFail(c)
 	case *syntax.Subshell:
 		inner := *st
 		k.stmtList(c.Stmts, &inner)
@@ -1003,7 +1003,7 @@ func (k *walker) call(c *syntax.CallExpr, s *syntax.Stmt, st *state) bool {
 				k.setKnown(as.Name.Value)
 			}
 		}
-		return true
+		return k.assignsCannotFail(c.Assigns)
 	}
 	words := k.words(c.Args)
 	k.noteArgs(c.Args, words)

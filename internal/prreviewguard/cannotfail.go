@@ -3,6 +3,8 @@ package prreviewguard
 import (
 	"regexp"
 	"strings"
+
+	"mvdan.cc/sh/v3/syntax"
 )
 
 // A builtin that fails stops the `&&` chain it ends: what follows it, a cd included, does not run, and the
@@ -124,6 +126,11 @@ func trapCannotFail(args []string) bool {
 			words = append(words, w)
 		}
 	}
+	for _, w := range words {
+		if strings.HasPrefix(w, "-") && w != "-p" && w != "-l" {
+			return false
+		}
+	}
 	if len(words) == 0 || words[0] == "-l" {
 		return true
 	}
@@ -153,6 +160,66 @@ func (k *walker) unsetCannotFail(args []string) bool {
 			continue
 		}
 		if hasDyn(w) || !unsetName.MatchString(w) || readonlyNames[w] {
+			return false
+		}
+	}
+	return true
+}
+
+// redirectsMayFail is true for a statement with a redirection that can fail: any but one to /dev/null and a
+// here-document or here-string, so `: >/nonexistent/x && cd R` does not run the cd.
+func redirectsMayFail(s *syntax.Stmt) bool {
+	for _, r := range s.Redirs {
+		switch r.Op {
+		case syntax.Hdoc, syntax.DashHdoc, syntax.WordHdoc:
+			continue
+		}
+		if r.Word == nil || r.Word.Lit() != "/dev/null" {
+			return true
+		}
+	}
+	return false
+}
+
+// declCannotFail is true for export, declare and typeset given only plain names, valued or not: an option,
+// a name that is not valid, a name bash sets read-only, a subscript or any name when the command makes
+// something read-only can make them fail. local fails outside a function and readonly on a second value.
+func (k *walker) declCannotFail(c *syntax.DeclClause) bool {
+	switch c.Variant.Value {
+	case "export", "declare", "typeset":
+	default:
+		return false
+	}
+	if k.a.readonlyMention {
+		return false
+	}
+	for _, arg := range c.Args {
+		if arg.Name == nil || arg.Array != nil || arg.Index != nil || !unsetName.MatchString(arg.Name.Value) || readonlyNames[arg.Name.Value] {
+			return false
+		}
+	}
+	return true
+}
+
+// assignsCannotFail is true for assignments with no substitution, whose status the last one gives, to
+// names that are not read-only.
+func (k *walker) assignsCannotFail(assigns []*syntax.Assign) bool {
+	if k.a.readonlyMention {
+		return false
+	}
+	for _, as := range assigns {
+		if as.Name == nil || as.Index != nil || readonlyNames[as.Name.Value] {
+			return false
+		}
+		sub := false
+		syntax.Walk(as, func(n syntax.Node) bool {
+			switch n.(type) {
+			case *syntax.CmdSubst, *syntax.ProcSubst:
+				sub = true
+			}
+			return !sub
+		})
+		if sub {
 			return false
 		}
 	}
