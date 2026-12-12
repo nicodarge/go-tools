@@ -368,8 +368,6 @@ func (k *walker) subs(node syntax.Node, st *state) {
 	}
 	syntax.Walk(node, func(n syntax.Node) bool {
 		switch x := n.(type) {
-		case *syntax.ParamExp:
-			k.expansionAssigns(x, st)
 		case *syntax.CmdSubst:
 			inner := *st
 			inner.piped = false
@@ -381,6 +379,7 @@ func (k *walker) subs(node syntax.Node, st *state) {
 			k.stmtList(x.Stmts, &inner)
 			return false
 		case *syntax.ParamExp:
+			k.expansionAssigns(x, st)
 			if x.Param != nil && x.Exp != nil && (x.Exp.Op == syntax.AssignUnset || x.Exp.Op == syntax.AssignUnsetOrNull) {
 				k.homeUnseen(x.Param.Value, st, nil)
 			}
