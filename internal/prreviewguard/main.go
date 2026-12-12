@@ -262,7 +262,7 @@ func (r *runner) analyze(command, sessionCwd string) (entries []entry, reason st
 	masked := hintText(root.heredocMasked(command, file))
 	a.evaluator = evaluators.MatchString(command)
 	a.prompted = promptTransform.MatchString(command)
-	a.nullglob = wordNullglob.MatchString(command)
+	a.nullglob = wordNullglob.MatchString(masked)
 	extGlob := extGlobSpelling.MatchString(command)
 	a.pushMentioned = pushHint(masked) || globSpelledAmong(masked, pushWords, true) || extGlob
 	a.prCreateMentioned = mentionsOpening(masked) || globSpelledAmong(masked, openingWords, true) ||

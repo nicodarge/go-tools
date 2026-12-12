@@ -1,6 +1,7 @@
 package prreviewguard
 
 import (
+	"maps"
 	"slices"
 	"strings"
 	"unicode/utf8"
@@ -110,7 +111,11 @@ func (k *walker) leader(words []string, st *state, env *envFx) {
 }
 
 // ghSpellings are the words a call that opens a pull request or pushes is made of.
-var ghSpellings = setOf("pr", "api", "alias", "create", "new", "ready", "push", "send-pack", "pull-request")
+var ghSpellings = func() map[string]bool {
+	out := maps.Clone(ghSubcommands)
+	out["push"], out["send-pack"], out["pull-request"] = true, true, true
+	return out
+}()
 
 // globOnly is true for a word that is only unquoted globs which cannot spell gh, git or hub, followed by
 // no word that opens a pull request or pushes: the argument of a command such as `make *est *`.
