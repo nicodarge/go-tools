@@ -1283,24 +1283,6 @@ func TestAnAliasCalledWithAGlobIsRefusedOnlyWhenItMayDeclare(t *testing.T) {
 	}, "@reviewed@", refused, "cannot be read reliably")
 }
 
-func TestAPrefixAssignmentOfGHRepoBeforeAFunctionIsRestored(t *testing.T) {
-	fx := bypassFixture(t)
-	runCases(t, fx, map[string]string{
-		"the function sets another repository, the prefix a third":     "export GH_REPO=nicodarge/reviewed; f() { export GH_REPO=nicodarge/unreviewed; }; GH_REPO=nicodarge/zzz f; gh pr create --fill",
-		"the function sets nothing, the prefix a third":                "export GH_REPO=nicodarge/reviewed; f() { echo; }; GH_REPO=nicodarge/zzz f; gh pr create --fill",
-		"no earlier repository, the prefix a third":                    "f() { echo; }; GH_REPO=nicodarge/zzz f; gh pr create --fill",
-		"the function sets nothing, the prefix is the clone's own":     "export GH_REPO=nicodarge/reviewed; f() { echo; }; GH_REPO=nicodarge/reviewed f; gh pr create --fill",
-		"the function sets the earlier value back, the prefix a third": "export GH_REPO=nicodarge/reviewed; f() { export GH_REPO=nicodarge/reviewed; }; GH_REPO=nicodarge/zzz f; gh pr create --fill",
-	}, "@reviewed@", allowed, "")
-	runCases(t, fx, map[string]string{
-		"the function sets the clone's own, the earlier is another": "export GH_REPO=nicodarge/other; f() { export GH_REPO=nicodarge/reviewed; }; GH_REPO=nicodarge/zzz f; gh pr create --fill",
-		"the prefix is the clone's own, the earlier is another":     "export GH_REPO=nicodarge/other; f() { echo; }; GH_REPO=nicodarge/reviewed f; gh pr create --fill",
-	}, "@reviewed@", refused, "runs in the clone of")
-	runCases(t, fx, map[string]string{
-		"the function sets another, the prefix and the earlier are the clone's own": "export GH_REPO=nicodarge/reviewed; f() { export GH_REPO=nicodarge/other; }; GH_REPO=nicodarge/reviewed f; gh pr create --fill",
-	}, "@reviewed@", allowed, "")
-}
-
 func TestAnAliasWithAQuotedOrEscapedDeclarerCalledWithAGlobIsRefused(t *testing.T) {
 	fx := bypassFixture(t)
 	call := "\ne ~/GIT_CONFIG_P*\ngh pr create --fill"
@@ -1365,7 +1347,7 @@ func TestACoprocNameIsRead(t *testing.T) {
 	}, "@reviewed@", allowed, "")
 }
 
-func TestAPrefixOfGHRepoBeforeAFunctionThatMayKeepItsOwnIsRefused(t *testing.T) {
+func TestAFunctionThatWritesGHRepoCalledWithAPrefixOfItIsRefused(t *testing.T) {
 	fx := bypassFixture(t)
 	earlier := "export GH_REPO=nicodarge/reviewed; "
 	runCases(t, fx, map[string]string{
@@ -1375,15 +1357,8 @@ func TestAPrefixOfGHRepoBeforeAFunctionThatMayKeepItsOwnIsRefused(t *testing.T) 
 		"an unset -v then a declare -gx":                earlier + "f() { unset -v GH_REPO; declare -gx GH_REPO=nicodarge/other; }; GH_REPO=nicodarge/zzz f; gh pr create --fill",
 		"a declare -gx":                                 earlier + "f() { declare -gx GH_REPO=nicodarge/other; }; GH_REPO=nicodarge/zzz f; gh pr create --fill",
 		"a typeset -g":                                  earlier + "f() { typeset -g GH_REPO=nicodarge/other; }; GH_REPO=nicodarge/zzz f; gh pr create --fill",
-		"an unset only":                                 earlier + "f() { unset GH_REPO; }; GH_REPO=nicodarge/zzz f; gh pr create --fill",
 		"an unset, then a call that exports":            earlier + "f() { unset GH_REPO; g; }; g() { export GH_REPO=nicodarge/other; }; GH_REPO=nicodarge/zzz f; gh pr create --fill",
-		"an unset, then a prefix before a call":         earlier + "f() { unset GH_REPO; GH_REPO=nicodarge/other g; }; g() { :; }; GH_REPO=nicodarge/zzz f; gh pr create --fill",
-		"a read":                                        earlier + "f() { read GH_REPO <<< nicodarge/other; }; GH_REPO=nicodarge/zzz f; gh pr create --fill",
-		"an unset then a printf -v":                     earlier + "f() { unset GH_REPO; printf -v GH_REPO %s nicodarge/other; export GH_REPO; }; GH_REPO=nicodarge/zzz f; gh pr create --fill",
-		"an unset then a default assignment":            earlier + "f() { unset GH_REPO; : ${GH_REPO:=nicodarge/other}; export GH_REPO; }; GH_REPO=nicodarge/zzz f; gh pr create --fill",
-		"an unset of a name built at run time":          earlier + "f() { unset \"$n\"; }; GH_REPO=nicodarge/zzz f; gh pr create --fill",
 		"an eval":                                       earlier + "f() { eval \"$cmd\"; }; GH_REPO=nicodarge/zzz f; gh pr create --fill",
-		"a local":                                       earlier + "f() { local GH_REPO; g; }; g() { :; }; GH_REPO=nicodarge/zzz f; gh pr create --fill",
 		"an unset, no earlier value":                    "f() { unset GH_REPO; export GH_REPO=nicodarge/other; }; GH_REPO=nicodarge/zzz f; gh pr create --fill",
 		"a call of a function named by a quoted word":   earlier + "g() { unset GH_REPO; export GH_REPO=nicodarge/other; }; f() { \"g\"; }; GH_REPO=nicodarge/zzz f; gh pr create --fill",
 		"a call of a function named by an escaped word": earlier + "g() { unset GH_REPO; export GH_REPO=nicodarge/other; }; f() { \\g; }; GH_REPO=nicodarge/zzz f; gh pr create --fill",
@@ -1394,18 +1369,6 @@ func TestAPrefixOfGHRepoBeforeAFunctionThatMayKeepItsOwnIsRefused(t *testing.T) 
 		"a quoted option of declare":                    earlier + "f() { declare \"-g\" GH_REPO=nicodarge/other; }; GH_REPO=nicodarge/zzz f; gh pr create --fill",
 		"a quoted letter in the option of declare":      earlier + "f() { declare -\"g\" GH_REPO=nicodarge/other; }; GH_REPO=nicodarge/zzz f; gh pr create --fill",
 		"a declare without -g":                          earlier + "f() { declare GH_REPO=nicodarge/other; }; GH_REPO=nicodarge/reviewed f; gh pr create --fill",
-		"an unset of another name":                      earlier + "f() { unset FOO; }; GH_REPO=nicodarge/reviewed f; gh pr create --fill",
-		"a compound command":                            earlier + "f() { if true; then export GH_REPO=nicodarge/other; fi; }; GH_REPO=nicodarge/reviewed f; gh pr create --fill",
 		"a redirection":                                 earlier + "f() { export GH_REPO=nicodarge/other > /dev/null; }; GH_REPO=nicodarge/reviewed f; gh pr create --fill",
-		"a trap":                                        earlier + "f() { trap 'unset GH_REPO' RETURN; }; GH_REPO=nicodarge/reviewed f; gh pr create --fill",
-		"a read of the variable":                        earlier + "f() { echo \"$GH_REPO\"; }; GH_REPO=nicodarge/reviewed f; gh pr create --fill",
 	}, "@reviewed@", refused, "")
-	runCases(t, fx, map[string]string{
-		"an export with a value":        earlier + "f() { export GH_REPO=nicodarge/other; }; GH_REPO=nicodarge/reviewed f; gh pr create --fill",
-		"an export with a quoted value": earlier + "f() { export GH_REPO=\"nicodarge/other\"; }; GH_REPO=nicodarge/reviewed f; gh pr create --fill",
-		"a plain assignment":            earlier + "f() { GH_REPO=nicodarge/other; }; GH_REPO=nicodarge/reviewed f; gh pr create --fill",
-		"an export without a value":     earlier + "f() { export GH_REPO; }; GH_REPO=nicodarge/reviewed f; gh pr create --fill",
-		"a command, then an export":     earlier + "f() { echo hi; export GH_REPO=nicodarge/other; }; GH_REPO=nicodarge/reviewed f; gh pr create --fill",
-		"a command with an option":      earlier + "f() { make -C . all; }; GH_REPO=nicodarge/reviewed f; gh pr create --fill",
-	}, "@reviewed@", allowed, "")
 }

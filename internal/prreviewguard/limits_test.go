@@ -246,7 +246,23 @@ func TestAGitConfigNameOrFunctionPrefixBesideAPushIsRefused(t *testing.T) {
 		"a prefix of GIT_WORK_TREE before a function, then a pull request": "f() { echo; }; GIT_WORK_TREE=. f; gh pr create --fill",
 		"an indirect default assignment beside a push":                     "n=FOO; : ${!n:=x}; git push origin feat_x",
 		"an indirect default assignment beside an echoed push word":        "n=FOO; : ${!n:=x}; echo push",
-		"a function that only reads GH_REPO, called with a prefix of it":   "export GH_REPO=nicodarge/reviewed; f() { echo \"$GH_REPO\"; }; GH_REPO=nicodarge/reviewed f; gh pr create --fill",
-		"a function that calls another, called with a prefix of GH_REPO":   "export GH_REPO=nicodarge/reviewed; g() { :; }; f() { g; }; GH_REPO=nicodarge/reviewed f; gh pr create --fill",
 	}, "@reviewed@", refused, "")
+}
+
+// TestAFunctionThatSetsGHRepoCalledWithAPrefixOfItStaysRefused pins the over-refusals production already had:
+// bash restores the variable a prefix assignment set once the function returns, but the guard keeps the
+// value the function wrote.
+func TestAFunctionThatSetsGHRepoCalledWithAPrefixOfItStaysRefused(t *testing.T) {
+	fx := behaviourFixture(t)
+	earlier := "export GH_REPO=nicodarge/reviewed; "
+	runCases(t, fx, map[string]string{
+		"an export of another repository":                      earlier + "f() { export GH_REPO=nicodarge/other; }; GH_REPO=nicodarge/zzz f; gh pr create --fill",
+		"an export of another repository, the prefix the same": earlier + "f() { export GH_REPO=nicodarge/other; }; GH_REPO=nicodarge/other f; gh pr create --fill",
+		"an export of a quoted value":                          earlier + "f() { export GH_REPO=\"nicodarge/other\"; }; GH_REPO=nicodarge/zzz f; gh pr create --fill",
+		"a plain assignment":                                   earlier + "f() { GH_REPO=nicodarge/other; }; GH_REPO=nicodarge/zzz f; gh pr create --fill",
+		"a plain assignment and an export":                     earlier + "f() { GH_REPO=nicodarge/other; export GH_REPO; }; GH_REPO=nicodarge/zzz f; gh pr create --fill",
+		"a command, then an export":                            earlier + "f() { echo hi; export GH_REPO=nicodarge/other; }; GH_REPO=nicodarge/reviewed f; gh pr create --fill",
+		"an assignment, the clone's own prefix":                earlier + "f() { GH_REPO=nicodarge/other; }; GH_REPO=nicodarge/reviewed f; gh pr create --fill",
+		"an assignment, no earlier repository":                 "f() { GH_REPO=nicodarge/zzz; }; GH_REPO=nicodarge/other f; gh pr create --fill",
+	}, "@reviewed@", refused, "runs in the clone of")
 }

@@ -2,7 +2,6 @@ package prreviewguard
 
 import (
 	"fmt"
-	"regexp"
 	"strings"
 	"time"
 
@@ -515,115 +514,13 @@ func (k *walker) funcDecl(c *syntax.FuncDecl, st *state) {
 
 // callFuncWith calls a function with the assignments in front of the call in effect: they last for the
 // call. The flags they set stay on the state afterwards, since they cannot be told from what the function
-// set itself; that can refuse a later push the assignment never reached. GH_REPO is restored to its value
-// before the call, as bash restores a variable the prefix set, only for a function that cannot do anything
-// else to it (ghRepoRestorable); any other function is refused as unreadable beside a pull request.
+// set itself; that can refuse a later push the assignment never reached. A prefix assignment of GH_REPO is
+// not applied: the function is read with the GH_REPO the shell had, and what it writes stays.
 func (k *walker) callFuncWith(def funcDef, env *envFx, st *state) {
-	before := *st
-	fold(env, st)
+	folded := *env
+	folded.ghRepoSet = false
+	fold(&folded, st)
 	k.callFunc(def, st)
-	if env.ghRepoSet {
-		if k.a.prCreateMentioned && !k.ghRepoRestorable(def) {
-			giveUp("a function that may leave GH_REPO other than the value it had before a call that sets GH_REPO")
-		}
-		st.ghRepo, st.ghRepoSet = before.ghRepo, before.ghRepoSet
-	}
-}
-
-var ghRepoPlain = regexp.MustCompile(`^[A-Za-z0-9_./:@%+,=-]+$`)
-
-// ghRepoLiteral returns the text of a word that is one literal, bare or in quotes, of letters, digits and
-// `_ . / : @ % + , = -`, and "" for any other word.
-func ghRepoLiteral(w *syntax.Word) string {
-	if w == nil || len(w.Parts) != 1 {
-		return ""
-	}
-	text := ""
-	switch p := w.Parts[0].(type) {
-	case *syntax.Lit:
-		text = p.Value
-	case *syntax.SglQuoted:
-		if !p.Dollar {
-			text = p.Value
-		}
-	case *syntax.DblQuoted:
-		if len(p.Parts) == 1 {
-			if lit, ok := p.Parts[0].(*syntax.Lit); ok {
-				text = lit.Value
-			}
-		}
-	}
-	if !ghRepoPlain.MatchString(text) {
-		return ""
-	}
-	return text
-}
-
-// ghRepoAssigners are the builtins that may write a variable by name.
-var ghRepoAssigners = setOf("unset", "local", "declare", "typeset", "readonly", "read", "mapfile", "readarray", "getopts",
-	"printf", "eval", "source", ".", "trap", "builtin", "command", "exec", "let", "alias", "unalias", "set", "shift", "wait",
-	"hash", "enable", "export", "coproc")
-
-// ghRepoRestorable is true only for a function whose whole body is a list of statements that cannot leave
-// GH_REPO other than bash restores it after a call that set it: `GH_REPO=<literal>`, `export GH_REPO=<literal>`,
-// `export GH_REPO`, other plain assignments and exports, and ordinary commands whose every word is a plain
-// literal that does not name GH_REPO, is not a function or an alias and is not a builtin that writes a variable.
-// Anything else (a call to a function, a compound command, a redirection, a word with a quote, an escape, a
-// glob or an expansion in it) is not.
-func (k *walker) ghRepoRestorable(def funcDef) bool {
-	stmts := []*syntax.Stmt{def.body}
-	if block, ok := def.body.Cmd.(*syntax.Block); ok && len(def.body.Redirs) == 0 {
-		stmts = block.Stmts
-	}
-	for _, s := range stmts {
-		if s.Negated || s.Background || s.Coprocess || len(s.Redirs) > 0 {
-			return false
-		}
-		switch c := s.Cmd.(type) {
-		case *syntax.CallExpr:
-			if !ghRepoPlainAssigns(c.Assigns) {
-				return false
-			}
-			for index, arg := range c.Args {
-				text := ghRepoLiteral(arg)
-				if text == "" || strings.Contains(text, "GH_REPO") {
-					return false
-				}
-				if index > 0 {
-					continue
-				}
-				_, isFunc := k.a.funcs[text]
-				_, isAlias := k.a.aliases[text]
-				if isFunc || isAlias || ghRepoAssigners[text] {
-					return false
-				}
-			}
-		case *syntax.DeclClause:
-			if c.Variant.Value != "export" || !ghRepoPlainAssigns(c.Args) {
-				return false
-			}
-			for _, as := range c.Args {
-				if as.Name == nil {
-					return false
-				}
-			}
-		default:
-			return false
-		}
-	}
-	return true
-}
-
-func ghRepoPlainAssigns(assigns []*syntax.Assign) bool {
-	for _, as := range assigns {
-		if as.Array != nil || as.Index != nil || as.Append {
-			return false
-		}
-		if as.Value != nil && ghRepoLiteral(as.Value) == "" {
-			return false
-		}
-	}
-	return true
 }
 
 func (k *walker) callFunc(def funcDef, st *state) {
