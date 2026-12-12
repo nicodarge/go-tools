@@ -14,7 +14,7 @@ func (k *walker) simple(words []string, env *envFx, st *state, s *syntax.Stmt) b
 		return k.simple(words[1:], env, st, s)
 	}
 	first := baseName(words[0])
-	if first == "trap" || ((first == "builtin" || first == "command") && firstOperand(words[1:]) == "trap") {
+	if runsTrap(words) {
 		k.a.trapMentioned = true
 	}
 	if def, ok := k.a.funcs[words[0]]; ok {
@@ -41,6 +41,7 @@ func (k *walker) simple(words []string, env *envFx, st *state, s *syntax.Stmt) b
 		assignsClaudeCode(words[1:], st)
 		for _, w := range words[1:] {
 			k.homeUnseen(w, st, nil)
+			k.bindsUnknown(w, st)
 		}
 		return false
 	case "printf":
@@ -49,6 +50,7 @@ func (k *walker) simple(words []string, env *envFx, st *state, s *syntax.Stmt) b
 		}
 		if len(words) > 2 && words[1] == "-v" {
 			k.homeUnseen(words[2], st, nil)
+			k.bindsUnknown(words[2], st)
 		}
 		return false
 	case "set":
@@ -69,10 +71,16 @@ func (k *walker) simple(words []string, env *envFx, st *state, s *syntax.Stmt) b
 		return true
 	case "eval":
 		k.hiddenCall(st, env)
+		for _, w := range words[1:] {
+			if hasDyn(w) {
+				k.a.trapUnread = true
+			}
+		}
 		k.eval(words, env, st)
 		return false
 	case "source", ".":
 		k.hiddenCall(st, env)
+		k.a.trapUnread = true
 		if len(words) > 1 && (k.procSubstitution(words[1]) || (stdinLike(words[1]) && st.piped && !hasStdinRedirect(s))) {
 			giveUp("source of a script it reads from a pipe or a process substitution")
 		}
@@ -380,6 +388,9 @@ func (k *walker) shell(words []string, env *envFx, st *state, s *syntax.Stmt) {
 				return
 			}
 		}
+	}
+	if _, found := shellScript(words); found {
+		k.a.trapUnread = true
 	}
 	if script, found := shellScript(words); found && k.procSubstitution(script) {
 		giveUp("a shell that runs a script it reads from a process substitution")

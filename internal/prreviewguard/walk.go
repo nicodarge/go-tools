@@ -97,6 +97,8 @@ type analysis struct {
 	ghRepoMentioned   bool
 	callMentioned     bool
 	trapMentioned     bool
+	trapUnread        bool
+	trapText          bool
 	integerMentioned  bool
 	namerefs          map[string]bool
 	homeNamed         map[string]bool
@@ -332,6 +334,14 @@ func (k *walker) subs(node syntax.Node, st *state) {
 		case *syntax.Assign:
 			if x.Index != nil {
 				k.arithmeticHome(x.Index, st)
+			}
+		case *syntax.ArrayElem:
+			if x.Index != nil {
+				k.arithmeticHome(x.Index, st)
+			}
+		case *syntax.UnaryTest:
+			if x.Op == syntax.TsVarSet || x.Op == syntax.TsRefVar {
+				k.testedSubscript(x.X, st)
 			}
 		case *syntax.BinaryTest:
 			switch x.Op {
@@ -654,6 +664,9 @@ func (k *walker) decl(c *syntax.DeclClause, st *state) {
 		switch {
 		case arg.Name == nil:
 			word := k.word(arg.Value)
+			if strings.IndexByte(word, '[') > 0 {
+				k.homeUnseen(word, st, scoped)
+			}
 			if name, value, ok := splitAssignment(word); ok {
 				// the parser keeps a quoted `NAME=value` as a plain word, but the shell assigns it.
 				scoped.note(name, value)

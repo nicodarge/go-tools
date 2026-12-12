@@ -175,10 +175,51 @@ func (k *walker) hiddenCall(st *state, env *envFx) {
 // (`unset`, `env -u`, `read`, `printf -v`, a `for` loop).
 func (k *walker) homeUnseen(name string, st *state, env *envFx) {
 	if index := strings.IndexByte(name, '['); index > 0 {
+		k.subscriptHome(name[index:], st, env)
 		name = name[:index]
 	}
 	if k.a.callMentioned && (homeVars[name] || hasDyn(name)) {
 		k.hide(k.a.raw(name)+" is removed or given a value this hook does not read, which hides the global git configuration (and the hooks it sets) of the push", st, env)
+	}
+}
+
+// subscriptHome reads the subscript of a name the shell evaluates as arithmetic (`read 'a[HOME=3]'`,
+// `declare 'a[HOME=3]=1'`, `printf -v 'a[HOME=3]' 1`, `unset 'a[HOME=3]'`): a name in it may be assigned,
+// and a run-time word with an assignment in it may name one.
+func (k *walker) subscriptHome(text string, st *state, env *envFx) {
+	depth := 0
+scan:
+	for position, r := range text {
+		switch r {
+		case '[':
+			depth++
+		case ']':
+			depth--
+			if depth == 0 {
+				text = text[:position+1]
+				break scan
+			}
+		}
+	}
+	for _, name := range arithmeticName.FindAllString(k.a.raw(text), -1) {
+		if homeVars[name] {
+			k.homeUnseen(name, st, env)
+		}
+	}
+	if raw := k.a.raw(text); (hasDyn(text) || strings.Contains(raw, "$")) && strings.Contains(raw, "=") {
+		k.homeUnseen("HOME", st, env)
+	}
+}
+
+// testedSubscript reads the subscript of the name `[[ -v name[...] ]]` tests: the name itself is not
+// written, its subscript is evaluated.
+func (k *walker) testedSubscript(node syntax.Node, st *state) {
+	start, end := int(node.Pos().Offset()), int(node.End().Offset())
+	if start < 0 || start > end || end > len(k.src) {
+		return
+	}
+	if text := k.src[start:end]; strings.IndexByte(text, '[') > 0 {
+		k.subscriptHome(text[strings.IndexByte(text, '['):], st, nil)
 	}
 }
 
@@ -189,6 +230,9 @@ func (k *walker) homeUnseen(name string, st *state, env *envFx) {
 // /dev/null is known to be empty, and only for the variables that name a file (a HOME there leaves git
 // without a global configuration, and so without its hooks path). The command that runs next is judged.
 func (k *walker) hiddenAssign(name string, appended bool, value string, w *syntax.Word, st *state, env *envFx) {
+	if strings.IndexByte(name, '[') > 0 {
+		k.homeUnseen(name, st, env)
+	}
 	if name == "PROMPT_COMMAND" {
 		k.a.trapMentioned = true
 	}
@@ -239,10 +283,33 @@ func (k *walker) configCommand(key, value string, st *state, env *envFx) {
 	k.script(text, inherit(st, env, false))
 }
 
+// trapWord is the text of a trap or of the variable bash runs before each prompt; the walk reads one as a
+// command, and falls back to the text only when it meets a script it cannot read (a file sourced or run
+// by a shell, an eval of a run-time word), which may set the trap itself.
+var trapWord = regexp.MustCompile(`\b(?:trap|PROMPT_COMMAND)\b`)
+
+// runsTrap is true for a command that sets a trap, through any chain of `builtin` and `command` with their
+// options.
+func runsTrap(words []string) bool {
+	for position := 0; position < len(words); position++ {
+		switch baseName(words[position]) {
+		case "trap":
+			return true
+		case "builtin", "command":
+			for position+1 < len(words) && strings.HasPrefix(words[position+1], "-") {
+				position++
+			}
+		default:
+			return false
+		}
+	}
+	return false
+}
+
 // trapped adds, at the end of the command, the hit of a hidden state a trap or PROMPT_COMMAND may run
 // under: the commands they hold run after the assignment, in a directory the hook does not follow.
 func (k *walker) trapped() {
-	if k.a.trapMentioned && k.a.hiddenReason != "" {
+	if (k.a.trapMentioned || (k.a.trapUnread && k.a.trapText)) && k.a.hiddenReason != "" {
 		k.a.add(&hit{action: actionBypass, argv: []string{"hidden", "trap"}, ours: k.a.ourMentioned, reason: k.a.hiddenReason}, "", false)
 	}
 }
@@ -254,6 +321,7 @@ func (k *walker) arithmeticHome(node syntax.Node, st *state) {
 	if node == nil {
 		return
 	}
+	k.runTimeWrite(node, st)
 	syntax.Walk(node, func(n syntax.Node) bool {
 		switch x := n.(type) {
 		case *syntax.ParamExp:
@@ -267,6 +335,42 @@ func (k *walker) arithmeticHome(node syntax.Node, st *state) {
 	})
 }
 
+// runTimeWrite hides the hooks of a push when an expansion in an arithmetic expression forms the name of
+// what the expression assigns (`x=HOME; let "$x=1"`, `((${x}ME=1))`): the expression is read with each
+// expansion replaced by a mark, and a mark that begins or ends a name, or is the name, written to, counts.
+func (k *walker) runTimeWrite(node syntax.Node, st *state) {
+	start, end := int(node.Pos().Offset()), int(node.End().Offset())
+	if start < 0 || start > end || end > len(k.src) {
+		return
+	}
+	var spans [][2]int
+	syntax.Walk(node, func(n syntax.Node) bool {
+		switch n.(type) {
+		case *syntax.ParamExp, *syntax.CmdSubst:
+			spans = append(spans, [2]int{int(n.Pos().Offset()), int(n.End().Offset())})
+			return false
+		}
+		return true
+	})
+	if len(spans) == 0 {
+		return
+	}
+	var text strings.Builder
+	at := start
+	for _, span := range spans {
+		if span[0] < at || span[1] > end {
+			continue
+		}
+		text.WriteString(k.src[at:span[0]])
+		text.WriteByte(1)
+		at = span[1]
+	}
+	text.WriteString(k.src[at:end])
+	if runTimeName.MatchString(text.String()) {
+		k.homeUnseen("HOME", st, nil)
+	}
+}
+
 // namesInArithmetic reads the names in a text an arithmetic evaluation reads (`let "HOME=1"`, `a[HOME=1]`).
 func (k *walker) namesInArithmetic(text string, st *state) {
 	for _, name := range arithmeticName.FindAllString(text, -1) {
@@ -275,8 +379,9 @@ func (k *walker) namesInArithmetic(text string, st *state) {
 }
 
 var (
+	runTimeName     = regexp.MustCompile(`(?:\x01[A-Za-z0-9_]*|[A-Za-z0-9_]+\x01)\s*(?:\[[^\]]*\])?\s*(?:\+\+|--|(?:[-+*/%&|^]|<<|>>)?=(?:[^=]|$))|(?:\+\+|--)\s*\x01`)
 	arithmeticName  = regexp.MustCompile(`[A-Za-z_][A-Za-z0-9_]*`)
-	integerDecl     = regexp.MustCompile(`\b(?:declare|typeset|local)\s+(?:-[A-Za-z]+\s+)*-[A-Za-z]*i|\binteger\b`)
+	integerDecl     = regexp.MustCompile(`\b(?:declare|typeset|local)\s+(?:-[A-Za-z]+\s+)*-[A-Za-z]*i|(?m:^|[;&|({])\s*integer\b`)
 	arithmeticWrite = regexp.MustCompile(`(?:(?:\+\+|--)\s*(?:HOME|XDG_CONFIG_HOME)\b|\b(?:HOME|XDG_CONFIG_HOME)(?:\[[^\]]*\])?\s*(?:\+\+|--|(?:[-+*/%&|^]|<<|>>)?=(?:[^=]|$)))`)
 )
 
@@ -318,9 +423,30 @@ func (k *walker) namerefHome(words []string, st *state, env *envFx) {
 	}
 }
 
+// bindsUnknown notes a name that `read` or `printf -v` gives a value the guard does not read: a nameref
+// bound to it may be bound to HOME (`declare -n r; read r <<< HOME; r=/x`), and one declared after it may
+// be too.
+func (k *walker) bindsUnknown(name string, st *state) {
+	if strings.HasPrefix(name, "-") || strings.IndexByte(name, '[') > 0 {
+		return
+	}
+	if k.a.namerefs[name] {
+		k.homeUnseen("HOME", st, nil)
+	}
+	if k.a.homeNamed == nil {
+		k.a.homeNamed = map[string]bool{}
+	}
+	k.a.homeNamed[name] = true
+}
+
 // namedHome is true for a text that is the name HOME or XDG_CONFIG_HOME.
 func namedHome(text string) bool {
 	if index := strings.IndexByte(text, '['); index > 0 {
+		for _, name := range arithmeticName.FindAllString(text[index:], -1) {
+			if homeVars[name] {
+				return true
+			}
+		}
 		text = text[:index]
 	}
 	return homeVars[strings.TrimSpace(text)]
