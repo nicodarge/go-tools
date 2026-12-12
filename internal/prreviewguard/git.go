@@ -182,6 +182,9 @@ func (k *walker) gitHit(args []string, st *state, env *envFx) (h *hit, cwd strin
 	if hiddenReason == "" {
 		hiddenReason = st.hidden
 	}
+	if hiddenReason == "" {
+		hiddenReason = k.a.textRule
+	}
 	if hiddenReason != "" {
 		reasons = append(reasons, hiddenReason)
 	}

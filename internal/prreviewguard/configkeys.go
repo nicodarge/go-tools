@@ -102,8 +102,8 @@ func selfReferencing(flat string) bool {
 
 // configHomeTouched is true for a text that names HOME or XDG_CONFIG_HOME and spells a push or the opening
 // of a pull request: git reads the global configuration, and the hooks path it holds, from there.
-func configHomeTouched(flat string) bool {
-	return homeWord.MatchString(flat) && (wordPush.MatchString(flat) || wordSendPack.MatchString(flat) || mentionsOpening(flat))
+func configHomeTouched(flat, command string) bool {
+	return (homeWord.MatchString(flat) || homeWord.MatchString(command)) && (wordPush.MatchString(flat) || wordSendPack.MatchString(flat) || mentionsOpening(flat))
 }
 
 // itself is true for a value of HOME or XDG_CONFIG_HOME, or of another variable, that leaves it as it is,
@@ -164,6 +164,9 @@ func (k *walker) hiddenCall(st *state, env *envFx) {
 	reason := env.hidden
 	if reason == "" {
 		reason = st.hidden
+	}
+	if reason == "" {
+		reason = k.a.textRule
 	}
 	if reason != "" {
 		k.a.add(&hit{action: actionBypass, argv: []string{"hidden"}, ours: k.a.ourMentioned, reason: reason}, st.cwd, st.cwdKnown && !st.gitDir && !env.gitDir)
@@ -245,9 +248,11 @@ func (k *walker) hiddenAssign(name string, appended bool, value string, w *synta
 	if k.a.namerefs[name] && (hasDyn(value) || namedHome(k.a.raw(value))) {
 		k.homeUnseen("HOME", st, env)
 	}
-	if k.a.integerMentioned || k.a.arithmeticText {
-		if arithmeticWrite.MatchString(k.a.raw(value)) {
+	if (k.a.integerMentioned || k.a.arithmeticText) && arithmeticWrite.MatchString(k.a.raw(value)) {
+		if k.a.integerMentioned {
 			k.homeUnseen("HOME", st, env)
+		} else {
+			k.textWritesHome(st, env)
 		}
 	}
 	if k.a.integerMentioned {
@@ -322,7 +327,7 @@ func unwrapBuiltins(words []string) []string {
 	position := 0
 	for position < len(words) && (words[position] == "builtin" || words[position] == "command") {
 		position++
-		for position < len(words) && (words[position] == "-p" || words[position] == "--") {
+		for position < len(words) && (words[position] == "--" || wrapperP.MatchString(words[position])) {
 			position++
 		}
 		if position >= len(words) || strings.HasPrefix(words[position], "-") || hasDyn(words[position]) || strings.ContainsAny(words[position], "*?[{~") {
@@ -335,8 +340,11 @@ func unwrapBuiltins(words []string) []string {
 	return words[position:]
 }
 
+// wrapperP is the option `-p` of `command`, which bash accepts repeated (`-pp`).
 // shellBuiltins are the builtins that simple reads for what they change in the shell (`builtin cd`, `command
 // source`): a command behind `builtin` or `command` that is not one stays on the wrapper path.
+var wrapperP = regexp.MustCompile(`^-p+$`)
+
 var shellBuiltins = setOf("cd", "pushd", "popd", "unset", "read", "mapfile", "readarray", "getopts", "printf", "set", "shopt", "alias", "trap", "eval", "source", ".", "let")
 
 // arithmeticContext is a command that holds an arithmetic evaluation or an indirection, where a text such
@@ -349,10 +357,20 @@ var arithmeticContext = regexp.MustCompile(`\(\(|\(\s*\[|\$\[|\blet\b|\s-(?:eq|n
 // write of HOME in its text, it may be the file that writes it.
 func (k *walker) unreadScript(st *state, env *envFx) {
 	k.a.trapUnread = true
-	if k.a.homeWriteText {
-		k.homeUnseen("HOME", st, env)
+	if k.a.homeWriteText || k.a.homeBare {
+		k.textWritesHome(st, nil)
 	}
 }
+
+// textWritesHome hides the state of a command that spells a push or a pull request open and a text that
+// something it runs may evaluate as an assignment of the home: its cause is the text, not a command.
+func (k *walker) textWritesHome(st *state, env *envFx) {
+	if k.a.callMentioned {
+		k.hide(textReason, st, env)
+	}
+}
+
+const textReason = "the text of the command spells HOME or XDG_CONFIG_HOME (an assignment such as `HOME=` beside an arithmetic token, or the bare name beside a script this hook cannot read), which something it runs may evaluate or write, and that hides the global git configuration (and the hooks it sets) of the push; do not spell it in this command"
 
 // arithmeticWord reads a resolved word the shell evaluates as arithmetic (a word of `let`, the value of an
 // integer variable): with names, a bare HOME or XDG_CONFIG_HOME in it may be assigned; always, an
@@ -391,8 +409,12 @@ func (k *walker) testedOperands(words []string, st *state) {
 // trapped adds, at the end of the command, the hit of a hidden state a trap or PROMPT_COMMAND may run
 // under: the commands they hold run after the assignment, in a directory the hook does not follow.
 func (k *walker) trapped() {
-	if (k.a.trapMentioned || (k.a.trapUnread && k.a.trapText)) && k.a.hiddenReason != "" {
-		k.a.add(&hit{action: actionBypass, argv: []string{"hidden", "trap"}, ours: k.a.ourMentioned, reason: k.a.hiddenReason}, "", false)
+	reason := k.a.hiddenReason
+	if reason == "" {
+		reason = k.a.textRule
+	}
+	if (k.a.trapMentioned || (k.a.trapUnread && k.a.trapText)) && reason != "" {
+		k.a.add(&hit{action: actionBypass, argv: []string{"hidden", "trap"}, ours: k.a.ourMentioned, reason: reason}, "", false)
 	}
 }
 
@@ -463,8 +485,8 @@ func (k *walker) namesInArithmetic(text string, st *state) {
 var (
 	runTimeName     = regexp.MustCompile(`(?:\x01[A-Za-z0-9_]*|[A-Za-z0-9_]+\x01)\s*(?:\[[^\]]*\])?\s*(?:\+\+|--|(?:[-+*/%&|^]|<<|>>)?=(?:[^=]|$))|(?:\+\+|--)\s*\x01`)
 	arithmeticName  = regexp.MustCompile(`[A-Za-z_][A-Za-z0-9_]*`)
-	integerDecl     = regexp.MustCompile(`\b(?:declare|typeset|local)\s+(?:-[A-Za-z]+\s+)*-[A-Za-z]*i|(?m:^|[;&|({])\s*integer\b`)
-	arithmeticWrite = regexp.MustCompile(`(?:(?:\+\+|--)\s*(?:HOME|XDG_CONFIG_HOME)\b|\b(?:HOME|XDG_CONFIG_HOME)(?:\[[^\]]*\])?\s*(?:\+\+|--|(?:[-+*/%&|^]|<<|>>)?=(?:[^=]|$)))`)
+	integerDecl     = regexp.MustCompile(`\b(?:declare|typeset|local)\s+(?:-\S+\s+)*-\S*i|\b(?:declare|typeset|local)\s+(?:-\S+\s+)*-\S*[$\x60]|\b(?:declare|typeset|local)\s+(?:-\S+\s+)*[\"\x27]?\$|(?m:^|[;&|({])\s*integer\b`)
+	arithmeticWrite = regexp.MustCompile(`(?:(?:\+\+|--)\s*(?:HOME|XDG_CONFIG_HOME)\b|\b(?:HOME|XDG_CONFIG_HOME)(?:\[[^\n]*\])?\s*(?:\+\+|--|(?:[-+*/%&|^]|<<|>>)?=(?:[^=]|$)))`)
 )
 
 // namerefHome hides the hooks of a push when `declare -n r=HOME` makes a name of the variable that a later

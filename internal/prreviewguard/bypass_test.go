@@ -1280,7 +1280,6 @@ func TestArithmeticAndNamedWritesOfTheHomeAreRead(t *testing.T) {
 		"an integer variable":         "declare -i x; x=HOME=1; git push origin feat",
 		"an integer declared valued":  "declare -i x=HOME=1; git push origin feat",
 		"an integer increment":        "declare -i x; x=HOME++; git push origin feat",
-		"integer":                     "integer x; x=HOME=1; git push origin feat",
 		"a nameref bound after":       "r=HOME; declare -n r; r=@tmp@; git push origin feat",
 		"a nameref assigned after":    "declare -n r; r=HOME; r=@tmp@; git push origin feat",
 		"a nameref, then an unset":    "declare -n r=HOME; unset r; git push origin feat",
@@ -1488,5 +1487,51 @@ func TestAnArithmeticWordThatWritesTheHomeIsRead(t *testing.T) {
 		"a file that writes none":  "printf 'x\\n' > t.sh; . ./t.sh; git push origin feat",
 		"a text of another name":   "x='NOME=1'; ((x)); git push origin feat",
 		"an equality in a message": "git commit -m 'HOME=1 is a name'; git push origin feat",
+	}, "@unreviewed@", allowed, "")
+}
+
+// TestARepeatedOptionNestedBracketsAndARunTimeIntegerOptionAreRead pins `command -pp` (bash accepts the
+// option repeated), a subscript that holds a subscript in a text evaluated as arithmetic, and an integer
+// attribute given through an option built at run time.
+func TestARepeatedOptionNestedBracketsAndARunTimeIntegerOptionAreRead(t *testing.T) {
+	fx := bypassFixture(t)
+	runCases(t, fx, map[string]string{
+		"-pp":                   "command -pp unset HOME; git push origin feat",
+		"-ppp":                  "command -ppp unset HOME; git push origin feat",
+		"-p quoted in part":     "command -p'p' unset HOME; git push origin feat",
+		"-pp quoted":            "command '-pp' unset HOME; git push origin feat",
+		"-p -pp":                "command -p -pp unset HOME; git push origin feat",
+		"-pp --":                "command -pp -- unset HOME; git push origin feat",
+		"builtin command -pp":   "builtin command -pp unset HOME; git push origin feat",
+		"command -pp builtin":   "command -pp builtin unset HOME; git push origin feat",
+		"-pp from a variable":   "o=-pp; command $o unset HOME; git push origin feat",
+		"-pp read at run time":  "read o <<< -pp; command $o unset HOME; git push origin feat",
+		"nested, arithmetic":    "x='HOME[a[1]]=1'; ((x)); git push origin feat",
+		"nested, expansion":     "x='HOME[a[1]]=1'; echo $((x)); git push origin feat",
+		"nested, integer":       "declare -i x; x=HOME[a[1]]=1; git push origin feat",
+		"nested, let":           "x='HOME[a[1]]=1'; let x; git push origin feat",
+		"nested, test":          "x='HOME[a[1]]=1'; [[ $x -eq 1 ]]; git push origin feat",
+		"nested, indirection":   "x='a[HOME[b[0]]=1]'; echo ${!x}; git push origin feat",
+		"nested, a file":        "printf 'HOME[a[1]]=@tmp@\\n' > t.sh; . ./t.sh; git push origin feat",
+		"an option from a name": "o=i; declare -$o x; x=HOME=1; git push origin feat",
+		"an option, a part":     "o=i; declare -${o}i x; x=HOME=1; git push origin feat",
+		"an option, typeset":    "o=i; typeset -$o x; x=HOME=1; git push origin feat",
+		"an option, local":      "o=i; f() { local -$o x; x=HOME=1; }; f; git push origin feat",
+		"an option word":        "o=-i; declare $o x; x=HOME=1; git push origin feat",
+		"an option and a value": "o=i; declare -$o x=HOME=1; git push origin feat",
+		"an option read":        "read o <<< i; declare -$o x; x=HOME=1; git push origin feat",
+		"a bare name in a file": "printf 'unset HOME\\n' > t.sh; . ./t.sh; git push origin feat",
+		"a bare name, read":     "printf 'read HOME <<< x\\n' > t.sh; source ./t.sh; git push origin feat",
+	}, "@unreviewed@", refused, "")
+	runCases(t, fx, map[string]string{
+		"a cause in the text": "x='HOME=1'; ((x)); git push origin feat",
+		"integer":             "integer x; x=HOME=1; git push origin feat",
+	}, "@unreviewed@", refused, "the text of the command spells HOME")
+	runCases(t, fx, map[string]string{
+		"a nested subscript of another": "x='NAME[a[1]]=1'; ((x)); git push origin feat",
+		"an option of another":          "o=r; declare -$o x; x=HOME; git push origin feat",
+		"a file, another name":          "printf 'unset NAME\\n' > t.sh; . ./t.sh; git push origin feat",
+		"-p of another":                 "command -p ls; git push origin feat",
+		"-v after -pp":                  "command -pp -v trap; git push origin feat",
 	}, "@unreviewed@", allowed, "")
 }

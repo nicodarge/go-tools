@@ -99,6 +99,8 @@ type analysis struct {
 	trapMentioned     bool
 	trapUnread        bool
 	homeWriteText     bool
+	homeBare          bool
+	textRule          string
 	arithmeticText    bool
 	trapText          bool
 	integerMentioned  bool

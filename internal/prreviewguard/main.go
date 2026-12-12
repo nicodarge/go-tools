@@ -270,8 +270,9 @@ func (r *runner) analyze(command, sessionCwd string) (entries []entry, reason st
 	a.integerMentioned = integerDecl.MatchString(spelled)
 	st := state{cwd: sessionCwd, cwdKnown: true}
 	a.arithmeticText = arithmeticContext.MatchString(spelled)
+	a.homeBare = homeWord.MatchString(spelled) || homeWord.MatchString(command)
 	if a.callMentioned && a.homeWriteText && a.arithmeticText {
-		root.homeUnseen("HOME", &st, nil)
+		a.textRule = textReason
 	}
 	root.stmtList(file.Stmts, &st)
 	root.trapped()
