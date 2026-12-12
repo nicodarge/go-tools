@@ -1,6 +1,7 @@
 package prreviewguard
 
 import (
+	"regexp"
 	"sort"
 	"strings"
 	"unicode/utf8"
@@ -8,10 +9,14 @@ import (
 	"mvdan.cc/sh/v3/syntax"
 )
 
-// simple reads one command whose words are resolved; it reports a command that cannot fail.
+// simple reads one command whose words are resolved; it reports a command that cannot fail. A leading `--`
+// is the end of the options of `time`, which the parser takes for the command.
 func (k *walker) simple(words []string, quoted []bool, env *envFx, st *state, s *syntax.Stmt) bool {
 	if len(words) > 1 && assignment.MatchString(words[0]) {
 		env.noteWord(words[0])
+		return k.simple(words[1:], tailOf(quoted), env, st, s)
+	}
+	if len(words) > 1 && words[0] == "--" {
 		return k.simple(words[1:], tailOf(quoted), env, st, s)
 	}
 	first := baseName(words[0])
@@ -207,20 +212,38 @@ func (k *walker) expandAlias(name, text string, args []string, quoted []bool, en
 	var sb strings.Builder
 	expanded, next := k.aliasValue(text, map[string]bool{name: true})
 	sb.WriteString(expanded)
+	afterTime := false
 	for i, w := range args {
 		sb.WriteByte(' ')
 		keep := i < len(quoted) && quoted[i]
-		if next && !hasDyn(w) {
-			if expansion, again, ok := k.aliasWord(w, nil); ok {
+		dyn := hasDyn(w)
+		if next != nextNone && !dyn {
+			if expansion, more, ok := k.aliasWord(w, nil); ok {
 				sb.WriteString(expansion)
-				next = again
+				next, afterTime = more, false
+				continue
+			}
+		}
+		if next != nextNone && !dyn && !keep {
+			switch {
+			case next >= nextAssign && rawAssignment.MatchString(w):
+				sb.WriteString(w)
+				next, afterTime = nextAssign, false
+				continue
+			case next == nextCommand && (w == "time" || w == "!"):
+				sb.WriteString(w)
+				afterTime = w == "time"
+				continue
+			case next == nextCommand && afterTime && (w == "-p" || w == "--"):
+				sb.WriteString(w)
 				continue
 			}
 		}
 		if !keep {
-			next = false
+			next = nextNone
 		}
-		if hasDyn(w) {
+		afterTime = false
+		if dyn {
 			sb.WriteString(k.a.raw(w))
 		} else {
 			sb.WriteString(shellQuote(w))
@@ -231,18 +254,34 @@ func (k *walker) expandAlias(name, text string, args []string, quoted []bool, en
 	k.runInShell(sb.String(), env, st)
 }
 
+// aliasNext says how bash reads the word after an alias value. The word is looked up as an alias in every
+// state but nextNone; in nextAssign an assignment word before it leaves it so, and in nextCommand `time` and
+// `!` do as well.
+type aliasNext int
+
+const (
+	nextNone aliasNext = iota
+	nextAlias
+	nextAssign
+	nextCommand
+)
+
+// rawAssignment is an assignment word that can be written back unquoted without changing how a shell reads
+// the text.
+var rawAssignment = regexp.MustCompile(`^[A-Za-z_][A-Za-z0-9_]*(?:\[[A-Za-z0-9_]+\])?\+?=[^\s;&|()<>'"\\$` + "`" + `{}]*$`)
+
 // endsInBlank is true for a value after which bash also expands the next word: it ends in a space or a
 // tab, never a newline.
 func endsInBlank(text string) bool {
 	return strings.HasSuffix(text, " ") || strings.HasSuffix(text, "\t")
 }
 
-// aliasWord is what bash puts in place of the word w when it is looked up as an alias, and whether the
-// word after it is looked up too. An alias being expanded in the same chain is left as it is.
-func (k *walker) aliasWord(w string, active map[string]bool) (expansion string, again, ok bool) {
+// aliasWord is what bash puts in place of the word w when it is looked up as an alias, and how the word
+// after it is read. An alias being expanded in the same chain is left as it is.
+func (k *walker) aliasWord(w string, active map[string]bool) (expansion string, next aliasNext, ok bool) {
 	value, found := k.a.aliases[w]
 	if !found || active[w] {
-		return "", false, false
+		return "", nextNone, false
 	}
 	k.tick()
 	if active == nil {
@@ -250,27 +289,29 @@ func (k *walker) aliasWord(w string, active map[string]bool) (expansion string, 
 	}
 	active[w] = true
 	defer delete(active, w)
-	expansion, again = k.aliasValue(value, active)
-	return expansion, again, true
+	expansion, next = k.aliasValue(value, active)
+	return expansion, next, true
 }
 
-// aliasValue is an alias value with the aliases that bash looks up in it written out, and whether the
-// word after it is looked up too. The first word of every command of the value is looked up, and a word
-// after an alias that asks for it, a quoted word between them not ending that; an alias being expanded is
-// not looked up. After a value that is empty, ends in a blank, `;`, `&` or a newline, or whose last command
-// ends on such an alias, a bare assignment or `time`, bash looks up the next word as the start of a
-// command, and so it does after a last word with a quote or a backslash in it.
-func (k *walker) aliasValue(value string, active map[string]bool) (expansion string, again bool) {
+// aliasValue is an alias value with the aliases that bash looks up in it written out, and how the word
+// after it is read. The first word of every command of the value is looked up, and a word after an alias
+// that asks for it, a quoted word between them not ending that; an alias being expanded is not looked up.
+// After a value that is empty, ends in a blank, `;`, `&` or a newline, or whose last command
+// ends on such an alias, a bare assignment, a redirection, `!` or `time`, bash looks up the next word as
+// the start of a command, and so it does after a last word with a quote or a backslash in it.
+func (k *walker) aliasValue(value string, active map[string]bool) (expansion string, next aliasNext) {
 	if strings.TrimSpace(value) == "" {
-		return value, true
+		return value, nextCommand
 	}
-	again = endsInBlank(value)
+	if endsInBlank(value) {
+		next = nextAlias
+	}
 	if last := strings.TrimRight(value, " \t"); strings.HasSuffix(last, ";") || strings.HasSuffix(last, "&") || strings.HasSuffix(last, "\n") {
-		again = true
+		next = nextCommand
 	}
 	file, err := parseShell(value, k.a.deadline)
 	if err != nil {
-		return value, again
+		return value, next
 	}
 	if len(file.Stmts) > 0 {
 		leaf := file.Stmts[len(file.Stmts)-1]
@@ -282,7 +323,13 @@ func (k *walker) aliasValue(value string, active map[string]bool) (expansion str
 			leaf = binary.Y
 		}
 		if clause, isTime := leaf.Cmd.(*syntax.TimeClause); isTime && clause.Stmt == nil {
-			again = true
+			next = nextCommand
+		}
+		if leaf.Cmd == nil {
+			next = max(next, nextAssign)
+			if leaf.Negated {
+				next = nextCommand
+			}
 		}
 	}
 	type edit struct {
@@ -291,31 +338,45 @@ func (k *walker) aliasValue(value string, active map[string]bool) (expansion str
 	}
 	var edits []edit
 	lastEnd := -1
-	lastPending, lastQuoted := false, false
+	lastNext, lastQuoted := nextNone, false
 	syntax.Walk(file, func(n syntax.Node) bool {
 		call, isCall := n.(*syntax.CallExpr)
 		if !isCall {
 			return true
 		}
-		pending := true
+		pending := nextCommand
+		if len(call.Assigns) > 0 {
+			pending = nextAssign
+		}
+		afterTime := false
 		for position, word := range call.Args {
 			from, to := int(word.Pos().Offset()), int(word.End().Offset())
-			if lit, plain := literalWord(word, value); pending && plain {
+			lit, plain := literalWord(word, value)
+			if pending != nextNone && plain {
 				if replaced, more, ok := k.aliasWord(lit, active); ok {
 					edits = append(edits, edit{from, to, replaced})
-					pending = more
+					pending, afterTime = more, false
 					continue
 				}
 			}
-			if position > 0 && pending && quotedWord(word) {
-				continue
+			switch {
+			case position > 0 && pending != nextNone && quotedWord(word):
+			case pending >= nextAssign && plain && assignment.MatchString(lit):
+				pending, afterTime = nextAssign, false
+			case pending == nextCommand && plain && (lit == "time" || lit == "!"):
+				afterTime = lit == "time"
+			case pending == nextCommand && afterTime && plain && (lit == "-p" || lit == "--"):
+			default:
+				pending, afterTime = nextNone, false
 			}
-			pending = false
 		}
 		if end := int(call.End().Offset()); end >= lastEnd {
 			lastEnd = end
 			closed := strings.TrimSpace(value[end:]) == ""
-			lastPending = pending && closed
+			lastNext = nextNone
+			if closed {
+				lastNext = pending
+			}
 			lastQuoted = closed && len(call.Args) > 0 && strings.ContainsAny(value[call.Args[len(call.Args)-1].Pos().Offset():end], "\\'\"")
 		}
 		return true
@@ -332,7 +393,11 @@ func (k *walker) aliasValue(value string, active map[string]bool) (expansion str
 		pos = e.to
 	}
 	sb.WriteString(value[pos:])
-	return sb.String(), again || lastPending || lastQuoted
+	next = max(next, lastNext)
+	if lastQuoted {
+		next = max(next, nextAlias)
+	}
+	return sb.String(), next
 }
 
 // quotedWord is true for a word with a quote or a backslash of its own: bash does not look it up as an
