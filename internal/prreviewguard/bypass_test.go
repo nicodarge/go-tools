@@ -1372,3 +1372,22 @@ func TestAFunctionThatWritesGHRepoCalledWithAPrefixOfItIsRefused(t *testing.T) {
 		"a redirection":                                 earlier + "f() { export GH_REPO=nicodarge/other > /dev/null; }; GH_REPO=nicodarge/reviewed f; gh pr create --fill",
 	}, "@reviewed@", refused, "")
 }
+
+func TestAPrefixOfGHRepoBeforeAFunctionThatRunsAPullRequestIsRefused(t *testing.T) {
+	fx := bypassFixture(t)
+	runCases(t, fx, map[string]string{
+		"gh pr create":                  "f() { gh pr create --fill; }; GH_REPO=nicodarge/other f",
+		"gh pr ready":                   "f() { gh pr ready 5; }; GH_REPO=nicodarge/other f",
+		"gh api pulls":                  "f() { gh api repos/nicodarge/other/pulls -f title=x; }; GH_REPO=nicodarge/other f",
+		"hub pull-request":              "f() { hub pull-request -m x; }; GH_REPO=nicodarge/other f",
+		"a function called by another":  "f() { gh pr create --fill; }; g() { f; }; GH_REPO=nicodarge/other g",
+		"a pipe":                        "f() { gh pr create --fill; }; GH_REPO=nicodarge/other f | cat",
+		"a subshell":                    "f() { gh pr create --fill; }; (GH_REPO=nicodarge/other f)",
+		"an earlier export of the same": "export GH_REPO=nicodarge/reviewed; f() { gh pr create --fill; }; GH_REPO=nicodarge/other f",
+	}, "@reviewed@", refused, "")
+	runCases(t, fx, map[string]string{
+		"a function that reads it":              "f() { echo \"$GH_REPO\"; }; GH_REPO=nicodarge/other f",
+		"a function that does nothing, then ls": "f() { echo; }; GH_REPO=nicodarge/other f; ls",
+		"an earlier export, another prefix":     "export GH_REPO=nicodarge/other; f() { echo; }; GH_REPO=nicodarge/reviewed f",
+	}, "@reviewed@", allowed, "")
+}
