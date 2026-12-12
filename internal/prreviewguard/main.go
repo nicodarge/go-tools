@@ -239,7 +239,7 @@ func (k *walker) heredocMasked(command string, file *syntax.File) string {
 // analyze reads the command and returns every pull-request call and push bypass it makes with the
 // directory each runs in; the reason is set instead when the command cannot be resolved.
 func (r *runner) analyze(command, sessionCwd string) (entries []entry, reason string, heredoc bool) {
-	a := &analysis{keys: map[string]bool{}, funcs: map[string]funcDef{}, aliases: map[string]string{},
+	a := &analysis{keys: map[string]bool{}, funcs: map[string]funcDef{}, aliases: map[string]string{}, aliasAt: map[string]int{},
 		expanding: map[string]bool{}, known: map[string]string{}, home: r.home(), deadline: r.deadline,
 		ghRepoMentioned: strings.Contains(command, "GH_REPO"),
 		cdpath:          r.getenv("CDPATH") != "" || strings.Contains(command, "CDPATH"),
@@ -262,8 +262,14 @@ func (r *runner) analyze(command, sessionCwd string) (entries []entry, reason st
 	masked := hintText(root.heredocMasked(command, file))
 	a.pushMentioned = pushHint(masked)
 	a.prCreateMentioned = mentionsOpening(masked)
+	whole := hintText(command)
+	a.aliasUnread = wordAliasTab.MatchString(whole)
+	a.wholeMention = pushHint(whole) || mentionsOpening(whole)
 	st := state{cwd: sessionCwd, cwdKnown: true}
-	root.stmtList(file.Stmts, &st)
+	for _, s := range file.Stmts {
+		a.topStart, a.topEnd = int(s.Pos().Line()), int(s.End().Line())
+		root.stmt(s, &st)
+	}
 	root.rerunAllTraps(&st)
 	return a.entries, "", false
 }

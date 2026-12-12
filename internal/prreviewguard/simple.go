@@ -20,11 +20,8 @@ func (k *walker) simple(words []string, env *envFx, st *state, s *syntax.Stmt) b
 	if text, ok := k.a.aliases[words[0]]; ok && !k.a.expanding[words[0]] {
 		k.expandAlias(words[0], text, words[1:], env, st)
 	}
-	_, aliased := k.a.aliases[words[0]]
-	bwords := words // behind an alias of builtin or command bash runs the alias, not the builtin
-	if !aliased {
-		bwords = unwrapBuiltin(words)
-	}
+	bwords := unwrapBuiltin(words)
+	aliased := k.a.aliasDead || k.aliasedAmong(words[:len(words)-len(bwords)+1])
 	switch baseName(bwords[0]) {
 	case "cd", "pushd":
 		if aliased {
@@ -178,18 +175,35 @@ func (k *walker) find(words []string, st *state) {
 	}
 }
 
-// enable gives up on a command that mentions a push or a pull request and may stop the shell from running
-// a builtin (-n, spelled in any bundle of options or built at run time): cd, eval, builtin or command then
-// run a program of that name or nothing, and the directory they would change stays.
+// aliasedAmong is true for a call whose words up to the builtin it runs, builtin and command included, may
+// not be what they look like: one of them is an alias, or a write to the alias table was not read (a name
+// built at run time, BASH_ALIASES, enable). Bash then runs something else, and the directory it would have
+// changed stays.
+func (k *walker) aliasedAmong(names []string) bool {
+	if k.a.aliasUnread {
+		return true
+	}
+	for _, name := range names {
+		if _, ok := k.a.aliases[name]; ok {
+			return true
+		}
+	}
+	return false
+}
+
+// enable gives up on a command that mentions a push or a pull request, here-documents included, and may
+// stop the shell from running a builtin or replace it (-n or -f, spelled in any bundle of options or built
+// at run time): cd, eval, builtin or command then run a program of that name or nothing, and the directory
+// they would change stays.
 func (k *walker) enable(args []string) {
-	if k.a.prose > 0 || !(k.a.pushMentioned || k.a.prCreateMentioned) {
+	if k.a.prose > 0 || !k.a.wholeMention {
 		return
 	}
 	for _, w := range args {
 		if w == "--" {
 			return
 		}
-		if hasDyn(w) || (strings.HasPrefix(w, "-") && strings.Contains(w, "n")) {
+		if hasDyn(w) || (strings.HasPrefix(w, "-") && strings.ContainsAny(w, "nf")) {
 			giveUp("enable may disable a builtin in a command that mentions a push or a pull request")
 		}
 	}
@@ -228,12 +242,16 @@ func shellQuote(word string) string {
 
 func (k *walker) defineAliases(args []string, env *envFx, st *state) {
 	for _, w := range args {
+		if hasDyn(w) {
+			k.a.aliasUnread = true
+		}
 		name, value, ok := strings.Cut(w, "=")
 		if !ok || name == "" {
 			continue
 		}
 		text := k.a.value(value)
 		k.a.aliases[name] = text
+		k.a.aliasAt[name] = k.a.topEnd
 		k.script(text, inherit(st, env, false))
 	}
 }
@@ -251,6 +269,9 @@ func (k *walker) expandAlias(name, text string, args []string, env *envFx, st *s
 	}
 	k.a.expanding[name] = true
 	defer delete(k.a.expanding, name)
+	dead := k.a.aliasDead
+	defer func() { k.a.aliasDead = dead }()
+	k.a.aliasDead = dead || k.a.inFunc > 0 || k.a.aliasAt[name] >= k.a.topStart
 	k.runInShell(sb.String(), env, st)
 }
 

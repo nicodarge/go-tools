@@ -97,6 +97,13 @@ type analysis struct {
 	deadline          time.Time
 	pushMentioned     bool
 	prCreateMentioned bool
+	aliasUnread       bool
+	aliasDead         bool
+	aliasAt           map[string]int
+	topStart          int
+	topEnd            int
+	inFunc            int
+	wholeMention      bool
 	ghRepoMentioned   bool
 	cdpath            bool
 	physical          bool
@@ -507,7 +514,9 @@ func (k *walker) funcDecl(c *syntax.FuncDecl, st *state) {
 	}
 	k.a.funcs[name] = funcDef{body: c.Body, src: k.src}
 	inner := *st
+	k.a.inFunc++
 	k.stmt(c.Body, &inner)
+	k.a.inFunc--
 	k.rerunTraps(st)
 }
 
@@ -518,7 +527,9 @@ func (k *walker) callFunc(def funcDef, st *state) {
 		giveUp("shell functions nested too deeply")
 	}
 	nk := k.nested(def.src)
+	k.a.inFunc++
 	nk.stmt(def.body, st)
+	k.a.inFunc--
 }
 
 const claudeCode = "CLAUDECODE"

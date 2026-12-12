@@ -22,6 +22,7 @@ var (
 	wordEnvExec  = regexp.MustCompile(`(?i)\b(?:env|exec)\b`)
 	wordResetGit = regexp.MustCompile(`\b(?:sudo|doas|su|runuser)\b[^;&|\n]*\bgit\b`)
 	wordAlias    = regexp.MustCompile(`\balias\b`)
+	wordAliasTab = regexp.MustCompile(`\b(?:BASH_ALIASES|enable)\b`)
 	wordConfig   = regexp.MustCompile(`\bconfig\b|(?:^|\s)-c\b|--config-env`)
 	configHint   = regexp.MustCompile(`(?i)\bincludeif\.|\binclude\.|\btemplatedir\b|\balias\.[a-z]`)
 	specialSyn   = regexp.MustCompile(`[{*?\[]|\$'`)
