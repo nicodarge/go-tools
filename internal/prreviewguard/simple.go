@@ -20,14 +20,10 @@ func (k *walker) simple(words []string, env *envFx, st *state, s *syntax.Stmt) b
 	if text, ok := k.a.aliases[words[0]]; ok && !k.a.expanding[words[0]] {
 		k.expandAlias(words[0], text, words[1:], env, st)
 	}
-	bwords, skipped := unwrapBuiltin(words)
+	bwords := unwrapBuiltin(words)
 	switch baseName(bwords[0]) {
 	case "cd", "pushd":
-		moved := k.changeDir(bwords[1:], st)
-		if skipped {
-			st.cwd, st.cwdKnown = "", false
-		}
-		return moved
+		return k.changeDir(bwords[1:], st)
 	case "popd":
 		st.cwd, st.cwdKnown = "", false
 		return false
@@ -64,9 +60,6 @@ func (k *walker) simple(words []string, env *envFx, st *state, s *syntax.Stmt) b
 		return true
 	case "eval":
 		k.eval(bwords, env, st)
-		if skipped {
-			st.cwd, st.cwdKnown = "", false
-		}
 		return false
 	case "source", ".":
 		if len(bwords) > 1 && (k.procSubstitution(bwords[1]) || (stdinLike(bwords[1]) && st.piped && !hasStdinRedirect(s))) {
@@ -173,18 +166,18 @@ func (k *walker) find(words []string, st *state) {
 
 // unwrapBuiltin is the command that runs behind builtin and command, as behindWrapper reads their
 // options: the builtins the shell handles in place are the same behind them. A lookup or an option the
-// wrapper rejects stops the unwrapping, since nothing runs. unknown is true when a word built at run time
-// stood where an option or the command name may be, so a directory the builtin changes is not known.
-func unwrapBuiltin(words []string) (rest []string, unknown bool) {
+// wrapper rejects stops the unwrapping, since nothing runs, and so does a word built at run time where an
+// option or the command name may be: it may spell an option or a builtin that moves the directory, so the
+// call stays the wrapper call it is.
+func unwrapBuiltin(words []string) []string {
 	for len(words) > 1 && !hasDyn(words[0]) && (words[0] == "builtin" || words[0] == "command") {
 		start, ran, dyn := behindWrapper(words)
-		unknown = unknown || dyn
-		if !ran {
+		if dyn || !ran {
 			break
 		}
 		words = words[start:]
 	}
-	return words, unknown
+	return words
 }
 
 // setOptions notes the option that makes cd follow symbolic links physically: once it may be on, a
