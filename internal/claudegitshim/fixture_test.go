@@ -21,7 +21,7 @@ type world struct {
 
 func newWorld(t *testing.T) *world {
 	t.Helper()
-	gitPath, err := exec.LookPath("git")
+	gitPath, err := systemTool("git")
 	if err != nil {
 		t.Skip("git is not installed")
 	}
@@ -116,4 +116,17 @@ func (r *scriptedRun) run(dir string, env []string, path string, args ...string)
 		return out, 0, nil
 	}
 	return "", 1, nil
+}
+
+// systemTool is the program name stands for, found at its system location first and only then on PATH:
+// under claude-git-shim PATH starts with the shim, which would judge the calls that build a fixture with
+// an isolated git configuration.
+func systemTool(name string) (string, error) {
+	for _, dir := range []string{"/usr/bin", "/bin", "/usr/local/bin"} {
+		path := filepath.Join(dir, name)
+		if info, err := os.Stat(path); err == nil && info.Mode().IsRegular() && info.Mode().Perm()&0o111 != 0 {
+			return path, nil
+		}
+	}
+	return exec.LookPath(name)
 }

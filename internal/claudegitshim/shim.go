@@ -13,8 +13,7 @@ import (
 )
 
 const (
-	// ManagedHooksDir is the directory the global core.hooksPath points at on a managed workstation
-	// (gr_devtools::githooks, parameter hooks_dir).
+	// ManagedHooksDir is the directory the global core.hooksPath points at on a managed workstation.
 	ManagedHooksDir = "/usr/local/share/git-hooks"
 
 	hopsVariable = "CLAUDE_GIT_SHIM_HOPS"

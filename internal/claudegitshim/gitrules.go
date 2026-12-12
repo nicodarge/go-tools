@@ -7,7 +7,7 @@ import (
 )
 
 var (
-	hookedCommands  = setOf("push", "commit", "merge", "am", "rebase", "cherry-pick")
+	hookedCommands  = setOf("push", "commit", "merge", "pull", "am", "rebase", "cherry-pick")
 	managedCommands = setOf("push", "commit")
 )
 
@@ -71,14 +71,14 @@ func (s *Shim) checkHooksPath(gitPath string, cmd gitCmd) string {
 	case s.Profile.Sandbox && !found:
 		return "core.hooksPath is not set here, so git would run no hook; it must be " + s.Profile.HooksPath + ", the hooks directory of this image"
 	case s.Profile.Sandbox:
-		if strings.TrimSpace(value) != s.Profile.HooksPath {
+		if filepath.Clean(strings.TrimSpace(value)) != filepath.Clean(s.Profile.HooksPath) {
 			return fmt.Sprintf("core.hooksPath is %q here, not the hooks directory %s of this image; "+
 				"a -c, --config-env, GIT_CONFIG_*, HOME or repository setting replaces the hooks", value, s.Profile.HooksPath)
 		}
 		return ""
 	case !found:
 		return "core.hooksPath is not set here, so git would run no managed hook; it must be " + s.hooksDir()
-	case strings.TrimSpace(value) != s.hooksDir():
+	case filepath.Clean(strings.TrimSpace(value)) != filepath.Clean(s.hooksDir()):
 		return fmt.Sprintf("core.hooksPath is %q here, not the managed hooks directory %s; "+
 			"a -c, --config-env, GIT_CONFIG_*, HOME or repository setting replaces the hooks", value, s.hooksDir())
 	}

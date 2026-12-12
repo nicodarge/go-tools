@@ -20,15 +20,17 @@ const (
 )
 
 func main() {
-	os.Exit(run(os.Args, os.Environ(), os.Stderr, unix.Exec))
+	os.Exit(run(os.Args, os.Environ(), os.Stderr, unix.Exec, claudegitshim.ProfilePath, 0))
 }
 
-func run(argv, env []string, stderr io.Writer, execve func(path string, argv, env []string) error) int {
+// run takes the profile file and the uid that must own it as parameters; unix.Exec is the one call that
+// replaces the process, which gosec flags as G204 when it is syscall.Exec.
+func run(argv, env []string, stderr io.Writer, execve func(path string, argv, env []string) error, profilePath string, profileOwner int) int {
 	wd, err := os.Getwd()
 	if err != nil {
 		wd = ""
 	}
-	profile, err := claudegitshim.LoadProfile(claudegitshim.ProfilePath, 0)
+	profile, err := claudegitshim.LoadProfile(profilePath, profileOwner)
 	if err != nil {
 		_, _ = fmt.Fprintf(stderr, "claude-git-shim: refused: %v\n", err)
 		return exitRefused

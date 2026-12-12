@@ -79,6 +79,14 @@ var gitSpecs = map[string]subSpec{
 			"onto whitespace empty exec strategy strategy-option", "gpg-sign rebase-merges"),
 		short: shorts("qvnfmi", "CsXx", "rS"),
 	},
+	"pull": {
+		long: options("verbose quiet progress stat compact-summary squash commit edit ff ff-only verify-signatures autostash "+
+			"allow-unrelated-histories all append force tags prune dry-run keep update-shallow unshallow ipv4 ipv6 "+
+			"show-forced-updates set-upstream verify no-verify",
+			"cleanup strategy strategy-option upload-pack depth shallow-since shallow-exclude deepen refmap server-option "+
+				"negotiation-tip", "recurse-submodules rebase log signoff gpg-sign jobs"),
+		short: shorts("vqnafptk46", "sXo", "rSj"),
+	},
 	"cherry-pick": {
 		long: options("quit continue abort skip no-commit commit edit signoff rerere-autoupdate ff allow-empty "+
 			"allow-empty-message keep-redundant-commits",

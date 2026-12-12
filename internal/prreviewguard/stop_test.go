@@ -3,7 +3,6 @@ package prreviewguard
 import (
 	"encoding/json"
 	"os"
-	"os/exec"
 	"path/filepath"
 	"strings"
 	"testing"
@@ -306,7 +305,7 @@ func TestSubagentStop(t *testing.T) {
 	if err := os.MkdirAll(gitOnly, 0o750); err != nil {
 		t.Fatal(err)
 	}
-	gitPath, err := exec.LookPath("git")
+	gitPath, err := systemTool("git")
 	if err != nil {
 		t.Fatal(err)
 	}

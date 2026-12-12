@@ -2,6 +2,7 @@ package claudegitshim
 
 import (
 	"os"
+	"path/filepath"
 	"slices"
 	"strings"
 	"testing"
@@ -87,6 +88,17 @@ func TestDecideGit(t *testing.T) {
 		{name: "am -n", cwd: work, args: "am -n", refused: "skips the managed hooks"},
 		{name: "rebase --no-verify", cwd: work, args: "rebase --no-verify main", refused: "skips the managed hooks"},
 		{name: "cherry-pick --no-verify", cwd: work, args: "cherry-pick --no-verify abc", refused: "skips the managed hooks"},
+		{name: "pull --no-verify", cwd: work, args: "pull --no-verify", refused: "skips the managed hooks"},
+		{name: "pull --no-verif", cwd: work, args: "pull origin feat --no-verif", refused: "skips the managed hooks"},
+		{name: "pull --rebase --no-verify", cwd: work, args: "pull --rebase --no-verify", refused: "skips the managed hooks"},
+		{name: "pull --verify after --no-verify", cwd: work, args: "pull --no-verify --verify"},
+		{name: "pull -n is --no-stat", cwd: work, args: "pull -n"},
+		{name: "pull --depth takes a value", cwd: work, args: "pull --depth --no-verify origin"},
+		{name: "pull is not held to the hooks directory", cwd: work, args: "-c core.hooksPath=/dev/null pull"},
+		{name: "the managed directory with a trailing slash", cwd: work, args: "-c core.hooksPath=" + w.hooks + "/ push"},
+		{name: "the managed directory spelled with ..", cwd: work, args: "-c core.hooksPath=" + w.hooks + "/../" + filepath.Base(w.hooks) + " commit -m x"},
+		{name: "another directory that looks alike", cwd: work, args: "-c core.hooksPath=" + w.hooks + "2 push", refused: "core.hooksPath"},
+		{name: "a husky-style relative path", cwd: work, args: "-c core.hooksPath=.husky push", refused: "core.hooksPath"},
 		{name: "push -n is a dry run", cwd: work, args: "push -n", wantEnv: []string{"CLAUDECODE=1"}},
 		{name: "merge -n is --no-stat", cwd: work, args: "merge -n topic"},
 		{name: "commit --verify after --no-verify", cwd: work, args: "commit --no-verify --verify -m x"},
