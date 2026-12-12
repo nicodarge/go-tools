@@ -31,7 +31,7 @@ var (
 	dynamicChars = regexp.MustCompile("[$`]")
 	dynamicLead  = regexp.MustCompile("^[ \t({!]*(?:[A-Za-z_][A-Za-z0-9_]*=\\S*[ \t]+)*[$`]")
 	segmentSplit = regexp.MustCompile(`[\n;&|]`)
-	bypassHint   = regexp.MustCompile(`(?:^|[^\w-])--no-v(?:e(?:r(?:i(?:fy?)?)?)?)?(?:[^\w-]|$)` +
+	bypassHint   = regexp.MustCompile(`(?:^|[^\w-])--no-(?:v(?:e(?:r(?:i(?:fy?)?)?)?)?)?(?:[^\w-]|$)` +
 		`|(?i:\bhookspath\b)` +
 		`|\bGIT_CONFIG_(?:COUNT|KEY_\d+|VALUE_\d+|PARAMETERS|GLOBAL|SYSTEM|NOSYSTEM)\b` +
 		`|\bCLAUDECODE\b` +
@@ -131,6 +131,25 @@ func mentionsOpening(flat string) bool {
 	return false
 }
 
+// spellsBypass is true for a hint text that spells a way around the hooks: the words bypassHint holds, or
+// a push with an expansion on the same line, whose argument may be --no-verify.
+func spellsBypass(flat string) bool {
+	if bypassHint.MatchString(flat) {
+		return true
+	}
+	for _, segment := range segmentSplit.Split(flat, -1) {
+		if wordPush.MatchString(segment) && dynamicChars.MatchString(segment) {
+			return true
+		}
+	}
+	return false
+}
+
+// spellsOpeningOrBypass is true for a hint text that spells a pull request to open or a way around the hooks.
+func spellsOpeningOrBypass(flat string) bool {
+	return mentionsOpening(flat) || spellsBypass(flat)
+}
+
 // mentionsPullRequest is true for a hint text that spells opening or readying a pull request: the above,
 // or an api call with pulls or graphql.
 func mentionsPullRequest(flat string) bool {
@@ -148,8 +167,18 @@ func mentions(command string) bool {
 	if appendedCommandVar.MatchString(flat) || selfReferencing(flat) || selfReferencing(command) || configHomeTouched(flat, command) {
 		return true
 	}
-	return mentionsCall(flat, command)
+	if mentionsCall(flat, command) {
+		return true
+	}
+	for _, printed := range printedVariants(command) {
+		if mentionsCall(hintText(printed), command) {
+			return true
+		}
+	}
+	return false
 }
+
+var printsText = regexp.MustCompile(`\b(?:printf|echo)\b`)
 
 // mentionsCall is the first look of a command that spells a pull request, a push or a git or gh call the
 // guard reads, without the clauses for a command variable that holds its old value and a moved home.

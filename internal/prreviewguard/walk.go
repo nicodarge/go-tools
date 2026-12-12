@@ -79,6 +79,7 @@ type entry struct {
 	cwd      string
 	cwdKnown bool
 	trap     bool
+	origin   string
 }
 
 type funcDef struct {
@@ -113,6 +114,12 @@ type analysis struct {
 	readonlyMention   bool
 	inFunc            int
 	wholeMention      bool
+	scriptsOpens      bool
+	scriptsBypass     bool
+	judged            map[string]bool
+	collectOnly       bool
+	seq               int
+	origin            string
 	ghRepoMentioned   bool
 	callMentioned     bool
 	trapMentioned     bool
@@ -142,6 +149,18 @@ type analysis struct {
 	known             map[string]string
 	parents           map[syntax.Node]syntax.Node
 	census            *census
+	writes            []fileWrite
+	runs              []*scriptRun
+	writeKeys         map[string]bool
+	runKeys           map[string]bool
+	writesOverflow    bool
+	runsOverflow      bool
+	uses              []cmdUse
+	usesOverflow      bool
+	links             []fileLink
+	generation        int
+	parsed            map[string]parsedText
+	relevant          map[string]relevance
 }
 
 func entryKey(h *hit, cwd string, known bool) string {
@@ -158,7 +177,7 @@ func (a *analysis) add(h *hit, cwd string, known bool) {
 	if len(a.entries) >= maxEntries {
 		giveUp("too many calls to judge (more than %d)", maxEntries)
 	}
-	a.entries = append(a.entries, entry{hit: h, cwd: cwd, cwdKnown: known, trap: a.inTrap})
+	a.entries = append(a.entries, entry{hit: h, cwd: cwd, cwdKnown: known, trap: a.inTrap, origin: a.origin})
 }
 
 type walker struct {
@@ -376,6 +395,10 @@ func (k *walker) script(text string, st state) {
 
 func (k *walker) stmtList(list []*syntax.Stmt, st *state) {
 	for _, s := range list {
+		if k.a.collectOnly {
+			k.collectStmt(s, st)
+			continue
+		}
 		k.stmt(s, st)
 	}
 }
@@ -483,6 +506,8 @@ func (k *walker) inner(s *syntax.Stmt, st *state) bool {
 		k.subs(r, st)
 	}
 	k.stdinBodies(s, st)
+	k.noteRedirectWrites(s, st)
+	k.noteRedirectReads(s, st)
 	if s.Cmd == nil {
 		return true
 	}
@@ -493,9 +518,13 @@ func (k *walker) inner(s *syntax.Stmt, st *state) bool {
 func (k *walker) command(s *syntax.Stmt, st *state) bool {
 	switch c := s.Cmd.(type) {
 	case *syntax.CallExpr:
+		for _, assign := range c.Assigns {
+			k.noteEvaluation(assign, st)
+		}
 		return k.call(c, s, st)
 	case *syntax.DeclClause:
 		k.decl(c, st)
+		k.noteEvaluation(c, st)
 		return true
 	case *syntax.Subshell:
 		inner := *st
@@ -527,6 +556,7 @@ func (k *walker) command(s *syntax.Stmt, st *state) bool {
 		k.stmt(c.Body, &inner)
 	default:
 		k.subs(s.Cmd, st)
+		k.noteEvaluation(s.Cmd, st)
 	}
 	return false
 }
@@ -772,6 +802,7 @@ func (k *walker) decl(c *syntax.DeclClause, st *state) {
 			value := k.word(as.Value)
 			k.commandVar(as.Name.Value, value, st, env)
 			k.hiddenAssign(as.Name.Value, as.Append, value, as.Value, st, env)
+			k.noteStartupFile(as.Name.Value, value, st, env)
 		} else if as.Name != nil {
 			k.hiddenAssign(as.Name.Value, as.Append, "", nil, st, env)
 		}
@@ -794,6 +825,7 @@ func (k *walker) decl(c *syntax.DeclClause, st *state) {
 				scoped.note(name, value)
 				k.commandVar(name, value, st, scoped)
 				k.hiddenWord(word, st, scoped)
+				k.noteStartupFile(name, value, st, scoped)
 				k.setKnown(name)
 				words = append(words, name+"="+value)
 				continue
@@ -816,6 +848,7 @@ func (k *walker) decl(c *syntax.DeclClause, st *state) {
 			scoped.note(arg.Name.Value, value)
 			k.commandVar(arg.Name.Value, value, st, scoped)
 			k.hiddenAssign(arg.Name.Value, arg.Append, value, arg.Value, st, scoped)
+			k.noteStartupFile(arg.Name.Value, value, st, scoped)
 			k.setKnown(arg.Name.Value)
 			words = append(words, arg.Name.Value+"="+value)
 		}
@@ -876,6 +909,7 @@ func (k *walker) call(c *syntax.CallExpr, s *syntax.Stmt, st *state) bool {
 			value := k.word(as.Value)
 			k.commandVar(as.Name.Value, value, st, env)
 			k.hiddenAssign(as.Name.Value, as.Append, value, as.Value, st, env)
+			k.noteStartupFile(as.Name.Value, value, st, env)
 		} else if as.Name != nil {
 			k.hiddenAssign(as.Name.Value, as.Append, "", nil, st, env)
 		}

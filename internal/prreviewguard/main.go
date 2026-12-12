@@ -13,6 +13,7 @@ import (
 	"fmt"
 	"io"
 	"os"
+	"regexp"
 	"strings"
 	"sync/atomic"
 	"time"
@@ -166,12 +167,12 @@ func (r *runner) run(stdin io.Reader, stdout, stderr io.Writer, cwd string, reco
 	if len(command) > maxCommandBytes {
 		return refuse(stderr, fmt.Sprintf("the command is %d bytes, which exceeds the %d bytes the guard reads; split it into smaller commands or write its text to a file.", len(command), maxCommandBytes))
 	}
-	if !mentions(command) {
-		return exitAllowed
-	}
 	sessionCwd, _ := object["cwd"].(string)
 	if sessionCwd == "" || !isDir(sessionCwd) {
 		sessionCwd = cwd
+	}
+	if flagged := r.writesSpelledText(command, sessionCwd); !flagged && !mentions(command) {
+		return exitAllowed
 	}
 	if message := r.judge(command, sessionCwd); message != "" {
 		return refuse(stderr, message)
@@ -236,14 +237,76 @@ func (k *walker) heredocMasked(command string, file *syntax.File) string {
 	return string(masked)
 }
 
-// analyze reads the command and returns every pull-request call and push bypass it makes with the
-// directory each runs in; the reason is set instead when the command cannot be resolved.
-func (r *runner) analyze(command, sessionCwd string) (entries []entry, reason string, heredoc bool) {
-	a := &analysis{keys: map[string]bool{}, funcs: map[string]funcDef{}, aliases: map[string]string{}, aliasAt: map[string]int{},
+var (
+	messageOption   = regexp.MustCompile(`^(?:-[a-zA-Z]*m|--message|--title|-t|--body|-b)$`)
+	messageAssigned = regexp.MustCompile(`^--(?:message|title|body)=`)
+	messageCommands = setOf("commit", "tag", "notes", "stash", "pr", "issue")
+)
+
+// messageMasked is the text with the quoted message of a git or gh call blanked: it says what a commit or a
+// pull request is about and runs nothing. Only a literal quoted message is blanked, and only in the argv of
+// the call, so a writer that carries the same words elsewhere stays read.
+func messageMasked(text string, file *syntax.File) string {
+	masked := []byte(text)
+	blank := func(word *syntax.Word, skip int) {
+		for _, part := range word.Parts {
+			switch part := part.(type) {
+			case *syntax.Lit, *syntax.SglQuoted:
+			case *syntax.DblQuoted:
+				for _, inner := range part.Parts {
+					if _, isLit := inner.(*syntax.Lit); !isLit {
+						return
+					}
+				}
+			default:
+				return
+			}
+		}
+		for i, end := int(word.Pos().Offset())+skip, int(word.End().Offset()); i >= 0 && i < end && i < len(masked); i++ {
+			masked[i] = ' '
+		}
+	}
+	syntax.Walk(file, func(n syntax.Node) bool {
+		call, ok := n.(*syntax.CallExpr)
+		if !ok || len(call.Args) < 3 {
+			return true
+		}
+		if tool := call.Args[0].Lit(); tool != "git" && tool != "gh" && tool != "hub" {
+			return true
+		}
+		known := false
+		for _, arg := range call.Args[1:min(len(call.Args), 5)] {
+			known = known || messageCommands[arg.Lit()]
+		}
+		if !known {
+			return true
+		}
+		for index, arg := range call.Args[1:] {
+			literal := arg.Lit()
+			switch {
+			case messageAssigned.MatchString(literal):
+				blank(arg, strings.Index(literal, "=")+1)
+			case messageOption.MatchString(literal) && index+2 < len(call.Args):
+				blank(call.Args[index+2], 0)
+			}
+		}
+		return true
+	})
+	return string(masked)
+}
+
+func (r *runner) newAnalysis(command string) *analysis {
+	return &analysis{keys: map[string]bool{}, funcs: map[string]funcDef{}, aliases: map[string]string{}, aliasAt: map[string]int{},
 		expanding: map[string]bool{}, known: map[string]string{}, home: r.home(), deadline: r.deadline,
 		ghRepoMentioned: strings.Contains(command, "GH_REPO"),
 		cdpath:          r.getenv("CDPATH") != "" || strings.Contains(command, "CDPATH"),
 		physical:        strings.Contains(command, "SHELLOPTS")}
+}
+
+// analyze reads the command and returns every pull-request call and push bypass it makes with the
+// directory each runs in; the reason is set instead when the command cannot be resolved.
+func (r *runner) analyze(command, sessionCwd string) (entries []entry, reason string, heredoc bool) {
+	a := r.newAnalysis(command)
 	defer func() {
 		if recovered := recover(); recovered != nil {
 			give, ok := recovered.(unreadable)
@@ -263,18 +326,26 @@ func (r *runner) analyze(command, sessionCwd string) (entries []entry, reason st
 	masked := hintText(root.heredocMasked(command, file))
 	a.pushMentioned = pushHint(masked)
 	a.prCreateMentioned = mentionsOpening(masked)
-	spelled := hintText(command)
-	a.callMentioned = wordPush.MatchString(spelled) || wordSendPack.MatchString(spelled) || mentionsOpening(spelled)
-	a.ourMentioned = a.ghRepoMentioned || strings.Contains(strings.ToLower(spelled), "nicodarge")
-	a.trapText = trapWord.MatchString(spelled)
-	a.homeWriteText = writesHome(spelled)
-	a.integerMentioned = integerDecl.MatchString(spelled)
+	flatText := hintText(command)
+	a.callMentioned = wordPush.MatchString(flatText) || wordSendPack.MatchString(flatText) || mentionsOpening(flatText)
+	a.ourMentioned = a.ghRepoMentioned || strings.Contains(strings.ToLower(flatText), "nicodarge")
+	a.trapText = trapWord.MatchString(flatText)
+	a.homeWriteText = writesHome(flatText)
+	a.integerMentioned = integerDecl.MatchString(flatText)
 	a.aliasUnread = wordAliasTab.MatchString(masked)
-	a.wholeMention = pushHint(spelled) || mentionsOpening(spelled)
-	a.readonlyMention = readonlyWords.MatchString(spelled)
+	a.wholeMention = pushHint(flatText) || mentionsOpening(flatText)
+	a.readonlyMention = readonlyWords.MatchString(flatText)
+	scriptText := messageMasked(root.heredocMasked(command, file), file)
+	for _, text := range append([]string{scriptText}, printedVariants(scriptText)...) {
+		flat := hintText(text)
+		a.scriptsOpens = a.scriptsOpens || mentionsOpening(flat)
+		a.scriptsBypass = a.scriptsBypass || spellsBypass(flat)
+	}
+	a.scriptsOpens = a.scriptsOpens || r.spelled.opens
+	a.scriptsBypass = a.scriptsBypass || r.spelled.bypass
 	st := state{cwd: sessionCwd, cwdKnown: true}
-	a.arithmeticText = arithmeticContext.MatchString(spelled) || a.integerMentioned
-	a.homeBare = homeWord.MatchString(spelled) || homeWord.MatchString(command)
+	a.arithmeticText = arithmeticContext.MatchString(flatText) || a.integerMentioned
+	a.homeBare = homeWord.MatchString(flatText) || homeWord.MatchString(command)
 	if a.callMentioned && a.homeWriteText && a.arithmeticText {
 		a.textRule = textReason
 	}
@@ -287,6 +358,8 @@ func (r *runner) analyze(command, sessionCwd string) (entries []entry, reason st
 	}
 	root.rerunAllTraps(&st)
 	root.trapped()
+	root.settleAll()
+	root.checkScripts()
 	return a.entries, "", false
 }
 
@@ -306,6 +379,9 @@ func (r *runner) judge(command, sessionCwd string) string {
 			if e.trap {
 				refusal += " The call is in the action of a trap, read again where the shell may run it: before a later git or gh, " +
 					"or where the command ends."
+			}
+			if e.origin != "" {
+				refusal += " This is judged because " + e.origin + "."
 			}
 			return refusal
 		}
