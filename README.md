@@ -405,7 +405,7 @@ The real binary is the first of `/usr/bin/git`, `/bin/git` (`/usr/bin/gh`, `/bin
 
 ### Profiles
 
-The shim runs one of two rule sets, chosen by `/etc/claude-git-shim/profile`, read once at start. Nothing else selects it: no environment variable, no flag, because the process under judgment controls its own environment. The file is plain text: the first line that is not blank and does not start with `#` is `workstation` or `sandbox`; after `sandbox`, one optional `hooks_path=<absolute directory>` line (`hooks_path=` or no line at all means no `core.hooksPath`).
+The shim runs one of two rule sets, chosen by `/etc/claude-git-shim/profile`, read once at start. Nothing else selects it: no environment variable, no flag, because the process under judgment controls its own environment. The file is plain text: the first line that is not blank and does not start with `#` is `workstation` or `sandbox`; after `sandbox`, one optional `hooks_path=<absolute path>` line (`hooks_path=` or no line at all means no `core.hooksPath`; `hooks_path=/dev/null`, which the agents' recipes pass with `-c core.hooksPath=/dev/null` so that no repository hook runs with the App token, means the effective `core.hooksPath` must be exactly `/dev/null`).
 
 ```text
 sandbox
@@ -425,11 +425,11 @@ Everything not listed here is the same in both profiles: `--no-verify` and its a
 
 | | `workstation` | `sandbox` (the Paperclip agents' image, `nicodarge/gro-sandbox`, `images/agent-runtime`) |
 | --- | --- | --- |
-| `core.hooksPath` of `git push` and `git commit` | the managed hooks directory (`/usr/local/share/git-hooks`) | the `hooks_path` of the profile file; unset when it names none, which is what the image's `Dockerfile` has (it sets no `core.hooksPath`); a `core.hooksPath` set by `-c`, `--config-env`, `GIT_CONFIG_*`, `HOME` or the repository is refused |
+| `core.hooksPath` of `git push` and `git commit` | the managed hooks directory (`/usr/local/share/git-hooks`) | exactly the `hooks_path` of the profile file (`/dev/null` for the agents' image, set system-wide in its `/etc/gitconfig`, so `-c core.hooksPath=/dev/null` is equal and passes, and any other value or none is refused); without a `hooks_path` line it must be unset; in both cases a `core.hooksPath` set by `-c`, `--config-env`, `GIT_CONFIG_*`, `HOME` or the repository is refused |
 | `CLAUDECODE=1` handed to the real git on `push` | set, so the `pre-push` review gate arms | not set: the image has no such gate |
 | record read by `gh pr create` / `gh pr ready` | `<git common dir>/pr-review-verdict`, written by `pr-review-record`; the tip must be pushed | `<absolute git dir>/gro-review-verdict`, written by the `review_record` helper of the agents' recipes (`skills/gro-handoff/*-hand-off-fix.md` of `nicodarge/skill-ia`); the tip is not checked for being pushed |
 
-The `sandbox` record is read as the agents' own `reviewed_clean` reads it: `<branch> <sha> <verdict>` lines, the last line whose first field (blank-separated) is the branch must be exactly `<branch> <tip> clean`, so a fourth field, a trailing carriage return or a short hash is not clean. The push is not checked because the agents push through a helper that names the repository URL and so updates no remote-tracking branch, after the same record check; `gh pr ready <target>` still has to find the pull request's head equal to the local tip. The record, like the workstation's, is a file the agent can write: it stops a forgotten review, not a forged one.
+`--no-verify` and its abbreviations stay refused in `sandbox` although a disabled hooks path makes them harmless: one rule for both profiles. The `sandbox` record is read as the agents' own `reviewed_clean` reads it: `<branch> <sha> <verdict>` lines, the last line whose first field (blank-separated) is the branch must be exactly `<branch> <tip> clean`, so a fourth field, a trailing carriage return or a short hash is not clean. The push is not checked because the agents push through a helper that names the repository URL and so updates no remote-tracking branch, after the same record check; `gh pr ready <target>` still has to find the pull request's head equal to the local tip. The record, like the workstation's, is a file the agent can write: it stops a forgotten review, not a forged one.
 
 A change to a rule reaches the sandbox only through a new `go-tools` release of `claude-git-shim` and the bump of that release in the `nicodarge/gro-sandbox` image; it is never a configuration the agents can change.
 

@@ -21,6 +21,7 @@ func TestLoadProfile(t *testing.T) {
 		{name: "sandbox without a final newline", content: "sandbox", want: Profile{Sandbox: true}},
 		{name: "sandbox with an empty hooks_path", content: "sandbox\nhooks_path=\n", want: Profile{Sandbox: true}},
 		{name: "sandbox with a hooks_path", content: "sandbox\nhooks_path=/opt/hooks\n", want: Profile{Sandbox: true, HooksPath: "/opt/hooks"}},
+		{name: "sandbox with /dev/null", content: "sandbox\nhooks_path=/dev/null\n", want: Profile{Sandbox: true, HooksPath: "/dev/null"}},
 		{name: "comments, blank lines and CRLF", content: "# the image\r\n\r\nsandbox\r\n# hooks\r\nhooks_path=/opt/hooks\r\n",
 			want: Profile{Sandbox: true, HooksPath: "/opt/hooks"}},
 		{name: "surrounding blanks", content: "  sandbox  \n\thooks_path=/opt/hooks \n", want: Profile{Sandbox: true, HooksPath: "/opt/hooks"}},

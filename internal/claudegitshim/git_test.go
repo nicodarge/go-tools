@@ -152,6 +152,9 @@ func TestDecideGitProfiles(t *testing.T) {
 	w.run(aliased, "config", "alias.pp", "-c core.hooksPath=/dev/null push")
 	w.run(aliased, "config", "alias.ok", "push -u")
 
+	devnullHome := w.mkdir(w.tmp + "/devnull-home")
+	w.write(devnullHome+"/.gitconfig", "[user]\n\tname = T\n[core]\n\thooksPath = /dev/null\n")
+	devnull := Profile{Sandbox: true, HooksPath: "/dev/null"}
 	unset := Profile{Sandbox: true}
 	named := Profile{Sandbox: true, HooksPath: w.hooks}
 	// HOME of the sandbox image: no global core.hooksPath.
@@ -207,6 +210,26 @@ func TestDecideGitProfiles(t *testing.T) {
 		{name: "sandbox, named: another directory", profile: named, cwd: work, args: "-c core.hooksPath=/dev/null push", refused: "not the hooks directory " + w.hooks},
 		{name: "sandbox, named: the repository's own core.hooksPath", profile: named, cwd: configured, args: "commit -m x", refused: "/nonexistent-hooks"},
 		{name: "sandbox, named: push --no-verify", profile: named, cwd: work, args: "push --no-verify", refused: "skips the managed hooks"},
+
+		{name: "sandbox, /dev/null: the image's own setting", profile: devnull, cwd: work, args: "push origin feat", env: []string{"HOME=" + devnullHome}},
+		{name: "sandbox, /dev/null: a commit", profile: devnull, cwd: work, args: "commit -m x", env: []string{"HOME=" + devnullHome}},
+		{name: "sandbox, /dev/null: -c core.hooksPath=/dev/null, equal", profile: devnull, cwd: work, args: "-c core.hooksPath=/dev/null push",
+			env: []string{sandboxHome}},
+		{name: "sandbox, /dev/null: unset", profile: devnull, cwd: work, args: "push", env: []string{sandboxHome}, refused: "it must be /dev/null"},
+		{name: "sandbox, /dev/null: -c core.hooksPath= (empty)", profile: devnull, cwd: work, args: "-c core.hooksPath= commit -m x",
+			env: []string{"HOME=" + devnullHome}, refused: "not the hooks directory /dev/null"},
+		{name: "sandbox, /dev/null: another directory", profile: devnull, cwd: work, args: "-c core.hooksPath=" + w.hooks + " push",
+			env: []string{"HOME=" + devnullHome}, refused: "not the hooks directory /dev/null"},
+		{name: "sandbox, /dev/null: the managed directory of a workstation", profile: devnull, cwd: work, args: "push", refused: "not the hooks directory /dev/null"},
+		{name: "sandbox, /dev/null: the repository's own core.hooksPath", profile: devnull, cwd: configured, args: "push",
+			env: []string{"HOME=" + devnullHome}, refused: "/nonexistent-hooks"},
+		{name: "sandbox, /dev/null: GIT_CONFIG_COUNT", profile: devnull, cwd: work, args: "push",
+			env:     []string{"HOME=" + devnullHome, "GIT_CONFIG_COUNT=1", "GIT_CONFIG_KEY_0=core.hooksPath", "GIT_CONFIG_VALUE_0=/x"},
+			refused: "not the hooks directory /dev/null"},
+		{name: "sandbox, /dev/null: push --no-verify", profile: devnull, cwd: work, args: "push --no-verify",
+			env: []string{"HOME=" + devnullHome}, refused: "skips the managed hooks"},
+		{name: "sandbox, /dev/null: commit -n", profile: devnull, cwd: work, args: "commit -nm x",
+			env: []string{"HOME=" + devnullHome}, refused: "skips the managed hooks"},
 	}
 	for _, tc := range tests {
 		t.Run(tc.name, func(t *testing.T) {
