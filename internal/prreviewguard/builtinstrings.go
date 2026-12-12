@@ -32,9 +32,9 @@ func (k *walker) spelled() bool {
 	return k.a.prCreateMentioned || k.a.bypassMentioned
 }
 
-// runTime is true for a word with a part built at run time (a `$'...'` with its text known is not, and
+// builtAtRunTime is true for a word with a part built at run time (a `$'...'` with its text known is not, and
 // neither is a number the shell sets, `$$` or `${LINENO}`, while nothing in the command can assign it).
-func (k *walker) runTime(word string) bool {
+func (k *walker) builtAtRunTime(word string) bool {
 	for _, r := range word {
 		if !isDynRune(r) {
 			continue
@@ -157,7 +157,7 @@ func (a *analysis) safeRunTime(raw string) bool {
 func (k *walker) shellVar(name, value string, st *state, env *envFx) {
 	switch {
 	case (name == "PROMPT_COMMAND" || promptVars[name]) && value != "":
-		if k.runTime(value) {
+		if k.builtAtRunTime(value) {
 			if k.a.expandsMentioned {
 				giveUp("a prompt or command string with a part built at run time, in a command that can make a shell expand it (tracing, an interactive shell or ${...@P})")
 			}
@@ -322,16 +322,16 @@ func (k *walker) rcFile(words []string) {
 	}
 }
 
-// commandOption matches the options of `command` and `builtin` that run nothing special: `-p` and `-v`
+// bareOption matches the options of `command` and `builtin` that run nothing special: `-p` and `-v`
 // and `-V`, alone or in a bundle (`-pp`, `-pv`).
-var commandOption = regexp.MustCompile(`^-[pvV]+$`)
+var bareOption = regexp.MustCompile(`^-[pvV]+$`)
 
 // bareBuiltin is words without the `builtin` and `command` (and their options and `--`) in front of the
 // builtin, nil when `command` is given `-v` or `-V`, which runs nothing.
 func bareBuiltin(words []string) []string {
 	for len(words) > 0 && !hasDyn(words[0]) && (baseName(words[0]) == "builtin" || baseName(words[0]) == "command") {
 		words = words[1:]
-		for len(words) > 0 && (words[0] == "--" || commandOption.MatchString(words[0])) {
+		for len(words) > 0 && (words[0] == "--" || bareOption.MatchString(words[0])) {
 			if strings.ContainsAny(words[0], "vV") {
 				return nil
 			}
@@ -453,7 +453,7 @@ func (k *walker) printfVar(words []string, st *state, env *envFx) {
 	runTime := false
 	for index, word := range words[position:] {
 		part := k.a.value(word)
-		if k.runTime(word) {
+		if k.builtAtRunTime(word) {
 			runTime = true
 			part = k.literal(word)
 		}

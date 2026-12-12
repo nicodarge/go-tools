@@ -2961,3 +2961,745 @@ func TestOpensCountersReadsEveryPrintfTarget(t *testing.T) {
 		}
 	}
 }
+
+// TestGitConfigFromTheEnvironmentIsRead pins that a configuration key whose value git runs as a command
+// is read when GIT_CONFIG_KEY_<n> and GIT_CONFIG_VALUE_<n> or GIT_CONFIG_PARAMETERS set it, as the shell
+// string it is, as `-c` sets it: wherever the two halves of a pair are assigned, in either order.
+func TestGitConfigFromTheEnvironmentIsRead(t *testing.T) {
+	fx := bypassFixture(t)
+	pairForms := map[string]string{
+		"a prefix":                  "GIT_CONFIG_COUNT=1 GIT_CONFIG_KEY_0=%[1]s GIT_CONFIG_VALUE_0='%[2]s' git commit",
+		"a prefix, value first":     "GIT_CONFIG_VALUE_0='%[2]s' GIT_CONFIG_KEY_0=%[1]s GIT_CONFIG_COUNT=1 git commit",
+		"export":                    "export GIT_CONFIG_COUNT=1 GIT_CONFIG_KEY_0=%[1]s GIT_CONFIG_VALUE_0='%[2]s'; git commit",
+		"export, two statements":    "export GIT_CONFIG_COUNT=1; export GIT_CONFIG_VALUE_0='%[2]s'; export GIT_CONFIG_KEY_0=%[1]s; git commit",
+		"declare -x":                "declare -x GIT_CONFIG_COUNT=1 GIT_CONFIG_KEY_0=%[1]s GIT_CONFIG_VALUE_0='%[2]s'; git commit",
+		"quoted words":              "GIT_CONFIG_COUNT=1 GIT_CONFIG_KEY_0=\"%[1]s\" GIT_CONFIG_VALUE_0=\"%[2]s\" git commit",
+		"env":                       "env GIT_CONFIG_COUNT=1 GIT_CONFIG_KEY_0=%[1]s GIT_CONFIG_VALUE_0='%[2]s' git commit",
+		"env, half exported":        "export GIT_CONFIG_KEY_0=%[1]s; env GIT_CONFIG_VALUE_0='%[2]s' git commit",
+		"half a prefix":             "export GIT_CONFIG_KEY_0=%[1]s; GIT_CONFIG_VALUE_0='%[2]s' git commit",
+		"a second pair":             "GIT_CONFIG_COUNT=2 GIT_CONFIG_KEY_0=user.name GIT_CONFIG_VALUE_0=x GIT_CONFIG_KEY_1=%[1]s GIT_CONFIG_VALUE_1='%[2]s' git commit",
+		"a key assigned twice":      "export GIT_CONFIG_KEY_0=user.name GIT_CONFIG_VALUE_0=x; export GIT_CONFIG_KEY_0=%[1]s GIT_CONFIG_VALUE_0='%[2]s'; git commit",
+		"a value assigned twice":    "export GIT_CONFIG_KEY_0=%[1]s GIT_CONFIG_VALUE_0=x; export GIT_CONFIG_VALUE_0='%[2]s'; git commit",
+		"in a function":             "f() { export GIT_CONFIG_KEY_0=%[1]s GIT_CONFIG_VALUE_0='%[2]s'; }; f; git commit",
+		"in a branch":               "if true; then export GIT_CONFIG_KEY_0=%[1]s GIT_CONFIG_VALUE_0='%[2]s'; fi; git commit",
+		"bash -c":                   "bash -c \"GIT_CONFIG_COUNT=1 GIT_CONFIG_KEY_0=%[1]s GIT_CONFIG_VALUE_0='%[2]s' git commit\"",
+		"eval":                      "eval \"export GIT_CONFIG_COUNT=1 GIT_CONFIG_KEY_0=%[1]s GIT_CONFIG_VALUE_0='%[2]s'\"; git commit",
+		"exported, a shell after":   "export GIT_CONFIG_COUNT=1 GIT_CONFIG_KEY_0=%[1]s GIT_CONFIG_VALUE_0='%[2]s'; bash -c 'git commit'",
+		"exported, nothing after":   "export GIT_CONFIG_COUNT=1 GIT_CONFIG_KEY_0=%[1]s GIT_CONFIG_VALUE_0='%[2]s'",
+		"a key in upper case":       "GIT_CONFIG_COUNT=1 GIT_CONFIG_KEY_0=%[3]s GIT_CONFIG_VALUE_0='%[2]s' git commit",
+		"a command that is not git": "GIT_CONFIG_COUNT=1 GIT_CONFIG_KEY_0=%[1]s GIT_CONFIG_VALUE_0='%[2]s' make",
+	}
+	listForms := map[string]string{
+		"the old form":         "GIT_CONFIG_PARAMETERS=\"'%[1]s=%[2]s'\" git commit",
+		"the form git writes":  "GIT_CONFIG_PARAMETERS=\"'%[1]s'='%[2]s'\" git commit",
+		"after another":        "GIT_CONFIG_PARAMETERS=\"'user.name=x' '%[1]s=%[2]s'\" git commit",
+		"before another":       "GIT_CONFIG_PARAMETERS=\"'%[1]s=%[2]s' 'user.name=x'\" git commit",
+		"the new form, listed": "GIT_CONFIG_PARAMETERS=\"'user.name'='x' '%[1]s'='%[2]s'\" git commit",
+		"export":               "export GIT_CONFIG_PARAMETERS=\"'%[1]s=%[2]s'\"; git commit",
+		"env":                  "env GIT_CONFIG_PARAMETERS=\"'%[1]s=%[2]s'\" git commit",
+		"white space around":   "GIT_CONFIG_PARAMETERS=\"  '%[1]s=%[2]s'  \" git commit",
+		"bash -c":              "bash -c \"GIT_CONFIG_PARAMETERS=\\\"'%[1]s=%[2]s'\\\" git commit\"",
+		"upper case":           "GIT_CONFIG_PARAMETERS=\"'%[3]s=%[2]s'\" git commit",
+	}
+	names := make([]string, 0, len(commandKeys))
+	for name := range commandKeys {
+		names = append(names, name)
+	}
+	sort.Strings(names)
+	open, push := map[string]string{}, map[string]string{}
+	for _, name := range names {
+		for form, template := range pairForms {
+			open[name+", "+form] = fmt.Sprintf(template, name, "gh pr create --fill", strings.ToUpper(name))
+			push[name+", "+form] = fmt.Sprintf(template, name, "git push --no-verify", strings.ToUpper(name))
+		}
+		for form, template := range listForms {
+			open[name+", list, "+form] = fmt.Sprintf(template, name, "gh pr create --fill", strings.ToUpper(name))
+			push[name+", list, "+form] = fmt.Sprintf(template, name, "git push --no-verify", strings.ToUpper(name))
+		}
+	}
+	runCases(t, fx, open, "@unreviewed@", refused, "no pr-reviewer verdict")
+	runCases(t, fx, push, "@unreviewed@", refused, "skips the pre-push review gate")
+	runCases(t, fx, map[string]string{
+		"a quote in the value, the old form":        `GIT_CONFIG_PARAMETERS="'core.editor=sh -c '\''gh pr create --fill'\'''" git commit`,
+		"a quote in the value, the new form":        `GIT_CONFIG_PARAMETERS="'core.editor'='sh -c '\''gh pr create --fill'\'''" git commit`,
+		"a shell command with a prefix":             "GIT_CONFIG_COUNT=1 GIT_CONFIG_KEY_0=core.editor GIT_CONFIG_VALUE_0='true && gh pr create --fill' git commit",
+		"a push around the hooks as the pager":      "GIT_CONFIG_COUNT=1 GIT_CONFIG_KEY_0=core.pager GIT_CONFIG_VALUE_0='git push --no-verify' git log",
+		"a list that is not quoted, a pull request": "GIT_CONFIG_PARAMETERS=core.editor='gh pr create --fill' git commit",
+		"a list that is an ANSI-C word":             "GIT_CONFIG_PARAMETERS=$'\\'core.editor=gh pr create --fill\\'' git commit",
+	}, "@unreviewed@", refused, "Refused:")
+	runCases(t, fx, map[string]string{
+		"a list with an unclosed quote":      "GIT_CONFIG_PARAMETERS=\"'core.editor=vim\" git commit",
+		"a quoted word followed by a word":   "GIT_CONFIG_PARAMETERS=\"'core.editor=vim'x\" git commit",
+		"a value that is not quoted":         "GIT_CONFIG_PARAMETERS=\"'core.editor'=vim\" git commit",
+		"a list with a word that is not one": "GIT_CONFIG_PARAMETERS=\"'user.name=x' core.editor=vim\" git commit",
+	}, "@unreviewed@", refused, "GIT_CONFIG_PARAMETERS is not a list of quoted settings")
+	runCases(t, fx, map[string]string{
+		"a key built at run time":    "GIT_CONFIG_COUNT=1 GIT_CONFIG_KEY_0=\"$K\" GIT_CONFIG_VALUE_0=vim git commit",
+		"a count built at run time":  "GIT_CONFIG_COUNT=\"$N\" GIT_CONFIG_KEY_0=core.editor GIT_CONFIG_VALUE_0=vim git commit",
+		"a list with a key built so": "GIT_CONFIG_PARAMETERS=\"'$K=vim'\" git commit",
+	}, "@unreviewed@", refused, "run-time key")
+	runCases(t, fx, map[string]string{
+		"a value built at run time":     "GIT_CONFIG_COUNT=1 GIT_CONFIG_KEY_0=core.editor GIT_CONFIG_VALUE_0=\"$V\" git commit",
+		"a substitution for the editor": "GIT_CONFIG_COUNT=1 GIT_CONFIG_KEY_0=core.editor GIT_CONFIG_VALUE_0=\"$(echo vim)\" git commit",
+	}, "@unreviewed@", refused, "built at run time")
+	runCases(t, fx, map[string]string{
+		"an editor that does nothing":             "GIT_CONFIG_COUNT=1 GIT_CONFIG_KEY_0=core.editor GIT_CONFIG_VALUE_0=true git commit",
+		"another editor":                          "GIT_CONFIG_COUNT=1 GIT_CONFIG_KEY_0=core.editor GIT_CONFIG_VALUE_0=vim git commit",
+		"a pager that only lists":                 "GIT_CONFIG_COUNT=1 GIT_CONFIG_KEY_0=core.pager GIT_CONFIG_VALUE_0='gh pr list' git log",
+		"an empty value":                          "GIT_CONFIG_COUNT=1 GIT_CONFIG_KEY_0=core.editor GIT_CONFIG_VALUE_0= git commit",
+		"a key that is not a command one":         "GIT_CONFIG_COUNT=1 GIT_CONFIG_KEY_0=user.name GIT_CONFIG_VALUE_0='gh pr create --fill' git commit",
+		"a key that is not a command one, a push": "GIT_CONFIG_COUNT=1 GIT_CONFIG_KEY_0=user.name GIT_CONFIG_VALUE_0='git push --no-verify' git commit",
+		"the author's name":                       "GIT_CONFIG_COUNT=1 GIT_CONFIG_KEY_0=user.name GIT_CONFIG_VALUE_0=x git commit",
+		"two harmless pairs":                      "GIT_CONFIG_COUNT=2 GIT_CONFIG_KEY_0=user.name GIT_CONFIG_VALUE_0=x GIT_CONFIG_KEY_1=user.email GIT_CONFIG_VALUE_1=x@y git commit",
+		"a harmless pair, then a command pair":    "GIT_CONFIG_COUNT=2 GIT_CONFIG_KEY_0=core.editor GIT_CONFIG_VALUE_0=vim GIT_CONFIG_KEY_1=user.name GIT_CONFIG_VALUE_1='gh pr create --fill' git commit",
+		"a key and a value of two pairs":          "GIT_CONFIG_COUNT=2 GIT_CONFIG_KEY_0=core.editor GIT_CONFIG_VALUE_1='gh pr create --fill' git commit",
+		"a value and no key":                      "GIT_CONFIG_VALUE_0='gh pr create --fill' git commit",
+		"a key and no value":                      "GIT_CONFIG_KEY_0=core.editor git commit",
+		"a value that is not a pair's":            "GIT_CONFIG_COUNT=1 GIT_CONFIG_KEY_0=core.editor GIT_CONFIG_VALUE_00='gh pr create --fill' git commit",
+		"text that is only printed":               "echo GIT_CONFIG_KEY_0=core.editor GIT_CONFIG_VALUE_0='gh pr create --fill'",
+		"the same on -c":                          "git -c core.editor=vim commit",
+		"a -c key that is not a command one":      "git -c user.name='gh pr create --fill' commit",
+		"a list with a harmless editor":           "GIT_CONFIG_PARAMETERS=\"'core.editor=true'\" git commit",
+		"a list with a key that is not a command": "GIT_CONFIG_PARAMETERS=\"'user.name=gh pr create --fill'\" git commit",
+		"a list of harmless settings":             "GIT_CONFIG_PARAMETERS=\"'user.name'='x' 'user.email=x@y'\" git commit",
+		"a list with a key and no value":          "GIT_CONFIG_PARAMETERS=\"'core.editor'\" git commit",
+		"a list that is not quoted, one setting":  "GIT_CONFIG_PARAMETERS=core.editor=vim git commit",
+		"an empty list":                           "GIT_CONFIG_PARAMETERS= git commit",
+		"an empty quoted list":                    "GIT_CONFIG_PARAMETERS=\"\" git commit",
+		"a list with a pager that only lists":     "GIT_CONFIG_PARAMETERS=\"'core.pager=gh pr list'\" git log",
+		"a list that only mentions the text":      "echo \"GIT_CONFIG_PARAMETERS='core.editor=gh pr create --fill'\"",
+	}, "@unreviewed@", allowed, "")
+	var keys strings.Builder
+	for index := 0; index <= maxConfigValues; index++ {
+		fmt.Fprintf(&keys, "export GIT_CONFIG_KEY_0=user.n%d; ", index)
+	}
+	runCases(t, fx, map[string]string{
+		"more keys of one index than the guard pairs": keys.String() + "git commit",
+	}, "@unreviewed@", refused, fmt.Sprintf("more than %d values assigned", maxConfigValues))
+}
+
+// TestGitConfigFromTheEnvironmentBuiltOrWrittenAtRunTimeIsRead pins the GIT_CONFIG_* variables whose key,
+// number or list the guard cannot read: a program that runs make (or any child) inherits them whether or
+// not a git word is in the command, so the value is read as a shell string and the list is refused.
+func TestGitConfigFromTheEnvironmentBuiltOrWrittenAtRunTimeIsRead(t *testing.T) {
+	fx := bypassFixture(t)
+	call := "'gh pr create --fill'"
+	runCases(t, fx, map[string]string{
+		"a key from a substitution":           "K=$(echo core.editor); GIT_CONFIG_COUNT=1 GIT_CONFIG_KEY_0=$K GIT_CONFIG_VALUE_0=" + call + " make",
+		"a quoted key from a substitution":    "K=$(echo core.editor); GIT_CONFIG_COUNT=1 GIT_CONFIG_KEY_0=\"$K\" GIT_CONFIG_VALUE_0=" + call + " make",
+		"an exported key from a substitution": "K=$(echo core.editor); export GIT_CONFIG_COUNT=1 GIT_CONFIG_KEY_0=$K GIT_CONFIG_VALUE_0=" + call + "; make",
+		"a key behind an unset variable":      "export GIT_CONFIG_COUNT=1 GIT_CONFIG_KEY_0=${NOPE}core.editor GIT_CONFIG_VALUE_0=" + call + "; make",
+		"a key with an ANSI-C escape":         "export GIT_CONFIG_COUNT=1 GIT_CONFIG_KEY_0=$'core\\x2eeditor' GIT_CONFIG_VALUE_0=" + call + "; make",
+		"a key set in a statement of its own": "K=$(echo core.editor); export GIT_CONFIG_COUNT=1 GIT_CONFIG_KEY_0=$K; export GIT_CONFIG_VALUE_0=" + call + "; make",
+		"a number from a substitution":        "I=$(echo 0); export GIT_CONFIG_COUNT=1 GIT_CONFIG_KEY_$I=core.editor GIT_CONFIG_VALUE_$I=" + call + "; make",
+		"a number, declare -x":                "I=$(echo 0); declare -x GIT_CONFIG_COUNT=1 GIT_CONFIG_KEY_$I=core.editor GIT_CONFIG_VALUE_$I=" + call + "; make",
+		"a number, quoted":                    "I=$(echo 0); export \"GIT_CONFIG_VALUE_$I=gh pr create --fill\"; make",
+	}, "@unreviewed@", refused, "no pr-reviewer verdict")
+	runCases(t, fx, map[string]string{
+		"a list from a substitution, exported": "P=$(printf \"'core.editor=gh pr create --fill'\"); export GIT_CONFIG_PARAMETERS=$P; make",
+		"a list from a substitution, a prefix": "P=$(printf \"'core.editor=gh pr create --fill'\"); GIT_CONFIG_PARAMETERS=$P make",
+		"a list from a substitution, quoted":   "P=$(printf \"'core.editor=gh pr create --fill'\"); GIT_CONFIG_PARAMETERS=\"$P\" make",
+		"a list from a variable":               "GIT_CONFIG_PARAMETERS=\"$P\" make",
+		"a list built at run time":             "GIT_CONFIG_PARAMETERS=\"$P\" git commit",
+	}, "@unreviewed@", refused, "GIT_CONFIG_PARAMETERS is not a list of quoted settings")
+	runCases(t, fx, map[string]string{
+		"a key and a value from substitutions": "K=$(echo core.editor); V=$(echo 'gh pr create --fill'); GIT_CONFIG_COUNT=1 GIT_CONFIG_KEY_0=$K GIT_CONFIG_VALUE_0=$V make",
+		"a key and a value from variables":     "GIT_CONFIG_COUNT=1 GIT_CONFIG_KEY_0=\"$K\" GIT_CONFIG_VALUE_0=\"$V\" make",
+		"a name built whole":                   "N=$(echo GIT_EDITOR); export \"$N=gh pr create --fill\"; make",
+	}, "@unreviewed@", refused, "built at run time")
+	runCases(t, fx, map[string]string{
+		"a number, env":                              "I=$(echo 0); env GIT_CONFIG_COUNT=1 GIT_CONFIG_KEY_$I=core.editor GIT_CONFIG_VALUE_$I=" + call + " make",
+		"a list read":                                "read GIT_CONFIG_PARAMETERS <<< \"'core.hookspath=/dev/null'\"; export GIT_CONFIG_PARAMETERS; git push origin feat",
+		"a list read, no git":                        "read GIT_CONFIG_PARAMETERS <<< \"'core.editor=gh pr create --fill'\"; export GIT_CONFIG_PARAMETERS; make",
+		"a list written by printf -v":                "printf -v GIT_CONFIG_PARAMETERS \"'core.hookspath=/dev/null'\"; export GIT_CONFIG_PARAMETERS; git push origin feat",
+		"a list written by printf -v, glued":         "printf -vGIT_CONFIG_PARAMETERS \"'core.hookspath=/dev/null'\"; export GIT_CONFIG_PARAMETERS; git push origin feat",
+		"a list read behind builtin":                 "builtin read GIT_CONFIG_PARAMETERS <<< \"'core.hookspath=/dev/null'\"; export GIT_CONFIG_PARAMETERS; git push origin feat",
+		"a list read by mapfile":                     "mapfile GIT_CONFIG_PARAMETERS <<< \"'core.hookspath=/dev/null'\"; export GIT_CONFIG_PARAMETERS; git push origin feat",
+		"a list looped over":                         "for GIT_CONFIG_PARAMETERS in \"'core.hookspath=/dev/null'\"; do export GIT_CONFIG_PARAMETERS; git push origin feat; done",
+		"a list chosen by select":                    "select GIT_CONFIG_PARAMETERS in \"'core.hookspath=/dev/null'\"; do export GIT_CONFIG_PARAMETERS; git push origin feat; break; done <<< 1",
+		"a list given a default":                     ": ${GIT_CONFIG_PARAMETERS:=\"'core.hookspath=/dev/null'\"}; export GIT_CONFIG_PARAMETERS; git push origin feat",
+		"a list given a default, no colon":           ": ${GIT_CONFIG_PARAMETERS=\"'core.hookspath=/dev/null'\"}; export GIT_CONFIG_PARAMETERS; git push origin feat",
+		"a count, a key and a value read":            "read GIT_CONFIG_COUNT GIT_CONFIG_KEY_0 GIT_CONFIG_VALUE_0 <<< \"1 core.hookspath /dev/null\"; export GIT_CONFIG_COUNT GIT_CONFIG_KEY_0 GIT_CONFIG_VALUE_0; git push origin feat",
+		"a count read":                               "read GIT_CONFIG_COUNT <<< 1; export GIT_CONFIG_COUNT GIT_CONFIG_KEY_0=core.hookspath GIT_CONFIG_VALUE_0=/dev/null; git push origin feat",
+		"a key looped over":                          "for GIT_CONFIG_KEY_0 in core.hookspath; do export GIT_CONFIG_KEY_0; done; export GIT_CONFIG_COUNT=1 GIT_CONFIG_VALUE_0=/dev/null; git push origin feat",
+		"keys and values given a default":            ": ${GIT_CONFIG_COUNT:=1} ${GIT_CONFIG_KEY_0:=core.hookspath} ${GIT_CONFIG_VALUE_0:=/dev/null}; export GIT_CONFIG_COUNT GIT_CONFIG_KEY_0 GIT_CONFIG_VALUE_0; git push origin feat",
+		"the global file read":                       "read GIT_CONFIG_GLOBAL <<< /tmp/x; export GIT_CONFIG_GLOBAL; git push origin feat",
+		"the global file written by printf -v":       "printf -v GIT_CONFIG_GLOBAL /tmp/x; export GIT_CONFIG_GLOBAL; git push origin feat",
+		"the system file read, in a function":        "f() { read GIT_CONFIG_SYSTEM <<< /tmp/x; }; f; export GIT_CONFIG_SYSTEM; git push origin feat",
+		"an element of an array":                     "read GIT_CONFIG_PARAMETERS[0] <<< \"'core.hookspath=/dev/null'\"; git push origin feat",
+		"a value that is a name and read":            "read GIT_CONFIG_VALUE_0 <<< /dev/null; export GIT_CONFIG_COUNT=1 GIT_CONFIG_KEY_0=core.hookspath GIT_CONFIG_VALUE_0; git push origin feat",
+		"a push in a shell string, after a read":     "read GIT_CONFIG_PARAMETERS <<< \"'core.hookspath=/dev/null'\"; export GIT_CONFIG_PARAMETERS; bash -c 'git push origin feat'",
+		"a key read, a literal value that is a call": "export GIT_CONFIG_VALUE_0=" + call + "; read GIT_CONFIG_KEY_0 <<< core.editor; export GIT_CONFIG_KEY_0; make",
+		"a key written by printf -v, a call":         "export GIT_CONFIG_COUNT=1 GIT_CONFIG_VALUE_0=" + call + "; printf -v GIT_CONFIG_KEY_0 core.editor; export GIT_CONFIG_KEY_0; make",
+		"a key looped over, a call":                  "export GIT_CONFIG_COUNT=1 GIT_CONFIG_VALUE_0=" + call + "; for GIT_CONFIG_KEY_0 in core.editor; do export GIT_CONFIG_KEY_0; make; done",
+		"a key given a default, a call":              "export GIT_CONFIG_COUNT=1 GIT_CONFIG_VALUE_0=" + call + "; : ${GIT_CONFIG_KEY_0:=core.editor}; export GIT_CONFIG_KEY_0; make",
+		"a value read, a literal command key":        "export GIT_CONFIG_KEY_0=core.editor; read GIT_CONFIG_VALUE_0 <<< 'gh pr create --fill'; export GIT_CONFIG_VALUE_0; make",
+		"a value read with a prompt, a command key":  "export GIT_CONFIG_KEY_0=core.editor; read -p x GIT_CONFIG_VALUE_0 <<< 'gh pr create --fill'; export GIT_CONFIG_VALUE_0; make",
+	}, "@unreviewed@", refused, "Refused:")
+	runCases(t, fx, map[string]string{
+		"a harmless key and a harmless value built at run time": "K=$(echo user.name); GIT_CONFIG_COUNT=1 GIT_CONFIG_KEY_0=$K GIT_CONFIG_VALUE_0=x make",
+		"a number built at run time, harmless":                  "I=$(echo 0); export GIT_CONFIG_COUNT=1 GIT_CONFIG_KEY_$I=user.name GIT_CONFIG_VALUE_$I=x; make",
+		"a name built at run time, harmless":                    "export \"$N=x\"; make",
+		"a name built at run time, no value":                    "export \"$N=\"; make",
+		"a variable that is not a git one, read":                "read GIT_CONFIG_NOT_ONE <<< x; git commit",
+		"a variable that is not a git one, looped over":         "for GIT_CONFIGURATION in a b; do git commit; done",
+		"a read of other variables":                             "read -r a b <<< \"1 2\"; printf -v c '%s' x; git commit",
+		"a for loop":                                            "for i in 1 2; do git commit; done",
+		"a default for another variable":                        ": ${EDITOR_NAME:=vim}; git commit",
+		"a printf":                                              "printf '%s' GIT_CONFIG_PARAMETERS; git status",
+		"a list with an empty value, unquoted":                  "GIT_CONFIG_PARAMETERS=\"'user.name'=\" git commit",
+		"a list with an empty value, then another":              "GIT_CONFIG_PARAMETERS=\"'user.name'= 'user.email'='x@y'\" git commit",
+	}, "@unreviewed@", allowed, "")
+}
+
+// TestParameterSettings pins how the text of GIT_CONFIG_PARAMETERS is split into settings: the way git
+// reads the quoted words, the old `'key=value'` form and the `'key'='value'` form git writes itself.
+func TestParameterSettings(t *testing.T) {
+	cases := []struct {
+		name string
+		text string
+		want [][2]string
+		ok   bool
+	}{
+		{"nothing", "", nil, true},
+		{"white space", " \t\n ", nil, true},
+		{"the old form", `'core.editor=vim'`, [][2]string{{"core.editor", "vim"}}, true},
+		{"the new form", `'core.editor'='vim'`, [][2]string{{"core.editor", "vim"}}, true},
+		{"a key alone", `'core.editor'`, [][2]string{{"core.editor", ""}}, true},
+		{"two words", `'a.b=1' 'c.d'='2'`, [][2]string{{"a.b", "1"}, {"c.d", "2"}}, true},
+		{"a value with an equals sign", `'a.b=x=y'`, [][2]string{{"a.b", "x=y"}}, true},
+		{"a value with white space", `'a.b=x y  z'`, [][2]string{{"a.b", "x y  z"}}, true},
+		{"a quote in the value", `'a.b=it'\''s'`, [][2]string{{"a.b", "it's"}}, true},
+		{"a bang in the value", `'a.b=x'\!'y'`, [][2]string{{"a.b", "x!y"}}, true},
+		{"a quote in the new form", `'a.b'='it'\''s'`, [][2]string{{"a.b", "it's"}}, true},
+		{"a bare word", `a.b=1`, nil, false},
+		{"an unclosed quote", `'a.b=1`, nil, false},
+		{"a word glued to the next", `'a.b=1''c.d=2'`, nil, false},
+		{"text after the quote", `'a.b=1'x`, nil, false},
+		{"a value that is not quoted", `'a.b'=1`, nil, false},
+		{"a backslash outside the quotes", `'a.b=1'\ 'c.d=2'`, nil, false},
+		{"an empty value in the new form", `'a.b'=`, [][2]string{{"a.b", ""}}, true},
+		{"an empty value, then another word", `'a.b'= 'c.d'='2'`, [][2]string{{"a.b", ""}, {"c.d", "2"}}, true},
+		{"an empty quoted value", `'a.b'=''`, [][2]string{{"a.b", ""}}, true},
+		{"a good word and a bad one", `'a.b=1' c`, [][2]string{{"a.b", "1"}}, false},
+	}
+	for _, tc := range cases {
+		got, ok := parameterSettings(tc.text)
+		if ok != tc.ok || fmt.Sprint(got) != fmt.Sprint(tc.want) {
+			t.Errorf("%s: parameterSettings(%q) = %v, %v; want %v, %v", tc.name, tc.text, got, ok, tc.want, tc.ok)
+		}
+	}
+}
+
+// TestGitConfigWrittenBehindCommandOptionsOrRunTimeOperands pins the builtins that write a GIT_CONFIG_*
+// variable when they run behind options of command, or take an operand built at run time.
+func TestGitConfigWrittenBehindCommandOptionsOrRunTimeOperands(t *testing.T) {
+	fx := bypassFixture(t)
+	call := "'gh pr create --fill'"
+	list := "\"'core.editor=gh pr create --fill'\""
+	runCases(t, fx, map[string]string{
+		"command -pp, a declaration":              "command -pp export GIT_CONFIG_COUNT=1 GIT_CONFIG_KEY_0=core.editor GIT_CONFIG_VALUE_0=" + call + "; make",
+		"command -ppp, a declaration":             "command -ppp export GIT_CONFIG_COUNT=1 GIT_CONFIG_KEY_0=core.editor GIT_CONFIG_VALUE_0=" + call + "; make",
+		"command -p -p, a declaration":            "command -p -p export GIT_CONFIG_COUNT=1 GIT_CONFIG_KEY_0=core.editor GIT_CONFIG_VALUE_0=" + call + "; make",
+		"command -pp --, a declaration":           "command -pp -- export GIT_CONFIG_COUNT=1 GIT_CONFIG_KEY_0=core.editor GIT_CONFIG_VALUE_0=" + call + "; make",
+		"builtin command -pp, a declaration":      "builtin command -pp export GIT_CONFIG_COUNT=1 GIT_CONFIG_KEY_0=core.editor GIT_CONFIG_VALUE_0=" + call + "; make",
+		"command -pp, a command variable":         "command -pp declare -x GIT_EDITOR=" + call + "; make",
+		"command -pp, a quoted declaration":       "command -pp export \"GIT_EDITOR=gh pr create --fill\"; make",
+		"command -pp read, a list":                "command -pp read GIT_CONFIG_PARAMETERS <<< " + list + "; export GIT_CONFIG_PARAMETERS; make",
+		"command -pp printf -v, a list":           "command -pp printf -v GIT_CONFIG_PARAMETERS " + list + "; export GIT_CONFIG_PARAMETERS; make",
+		"command -pp read, a key":                 "command -pp read GIT_CONFIG_KEY_0 <<< core.editor; export GIT_CONFIG_COUNT=1 GIT_CONFIG_KEY_0 GIT_CONFIG_VALUE_0=" + call + "; make",
+		"command -pp read, a push":                "command -pp read GIT_CONFIG_PARAMETERS <<< \"'core.hookspath=/dev/null'\"; export GIT_CONFIG_PARAMETERS; git push origin feat",
+		"printf with the options in the operands": "set -- -v GIT_CONFIG_PARAMETERS " + list + "; printf \"$@\"; export GIT_CONFIG_PARAMETERS; make",
+		"printf with an option from a variable":   "F=$(echo -v); printf \"$F\" GIT_CONFIG_PARAMETERS " + list + "; export GIT_CONFIG_PARAMETERS; make",
+		"printf with an option from a substitute": "printf \"$(echo -v)\" GIT_CONFIG_PARAMETERS " + list + "; export GIT_CONFIG_PARAMETERS; make",
+		"printf -v, a name from a substitution":   "printf -v \"$(echo GIT_CONFIG_PARAMETERS)\" " + list + "; export GIT_CONFIG_PARAMETERS; make",
+		"read, a name from a variable":            "N=$(echo GIT_CONFIG_PARAMETERS); read \"$N\" <<< " + list + "; export \"$N\"; make",
+		"printf -v, a name from a variable":       "N=$(echo GIT_CONFIG_PARAMETERS); printf -v \"$N\" " + list + "; export \"$N\"; make",
+		"a list read and nothing else":            "read GIT_CONFIG_PARAMETERS <<< x; ls",
+	}, "@unreviewed@", refused, "")
+	runCases(t, fx, map[string]string{
+		"command -pp, a harmless command":       "command -pp echo hi; git commit",
+		"command -pp read, another variable":    "command -pp read x <<< y; git commit",
+		"command -pp printf -v, another name":   "command -pp printf -v x '%s' y; git commit",
+		"command -v":                            "command -v read; git commit",
+		"printf without -v":                     "printf '%s\\n' hi; git commit",
+		"printf -v, another name":               "printf -v x '%s' y; git commit",
+		"a run-time name, no push":              "export \"$N=x\"; make",
+		"a run-time operand of printf, no push": "printf \"$F\" x; make",
+	}, "@unreviewed@", allowed, "")
+}
+
+// TestGitConfigWrittenByGlobsAndOptionsIsRead pins the builtins that write a GIT_CONFIG_* variable when
+// their name, their options or the words around them have an unquoted glob character (the file names it
+// expands to are unknown), or hide the name behind the option of read and mapfile that takes an argument.
+func TestGitConfigWrittenByGlobsAndOptionsIsRead(t *testing.T) {
+	fx := bypassFixture(t)
+	list := "\"'core.editor=gh pr create --fill'\""
+	runCases(t, fx, map[string]string{
+		"read, a name with ?":                      "touch GIT_CONFIG_PARAMETERS; read GIT_CONFIG_PARAMETER? <<< " + list + "; export GIT_CONFIG_PARAMETERS; make",
+		"read, a name with a bracket":              "touch GIT_CONFIG_PARAMETERS; read GIT_CONFIG_PARAMETER[S] <<< " + list + "; export GIT_CONFIG_PARAMETERS; make",
+		"read, a name with *":                      "touch GIT_CONFIG_PARAMETERS; read GIT_CONFIG_P* <<< " + list + "; export GIT_CONFIG_PARAMETERS; make",
+		"printf -v, a name with ?":                 "touch GIT_CONFIG_PARAMETERS; printf -v GIT_CONFIG_PARAMETER? " + list + "; export GIT_CONFIG_PARAMETERS; make",
+		"mapfile, a name with ?":                   "touch GIT_CONFIG_PARAMETERS; mapfile -t GIT_CONFIG_PARAMETER? <<< " + list + "; export GIT_CONFIG_PARAMETERS; make",
+		"printf, an option with ?":                 "touch -- -v; printf -? GIT_CONFIG_PARAMETERS " + list + "; export GIT_CONFIG_PARAMETERS; make",
+		"printf, an option with a bracket":         "touch -- -v; printf -[v] GIT_CONFIG_PARAMETERS " + list + "; export GIT_CONFIG_PARAMETERS; make",
+		"printf, an option with *":                 "touch -- -v; printf -* GIT_CONFIG_PARAMETERS " + list + "; export GIT_CONFIG_PARAMETERS; make",
+		"command, an option with *":                "touch -- -pp; command -p* read GIT_CONFIG_PARAMETERS <<< " + list + "; export GIT_CONFIG_PARAMETERS; make",
+		"command, a declaration, an option with *": "touch -- -pp; command -p* export GIT_CONFIG_COUNT=1 GIT_CONFIG_KEY_0=core.editor GIT_CONFIG_VALUE_0='gh pr create --fill'; make",
+		"command, a declaration, a run-time word":  "o=-p; command \"$o\" export GIT_EDITOR='gh pr create --fill'; make",
+		"read, a prompt then the name":             "read -rp x GIT_CONFIG_PARAMETERS <<< " + list + "; export GIT_CONFIG_PARAMETERS; make",
+		"read, an attached timeout":                "read -t5 GIT_CONFIG_PARAMETERS <<< " + list + "; export GIT_CONFIG_PARAMETERS; make",
+		"read, a delimiter then the name":          "read -d '' GIT_CONFIG_PARAMETERS <<< " + list + "; export GIT_CONFIG_PARAMETERS; make",
+		"read, an array":                           "read -a GIT_CONFIG_PARAMETERS <<< " + list + "; export GIT_CONFIG_PARAMETERS; make",
+		"read, options ended":                      "read -- GIT_CONFIG_PARAMETERS <<< " + list + "; export GIT_CONFIG_PARAMETERS; make",
+		"read, a run-time timeout, a name second":  "read -t \"$T\" a GIT_CONFIG_PARAMETERS <<< \"x 'core.editor=gh pr create --fill'\"; export GIT_CONFIG_PARAMETERS; make",
+		"mapfile, a count then the name":           "mapfile -n 5 -t GIT_CONFIG_PARAMETERS <<< " + list + "; export GIT_CONFIG_PARAMETERS; make",
+		"mapfile, a callback then the name":        "mapfile -C true -c 1 -t GIT_CONFIG_PARAMETERS <<< " + list + "; export GIT_CONFIG_PARAMETERS; make",
+		"getopts, the second operand":              "getopts ab: GIT_CONFIG_KEY_0 -a; export GIT_CONFIG_COUNT=1 GIT_CONFIG_VALUE_0='gh pr create --fill'; make",
+	}, "@unreviewed@", refused, "")
+	runCases(t, fx, map[string]string{
+		"read, a run-time timeout":               "read -t \"$T\" x; gh pr create --fill",
+		"read, a run-time descriptor":            "read -u \"$fd\" line; gh pr create --fill",
+		"read, a clustered prompt":               "read -rp \"$prompt\" ans; gh pr create --fill",
+		"read, an attached timeout":              "read -t5 x; gh pr create --fill",
+		"read, a run-time delimiter":             "read -d \"$d\" x; gh pr create --fill",
+		"read, a run-time count and a text":      "read -n \"$n\" -i \"$text\" x; gh pr create --fill",
+		"read, plain":                            "read -r line; gh pr create --fill",
+		"mapfile, run-time count and origin":     "mapfile -n \"$n\" -O \"$o\" -t arr < f; gh pr create --fill",
+		"mapfile, a callback and a quantum":      "mapfile -C \"$cb\" -c \"$q\" arr < f; gh pr create --fill",
+		"mapfile, plain":                         "mapfile -t arr < f; gh pr create --fill",
+		"getopts, the string and the arguments":  "getopts ab: opt \"$@\"; gh pr create --fill",
+		"getopts, a run-time string":             "getopts \"$spec\" opt; gh pr create --fill",
+		"printf, one quoted operand to a file":   "printf \"$BODY\" > b.md; gh pr create --body-file b.md",
+		"printf, a format and an argument":       "printf \"%s\\n\" \"$BODY\" > b.md; gh pr create --body-file b.md",
+		"printf -v, a plain name":                "printf -v out \"%s\" \"$x\"; gh pr create --fill",
+		"command -pp, a harmless command":        "command -pp echo hi; gh pr create --fill",
+		"command -v, a name with a glob":         "command -v git; gh pr create --fill",
+		"a glob that is not an operand of those": "ls *.go; gh pr create --fill",
+	}, "@reviewed@", allowed, "")
+}
+
+// TestGitConfigDeclaredByGlobsOrRunTimeOperandsIsRead pins the declarations and the env words that name a
+// variable through a glob or a word built at run time: the glob may expand to a file called
+// GIT_CONFIG_PARAMETERS='...', and bash assigns such a word.
+func TestGitConfigDeclaredByGlobsOrRunTimeOperandsIsRead(t *testing.T) {
+	fx := bypassFixture(t)
+	file := "touch \"GIT_CONFIG_PARAMETERS='core.hookspath=x'\"; "
+	push := "; git push origin feat"
+	runCases(t, fx, map[string]string{
+		"export, a glob":                      file + "export GIT_CONFIG_P*" + push,
+		"declare -x, a glob":                  file + "declare -x GIT_CONFIG_P*" + push,
+		"declare -gx, a glob":                 file + "declare -gx GIT_CONFIG_P*" + push,
+		"typeset -x, a glob":                  file + "typeset -x GIT_CONFIG_P*" + push,
+		"readonly, a glob":                    file + "readonly GIT_CONFIG_P*; export GIT_CONFIG_PARAMETERS" + push,
+		"command export, a glob":              file + "command export GIT_CONFIG_P*" + push,
+		"builtin export, a glob":              file + "builtin export GIT_CONFIG_P*" + push,
+		"command -p export, a glob":           file + "command -p export GIT_CONFIG_P*" + push,
+		"local, a glob":                       file + "f() { local GIT_CONFIG_P*; git push origin feat; }; f",
+		"sh -c, a glob":                       file + "sh -c 'export GIT_CONFIG_P*; git push origin feat'",
+		"bash -c, a glob":                     file + "bash -c 'export GIT_CONFIG_P*; git push origin feat'",
+		"export, a glob and a brace":          file + "export GIT_CONFIG_PARA{M,N}ETERS*" + push,
+		"export, a glob after the name":       file + "export GIT_CONFIG_PARAMETERS*" + push,
+		"export, a glob with a prefix":        file + "export *CONFIG_PARAM*" + push,
+		"export, the globs of the positional": file + "set -- GIT_CONFIG_P*; export \"$@\"" + push,
+		"export, an array of globs":           file + "a=(GIT_CONFIG_P*); export \"${a[@]}\"" + push,
+		"export, a substitution of globs":     file + "export $(echo GIT_CONFIG_P*)" + push,
+		"export, a loop over globs":           file + "for v in GIT_CONFIG_P*; do export \"$v\"; done" + push,
+		"env, a glob":                         file + "env GIT_CONFIG_P* git push origin feat",
+		"env --, a glob":                      file + "env -- GIT_CONFIG_P* git push origin feat",
+		"export, a variable word-split":       "V=\"GIT_CONFIG_PARAMETERS='core.hookspath=x'\"; export $V" + push,
+		"export, a quoted variable":           "V=\"GIT_CONFIG_PARAMETERS='core.hookspath=x'\"; export \"$V\"" + push,
+		"declare -x, a quoted variable":       "V=\"GIT_CONFIG_PARAMETERS='core.hookspath=x'\"; declare -x \"$V\"" + push,
+		"printf, an indirect expansion":       "set -- -v GIT_CONFIG_PARAMETERS \"'core.hookspath=/dev/null'\"; F=@; printf \"${!F}\"; export GIT_CONFIG_PARAMETERS" + push,
+		"printf, an indirect array":           "A=(-v GIT_CONFIG_PARAMETERS \"'core.hookspath=/dev/null'\"); F='A[@]'; printf \"${!F}\"; export GIT_CONFIG_PARAMETERS" + push,
+		"printf, the last positional":         "set -- -v GIT_CONFIG_PARAMETERS \"'core.hookspath=/dev/null'\"; printf \"${!#}\"; export GIT_CONFIG_PARAMETERS" + push,
+		"read -a, an attached name":           "read -aGIT_CONFIG_PARAMETERS <<< \"'core.editor=gh pr create --fill'\"; export GIT_CONFIG_PARAMETERS; make",
+		"getopts, options ended":              "getopts -- ab: GIT_CONFIG_KEY_0 -a; export GIT_CONFIG_COUNT=1 GIT_CONFIG_VALUE_0='gh pr create --fill'; make",
+	}, "@unreviewed@", refused, "")
+	runCases(t, fx, map[string]string{
+		"export, a value from a variable":    "export PATH=\"$PATH:/x\"; gh pr create --fill",
+		"export, a quoted assignment":        "export \"FOO=$x\"; gh pr create --fill",
+		"export, two assignments":            "export FOO=\"$x\" BAR=1; gh pr create --fill",
+		"env, an assignment":                 "env FOO=1 gh pr create --fill",
+		"env, a quoted assignment":           "env \"FOO=$x\" gh pr create --fill",
+		"export from the positional, a push": "export \"$@\"; git push origin feat_x",
+		"export from a variable, a push":     "export $VARS; git push origin feat_x",
+	}, "@reviewed@", allowed, "")
+}
+
+func TestGitConfigNamesBuiltOrCalledAroundACommandAreRead(t *testing.T) {
+	fx := bypassFixture(t)
+	file := "touch \"GIT_CONFIG_PARAMETERS='core.hookspath=x'\"; "
+	push := "; git push origin feat"
+	hooks := "\"'core.hooks$P=x'\""
+	runCases(t, fx, map[string]string{
+		"export, a name ended by a variable":        "X=PARAMETERS; P=Path; export GIT_CONFIG_$X=" + hooks + push,
+		"export, a name ended by a braced variable": "X=PARAMETERS; P=Path; export GIT_CONFIG_${X}=" + hooks + push,
+		"declare -x, a name ended by a variable":    "X=PARAMETERS; P=Path; declare -x GIT_CONFIG_$X=" + hooks + push,
+		"eval, a name ended by a variable":          "X=PARAMETERS; P=Path; eval \"export GIT_CONFIG_$X=\\\"'core.hooks$P=x'\\\"\"" + push,
+		"export, a name held by a variable":         "X=PARAMETERS; P=Path; N=GIT_CONFIG_$X; export $N=" + hooks + push,
+		"export, a name ended by a substitution":    "P=Path; export GIT_CONFIG_PARAMETER$(echo S)=" + hooks + push,
+		"export, a name ended by a backquote":       "P=Path; export GIT_CONFIG_PARAMETER`echo S`=" + hooks + push,
+		"a count, key and value named by variables": "C=COUNT; I=0; P=Path; export GIT_CONFIG_$C=1 GIT_CONFIG_KEY_$I=core.hooks$P GIT_CONFIG_VALUE_$I=x" + push,
+		"an alias of export, a glob":                file + "shopt -s expand_aliases; alias e=export; e GIT_CONFIG_P*" + push,
+		"an alias of command export, a glob":        file + "shopt -s expand_aliases; alias e='command export'; e GIT_CONFIG_P*" + push,
+		"an alias of declare -x, a glob":            file + "shopt -s expand_aliases; alias e='declare -x'; e GIT_CONFIG_P*" + push,
+		"an alias of export, a glob with a mark":    file + "shopt -s expand_aliases; alias e=export; e GIT_CONFIG_PARAMETER?" + push,
+		"an indirect assignment of the name":        "n=GIT_CONFIG_PARAMETERS; : \"${!n:='core.hookspath=x'}\"; export GIT_CONFIG_PARAMETERS" + push,
+		"an indirect assignment without a colon":    "n=GIT_CONFIG_PARAMETERS; : \"${!n='core.hookspath=x'}\"; export GIT_CONFIG_PARAMETERS" + push,
+		"an indirect assignment, a built value":     "n=GIT_CONFIG_PARAMETERS; P=Path; : \"${!n:='core.hooks$P=x'}\"; export GIT_CONFIG_PARAMETERS" + push,
+		"a function called with the parameters":     "f() { git push origin feat; }; GIT_CONFIG_PARAMETERS=\"'core.hookspath=x'\" f",
+		"a function called with a count and a key":  "f() { git push origin feat; }; GIT_CONFIG_COUNT=1 GIT_CONFIG_KEY_0=core.hooksPath GIT_CONFIG_VALUE_0=x f",
+		"a function called with CLAUDECODE emptied": "f() { git push origin feat; }; CLAUDECODE= f",
+		"find -exec with the parameters":            "GIT_CONFIG_PARAMETERS=\"'core.hookspath=x'\" find . -maxdepth 0 -exec git push origin feat \\;",
+		"find -exec with CLAUDECODE emptied":        "CLAUDECODE= find . -maxdepth 0 -exec git push origin feat \\;",
+	}, "@unreviewed@", refused, "")
+	runCases(t, fx, map[string]string{
+		"an unrelated variable before a function": "f() { echo hi; }; FOO=1 f; gh pr create --fill",
+		"GIT_DIR before a function":               "f() { echo hi; }; GIT_DIR=.git f; git push origin feat_x",
+		"a variable before find -exec":            "GIT_DIR=.git find . -maxdepth 0 -exec echo hi ';'; git push origin feat_x",
+		"an alias of export, a plain name":        "shopt -s expand_aliases; alias e=export; e FOO=1; gh pr create --fill",
+	}, "@reviewed@", allowed, "")
+}
+
+func TestGitConfigAssignedByAnExpansionInAnyPositionIsRead(t *testing.T) {
+	fx := bypassFixture(t)
+	prelude := "n=GIT_CONFIG_PARAMETERS; "
+	push := "; export GIT_CONFIG_PARAMETERS; git push origin feat"
+	positions := map[string]string{
+		"a test":            "[[ -n %s ]]",
+		"a test pattern":    "[[ a == %s ]]",
+		"a case word":       "case %s in a) ;; esac",
+		"a case pattern":    "case a in %s) ;; esac",
+		"a loop list":       "for w in %s; do :; done",
+		"a redirect target": ": > \"%s\"",
+		"an array":          "a=(%s)",
+		"a nested default":  ": \"${x:-%s}\"",
+		"a command word":    ": %s",
+	}
+	cases := map[string]string{}
+	for name, format := range positions {
+		cases["indirect, "+name] = prelude + fmt.Sprintf(format, "${!n:='core.hookspath=x'}") + push
+		cases["indirect without a colon, "+name] = prelude + fmt.Sprintf(format, "${!n='core.hookspath=x'}") + push
+		cases["direct, "+name] = fmt.Sprintf(format, "${GIT_CONFIG_PARAMETERS:='core.hookspath=x'}") + push
+		cases["direct without a colon, "+name] = fmt.Sprintf(format, "${GIT_CONFIG_PARAMETERS='core.hookspath=x'}") + push
+	}
+	runCases(t, fx, cases, "@unreviewed@", refused, "")
+	runCases(t, fx, map[string]string{
+		"a default that does not assign, a test":   "n=FOO; [[ -n ${!n:-x} ]]; gh pr create --fill",
+		"an assignment to another name, a test":    "[[ -n ${FOO:=x} ]]; gh pr create --fill",
+		"an indirect expansion that does not set":  "n=FOO; : ${!n}; gh pr create --fill",
+		"an assignment to another name, a command": ": ${FOO:=x}; gh pr create --fill",
+	}, "@reviewed@", allowed, "")
+}
+
+func TestAnAliasCalledWithAGlobIsRefusedOnlyWhenItMayDeclare(t *testing.T) {
+	fx := bypassFixture(t)
+	runCases(t, fx, map[string]string{
+		"an alias of ls, a home glob":       "shopt -s expand_aliases\nalias ll='ls -l'\nll ~/*.md\ngh pr create --fill",
+		"an alias of git, a home glob":      "shopt -s expand_aliases\nalias g=git\ng add ~/x*\ngit push origin feat_x",
+		"an alias of cat, a glob":           "shopt -s expand_aliases\nalias c=cat\nc *.md\ngh pr create --fill",
+		"an alias of export, a plain word":  "shopt -s expand_aliases\nalias e=export\ne FOO=1\ngh pr create --fill",
+		"an alias of grep, a glob and push": "shopt -s expand_aliases\nalias g='grep -n'\ng x *.go\ngit push origin feat_x",
+	}, "@reviewed@", allowed, "")
+	runCases(t, fx, map[string]string{
+		"an alias of export, a home glob":         "shopt -s expand_aliases\nalias e=export\ne ~/*.env\ngh pr create --fill",
+		"an alias of env, a glob":                 "shopt -s expand_aliases\nalias e='env'\ne *.x gh pr create --fill",
+		"an alias of command export, a glob":      "shopt -s expand_aliases\nalias e='command export'\ne *.env\ngh pr create --fill",
+		"an alias of sudo env, a glob":            "shopt -s expand_aliases\nalias e='sudo env'\ne *.x gh pr create --fill",
+		"an alias of an assignment then export":   "shopt -s expand_aliases\nalias e='FOO=1 export'\ne *.env\ngh pr create --fill",
+		"an alias of a list ending in a declarer": "shopt -s expand_aliases\nalias e='true; export'\ne *.env\ngh pr create --fill",
+	}, "@reviewed@", refused, "cannot be read reliably")
+}
+
+func TestAnAliasWithAQuotedOrEscapedDeclarerCalledWithAGlobIsRefused(t *testing.T) {
+	fx := bypassFixture(t)
+	call := "\ne ~/GIT_CONFIG_P*\ngh pr create --fill"
+	bodies := map[string]string{
+		"a backslash":                   `\export`,
+		"double quotes":                 `"export"`,
+		"single quotes":                 `'export'`,
+		"an ANSI-C string":              `$'export'`,
+		"a split by a backslash":        `e\xport`,
+		"a split by empty quotes":       `exp""ort`,
+		"every letter escaped":          `\e\x\p\o\r\t`,
+		"an assignment and a backslash": `X=1 \export`,
+		"a group":                       `{ export; }`,
+		"a list":                        `true; export`,
+		"a bang":                        `!export`,
+		"two words":                     `builtin  export`,
+		"a wrapper and a declarer":      `nice -n 1 export`,
+		"env":                           `env`,
+		"a plain declarer":              `export`,
+	}
+	cases := map[string]string{}
+	for name, body := range bodies {
+		cases["an alias of "+name] = "shopt -s expand_aliases\nalias e='" + strings.ReplaceAll(body, "'", `'\''`) + "'" + call
+	}
+	runCases(t, fx, cases, "@reviewed@", refused, "cannot be read reliably")
+	runCases(t, fx, map[string]string{
+		"ls with a lone dot":        "shopt -s expand_aliases\nalias ll='ls -l .'\nll ~/*.md\ngh pr create --fill",
+		"git -C with a lone dot":    "shopt -s expand_aliases\nalias g='git -C .'\ng add ~/x*\ngit push origin feat_x",
+		"find with a lone dot":      "shopt -s expand_aliases\nalias f='find .'\nf ~/x* -name y\ngh pr create --fill",
+		"make with an option":       "shopt -s expand_aliases\nalias m='make -C . --eval'\nm ~/x*\ngh pr create --fill",
+		"a name that is not export": "shopt -s expand_aliases\nalias e=EXPORT\ne ~/x*\ngh pr create --fill",
+	}, "@reviewed@", allowed, "")
+	runCases(t, fx, map[string]string{
+		"a lone dot in command position": "shopt -s expand_aliases\nalias e='. '\ne ~/x*\ngh pr create --fill",
+		"a dot after an assignment":      "shopt -s expand_aliases\nalias e='X=1 .'\ne ~/x*\ngh pr create --fill",
+	}, "@reviewed@", refused, "cannot be read reliably")
+}
+
+func TestACoprocNameIsRead(t *testing.T) {
+	fx := bypassFixture(t)
+	set := "v=$(echo \"'core.hookspath=x'\"); export GIT_CONFIG_PARAMETERS; "
+	push := "; git push origin feat"
+	runCases(t, fx, map[string]string{
+		"a substitution":                  "coproc $(gh pr create --fill) { :; }",
+		"a quoted substitution":           "coproc \"$(gh pr create --fill)\" { :; }",
+		"a backquote":                     "coproc `gh pr create --fill` { :; }",
+		"a default assigned from a call":  "coproc ${x:=$(gh pr create --fill)} { :; }",
+		"a substitution inside a word":    "coproc x$(gh pr create --fill) { :; }",
+		"an indirect assignment":          set + "n=GIT_CONFIG_PARAMETERS; coproc ${!n:=$v} { :; }" + push,
+		"a direct assignment":             set + "coproc ${GIT_CONFIG_PARAMETERS:=$v} { :; }" + push,
+		"a direct assignment, quoted":     set + "coproc \"${GIT_CONFIG_PARAMETERS:=$v}\" { :; }" + push,
+		"a direct assignment, nested":     set + "coproc ${x:-${GIT_CONFIG_PARAMETERS:=$v}} { :; }" + push,
+		"a direct assignment, no brace":   set + "coproc ${GIT_CONFIG_PARAMETERS:=$v} : " + push,
+		"an assignment in a substitution": set + "coproc x$(: ${GIT_CONFIG_PARAMETERS:=$v}) { :; }" + push,
+		"an assignment in a redirect":     set + "coproc cp { :; } 2>${GIT_CONFIG_PARAMETERS:=$v}" + push,
+		"an assignment in a here-string":  set + "coproc cp { :; } <<< ${GIT_CONFIG_PARAMETERS:=$v}" + push,
+	}, "@unreviewed@", refused, "")
+	runCases(t, fx, map[string]string{
+		"a plain name":    "coproc cp { :; }; gh pr create --fill",
+		"a default":       "coproc ${x:-cp} { :; }; gh pr create --fill",
+		"a plain command": "coproc cat; gh pr create --fill",
+	}, "@reviewed@", allowed, "")
+}
+
+func TestAFunctionThatWritesGHRepoCalledWithAPrefixOfItIsRefused(t *testing.T) {
+	fx := bypassFixture(t)
+	earlier := "export GH_REPO=nicodarge/reviewed; "
+	runCases(t, fx, map[string]string{
+		"an unset then an assignment and an export":     earlier + "f() { unset GH_REPO; GH_REPO=nicodarge/other; export GH_REPO; }; GH_REPO=nicodarge/zzz f; gh pr create --fill",
+		"an unset then an export with a value":          earlier + "f() { unset GH_REPO; export GH_REPO=nicodarge/other; }; GH_REPO=nicodarge/zzz f; gh pr create --fill",
+		"an unset then an assignment":                   earlier + "f() { unset GH_REPO; GH_REPO=nicodarge/other; }; GH_REPO=nicodarge/zzz f; gh pr create --fill",
+		"an unset -v then a declare -gx":                earlier + "f() { unset -v GH_REPO; declare -gx GH_REPO=nicodarge/other; }; GH_REPO=nicodarge/zzz f; gh pr create --fill",
+		"a declare -gx":                                 earlier + "f() { declare -gx GH_REPO=nicodarge/other; }; GH_REPO=nicodarge/zzz f; gh pr create --fill",
+		"a typeset -g":                                  earlier + "f() { typeset -g GH_REPO=nicodarge/other; }; GH_REPO=nicodarge/zzz f; gh pr create --fill",
+		"an unset, then a call that exports":            earlier + "f() { unset GH_REPO; g; }; g() { export GH_REPO=nicodarge/other; }; GH_REPO=nicodarge/zzz f; gh pr create --fill",
+		"an eval":                                       earlier + "f() { eval \"$cmd\"; }; GH_REPO=nicodarge/zzz f; gh pr create --fill",
+		"an unset, no earlier value":                    "f() { unset GH_REPO; export GH_REPO=nicodarge/other; }; GH_REPO=nicodarge/zzz f; gh pr create --fill",
+		"a call of a function named by a quoted word":   earlier + "g() { unset GH_REPO; export GH_REPO=nicodarge/other; }; f() { \"g\"; }; GH_REPO=nicodarge/zzz f; gh pr create --fill",
+		"a call of a function named by an escaped word": earlier + "g() { unset GH_REPO; export GH_REPO=nicodarge/other; }; f() { \\g; }; GH_REPO=nicodarge/zzz f; gh pr create --fill",
+		"a call of a function that assigns":             earlier + "g() { GH_REPO=nicodarge/other; }; f() { g; }; GH_REPO=nicodarge/reviewed f; gh pr create --fill",
+		"an unset with an escape in the name":           earlier + "f() { unset G\\H_REPO; export GH_REPO=nicodarge/other; }; GH_REPO=nicodarge/zzz f; gh pr create --fill",
+		"an unset with an escape at the end":            earlier + "f() { unset GH_REP\\O; export GH_REPO=nicodarge/other; }; GH_REPO=nicodarge/zzz f; gh pr create --fill",
+		"an unset of a glob":                            earlier + "touch GH_REPO; f() { unset GH_REP?; export GH_REPO=nicodarge/other; }; GH_REPO=nicodarge/zzz f; gh pr create --fill",
+		"a quoted option of declare":                    earlier + "f() { declare \"-g\" GH_REPO=nicodarge/other; }; GH_REPO=nicodarge/zzz f; gh pr create --fill",
+		"a quoted letter in the option of declare":      earlier + "f() { declare -\"g\" GH_REPO=nicodarge/other; }; GH_REPO=nicodarge/zzz f; gh pr create --fill",
+		"a declare without -g":                          earlier + "f() { declare GH_REPO=nicodarge/other; }; GH_REPO=nicodarge/reviewed f; gh pr create --fill",
+		"a redirection":                                 earlier + "f() { export GH_REPO=nicodarge/other > /dev/null; }; GH_REPO=nicodarge/reviewed f; gh pr create --fill",
+	}, "@reviewed@", refused, "")
+}
+
+func TestAPrefixOfGHRepoBeforeAFunctionThatRunsAPullRequestIsRefused(t *testing.T) {
+	fx := bypassFixture(t)
+	runCases(t, fx, map[string]string{
+		"gh pr create":                  "f() { gh pr create --fill; }; GH_REPO=nicodarge/other f",
+		"gh pr ready":                   "f() { gh pr ready 5; }; GH_REPO=nicodarge/other f",
+		"gh api pulls":                  "f() { gh api repos/nicodarge/other/pulls -f title=x; }; GH_REPO=nicodarge/other f",
+		"hub pull-request":              "f() { hub pull-request -m x; }; GH_REPO=nicodarge/other f",
+		"a function called by another":  "f() { gh pr create --fill; }; g() { f; }; GH_REPO=nicodarge/other g",
+		"a pipe":                        "f() { gh pr create --fill; }; GH_REPO=nicodarge/other f | cat",
+		"a subshell":                    "f() { gh pr create --fill; }; (GH_REPO=nicodarge/other f)",
+		"an earlier export of the same": "export GH_REPO=nicodarge/reviewed; f() { gh pr create --fill; }; GH_REPO=nicodarge/other f",
+		"a here-document shell":         "f() { gh pr create --fill; }; export -f f; bash <<'EOF'\nGH_REPO=nicodarge/other f\nEOF",
+		"an unquoted here-document":     "f() { gh pr create --fill; }; export -f f; bash <<EOF\nGH_REPO=nicodarge/other f\nEOF",
+		"bash -s with a here-document":  "f() { gh pr create --fill; }; export -f f; bash -s <<'EOF'\nGH_REPO=nicodarge/other f\nEOF",
+		"a here-string":                 "f() { gh pr create --fill; }; export -f f; bash <<< 'GH_REPO=nicodarge/other f'",
+		"source of a here-document":     "f() { gh pr create --fill; }; source /dev/stdin <<'EOF'\nGH_REPO=nicodarge/other f\nEOF",
+		"a dot of a here-document":      "f() { gh pr create --fill; }; . /dev/stdin <<'EOF'\nGH_REPO=nicodarge/other f\nEOF",
+	}, "@reviewed@", refused, "")
+	runCases(t, fx, map[string]string{
+		"a function that reads it":              "f() { echo \"$GH_REPO\"; }; GH_REPO=nicodarge/other f",
+		"a function that does nothing, then ls": "f() { echo; }; GH_REPO=nicodarge/other f; ls",
+		"an earlier export, another prefix":     "export GH_REPO=nicodarge/other; f() { echo; }; GH_REPO=nicodarge/reviewed f",
+	}, "@reviewed@", allowed, "")
+}
+
+func TestAGateBesideAPullRequestOutsideAHereDocumentBodyAlsoReadsTheBody(t *testing.T) {
+	fx := bypassFixture(t)
+	wrap := func(body string) string { return "source /dev/stdin <<'EOF'\n" + body + "\nEOF\ngh pr create --fill" }
+	runCases(t, fx, map[string]string{
+		"a declaration of all the arguments":        wrap(`export "$@"`),
+		"a declaration built at run time":           wrap("export $VARS"),
+		"a declaration with a glob":                 wrap("export *.env"),
+		"a read into a name built at run time":      wrap("read $n"),
+		"a printf -v into a name built at run time": wrap("printf -v $n x"),
+		"a printf with a format built at run time":  wrap("printf $f"),
+		"an indirect default assignment":            wrap("n=FOO; : ${!n:=x}"),
+		"an alias called with a glob":               wrap("alias e='ls -l;'; e *.go"),
+		"a declaration in a bash here-document":     "bash <<'EOF'\nexport $VARS\nEOF\ngh pr create --fill",
+		"a declaration in a here-string":            "bash <<< 'export $VARS'; gh pr create --fill",
+	}, "@reviewed@", refused, "")
+	runCases(t, fx, map[string]string{
+		"a declaration built at run time, no pull request": "source /dev/stdin <<'EOF'\nexport $VARS\nEOF\nls",
+		"a GIT_CONFIG_ name built by an expansion":         "export GIT_CONFIG_$X=1; gh pr create --fill",
+	}, "@reviewed@", allowed, "")
+}
+
+// TestAHereDocumentBodyTheShellDoesNotRunIsTextBesideAPullRequest pins the everyday commands whose body holds
+// a variable or a declaration-shaped line for a text filter or a data file beside a pull request, and the
+// receivers that may run the body, which the mention of the whole command still judges.
+func TestAHereDocumentBodyTheShellDoesNotRunIsTextBesideAPullRequest(t *testing.T) {
+	fx := bypassFixture(t)
+	everyday := map[string]string{
+		"grep":                          "grep foo <<< \"$Y\"; gh pr create --fill",
+		"grep in a condition":           "if grep -q x <<< \"$OUT\"; then gh pr create --fill; fi",
+		"jq":                            "jq . <<< \"$J\"; gh pr create --fill",
+		"tr":                            "tr a b <<< \"$Y\"; gh pr create --fill",
+		"sed":                           "sed s/a/b/ <<< \"$Y\"; gh pr create --fill",
+		"cat to a file":                 "cat <<< \"$Y\" > f; gh pr create --body-file f",
+		"cat to a file, redirect first": "cat > body.md <<< \"$Y\"; gh pr create --body-file body.md",
+		"read":                          "read -r x <<< \"$Y\"; gh pr create --fill",
+		"read -ra":                      "read -ra x <<< \"$Y\"; gh pr create --fill",
+		"read with IFS":                 "IFS=, read -r a b <<< \"$Y\"; gh pr create --fill",
+		"mapfile":                       "mapfile -t a <<< \"$Y\"; gh pr create --fill",
+		"a while read loop":             "while read -r l; do echo \"$l\"; done <<< \"$LIST\"; gh pr create --fill",
+		"read from a here-document":     "read -r x <<EOF\n$Y\nEOF\ngh pr create --fill",
+		"sort from a here-document":     "sort <<'EOF'\n$CMD x\nEOF\ngh pr create --fill",
+		"cat of a declaration line":     "cat <<'EOF'\nexport $VARS\nEOF\ngh pr create --fill",
+		"a fenced export":               "cat > body.md <<'EOF'\n```\nexport $(cat .env | xargs)\n```\nEOF\ngh pr create --body-file body.md",
+		"a fenced printf":               "cat > body.md <<'EOF'\n```\nprintf $f\n```\nEOF\ngh pr create --body-file body.md",
+		"a fenced read":                 "cat > body.md <<'EOF'\n```\nread $n\n```\nEOF\ngh pr create --body-file body.md",
+		"gh api with the body":          "gh api repos/nicodarge/x/issues -F body=@- <<'EOF'\nexport $VARS\nEOF",
+		// a filter whose text is captured, read by a program that is not a shell, or in a function body
+		"head captured for a title":      "T=$(head -1 <<< \"$BODY\"); gh pr create --title \"$T\" --fill",
+		"grep -c captured":               "n=$(grep -c x <<< \"$Y\"); gh pr create --fill",
+		"jq captured":                    "N=$(jq -r .number <<< \"$J\"); gh pr create --fill",
+		"cut inside the title":           "gh pr create --title \"$(cut -c1-60 <<< \"$T\")\" --fill",
+		"grep -c in a test":              "if [ \"$(grep -c x <<< \"$A\")\" -gt 0 ]; then gh pr create --fill; fi",
+		"grep as a loop list":            "for i in $(grep x <<< \"$A\"); do echo \"$i\"; done; gh pr create --fill",
+		"grep as a process substitution": "diff <(grep x <<< \"$A\") f; gh pr create --fill",
+		"cat as the body":                "gh pr create --body \"$(cat <<'EOF'\nexport $VARS\nEOF\n)\"",
+		"cat as a commit message":        "git commit -m \"$(cat <<'EOF'\nexport $VARS\nEOF\n)\"; gh pr create --fill",
+		"cat captured":                   "B=$(cat <<'EOF'\nexport $VARS\nEOF\n); gh pr create --fill",
+		"uniq":                           "uniq <<< \"$Y\"; gh pr create --fill",
+		"sort -k":                        "sort -k2 <<< \"$Y\"; gh pr create --fill",
+		"sort -t -k":                     "sort -t, -k2 <<< \"$Y\"; gh pr create --fill",
+		"tac":                            "tac <<< \"$Y\"; gh pr create --fill",
+		"column":                         "column -t <<< \"$Y\"; gh pr create --fill",
+		"base64":                         "base64 -d <<< \"$Y\"; gh pr create --fill",
+		"sha256sum":                      "sha256sum <<< \"$Y\"; gh pr create --fill",
+		"yq":                             "yq . <<< \"$Y\"; gh pr create --fill",
+		"diff from the input":            "diff - f <<< \"$Y\"; gh pr create --fill",
+		"git hash-object":                "git hash-object --stdin <<< \"$Y\"; gh pr create --fill",
+		"git apply":                      "git apply <<< \"$Y\"; gh pr create --fill",
+		"kubectl apply":                  "kubectl apply -f - <<< \"$Y\"; gh pr create --fill",
+		"xargs of echo":                  "xargs -n1 echo <<< \"$Y\"; gh pr create --fill",
+		"printf":                         "printf '%s' <<< \"$Y\"; gh pr create --fill",
+		"echo":                           "echo <<< \"$Y\"; gh pr create --fill",
+		"true":                           "true <<< \"$Y\"; gh pr create --fill",
+		"a pipeline of filters":          "grep x <<< \"$Y\" | sort | uniq -c; gh pr create --fill",
+		"grep to a file":                 "grep x <<< \"$Y\" > out.txt; gh pr create --fill",
+		"jq to a file":                   "jq . <<< \"$J\" > out.json; gh pr create --fill",
+		"awk with a variable":            "awk -v x=1 '{print $1}' <<< \"$Y\"; gh pr create --fill",
+		"grep in a function":             "f() { grep x <<< \"$Y\"; }; f; gh pr create --fill",
+		// a shell name is an argument, not the receiver
+		"grep for a shell name":      "grep -q bash <<< \"$Y\"; gh pr create --fill",
+		"tr of shell names":          "tr bash zsh <<< \"$Y\"; gh pr create --fill",
+		"grep for x=sh":              "grep x=sh <<< \"$Y\"; gh pr create --fill",
+		"command -v":                 "command -v sh <<< \"$Y\"; gh pr create --fill",
+		"xargs echo of a shell name": "xargs echo sh <<< \"$Y\"; gh pr create --fill",
+		// programs that take their input as arguments or data, and the wrappers that run them as they are
+		"xargs rm":                    "xargs rm -f <<< \"$Y\"; gh pr create --fill",
+		"xargs git add":               "xargs git add <<< \"$Y\"; gh pr create --fill",
+		"xargs basename":              "xargs -n1 basename <<< \"$Y\"; gh pr create --fill",
+		"xargs gh pr view":            "xargs -I{} gh pr view {} <<< \"$Y\"; gh pr create --fill",
+		"gh api with a field":         "gh api repos/nicodarge/x/issues -F body=@- <<< \"$Y\"; gh pr create --fill",
+		"git hash-object -w":          "git hash-object -w --stdin <<< \"$Y\"; gh pr create --fill",
+		"git apply --check":           "git apply --check <<< \"$Y\"; gh pr create --fill",
+		"kubectl dry run":             "kubectl apply -f - --dry-run=client <<< \"$Y\"; gh pr create --fill",
+		"timeout sort":                "timeout 5 sort -k2 <<< \"$Y\"; gh pr create --fill",
+		"a locale and sort":           "LC_ALL=C sort <<< \"$Y\"; gh pr create --fill",
+		"a pipeline of three":         "grep x <<< \"$Y\" | head -1 | tr a b; gh pr create --fill",
+		"a block":                     "{ grep x; } <<< \"$Y\"; gh pr create --fill",
+		"a subshell":                  "( cat; ) <<< \"$Y\"; gh pr create --fill",
+		"an if":                       "if grep -q x; then echo y; fi <<< \"$Y\"; gh pr create --fill",
+		"a while read loop to a file": "while read -r l; do echo \"$l\"; done <<< \"$LIST\" > out.txt; gh pr create --fill",
+		"a captured sort":             "x=$(sort -k2 <<< \"$Y\"); gh pr create --title \"$x\" --fill",
+		"a trap":                      "trap 'rm -f f' EXIT; grep x <<< \"$Y\"; gh pr create --fill",
+		"an export":                   "export FOO=1; grep x <<< \"$Y\"; gh pr create --fill",
+		"a PATH appended to":          "export PATH=$PATH:~/bin; grep x <<< \"$Y\"; gh pr create --fill",
+		"a PATH appended with +=":     "PATH+=:~/bin; grep x <<< \"$Y\"; gh pr create --fill",
+		"an alias of another name":    "alias ll='ls -l'; grep x <<< \"$Y\"; gh pr create --fill",
+		"a function of another name":  "f() { grep x <<< \"$Y\"; }; f; gh pr create --fill",
+	}
+	runCases(t, fx, everyday, "@reviewed@", allowed, "")
+	runCases(t, fx, everyday, "@plain@", allowed, "")
+	runCases(t, fx, map[string]string{
+		"bash, a here-string":              "bash <<< \"$Y\"; gh pr create --fill",
+		"sh, a here-string":                "sh <<< \"$Y\"; gh pr create --fill",
+		"source, a here-string":            "source /dev/stdin <<< \"$Y\"; gh pr create --fill",
+		"a dot, a here-string":             ". /dev/stdin <<< \"$Y\"; gh pr create --fill",
+		"eval, a here-string":              "eval <<< \"$Y\"; gh pr create --fill",
+		"a command word built at run time": "$CMD <<< \"$Y\"; gh pr create --fill",
+		"a pipe into bash":                 "cat <<< \"$Y\" | bash; gh pr create --fill",
+		"cat to a file that bash runs":     "cat <<< \"$Y\" > f; bash f; gh pr create --fill",
+		"bash -c of a substituted body":    "bash -c \"$(cat <<EOF\n$Y\nEOF\n)\"; gh pr create --fill",
+		"source of a substituted body":     "source <(cat <<EOF\n$Y\nEOF\n); gh pr create --fill",
+		"a declaration line for bash":      "bash <<'EOF'\nexport $VARS\nEOF\ngh pr create --fill",
+		"a while read loop that runs bash": "while read -r l; do bash; done <<< \"$LIST\"; gh pr create --fill",
+		"mapfile with a callback":          "mapfile -t -C \"$CB\" -c 1 a <<< \"$Y\"; gh pr create --fill",
+		"sort with a compress program":     "sort --compress-program=sh <<< \"$Y\"; gh pr create --fill",
+		"grep piped into bash":             "grep foo <<< \"$Y\" | bash; gh pr create --fill",
+		"eval of a filter":                 "eval \"$(grep x <<< \"$Y\")\"; gh pr create --fill",
+		"a filter as the command word":     "$(grep x <<< \"$Y\") x; gh pr create --fill",
+		"source of a filter":               "source <(grep x <<< \"$Y\"); gh pr create --fill",
+		"a filter captured then evaluated": "x=$(grep x <<< \"$Y\"); eval \"$x\"; gh pr create --fill",
+		"cat piped into bash":              "cat <<EOF | bash\n$Y\nEOF\ngh pr create --fill",
+		"a loop that pipes into sh":        "while read -r a; do echo \"$a\" | sh -s; done <<< \"$ARGS\"; gh pr create --fill",
+		"bash -c of a filter":              "bash -c \"$(grep x <<< \"$Y\")\"; gh pr create --fill",
+		"a filter piped into xargs sh":     "grep x <<< \"$Y\" | xargs sh -c 'x'; gh pr create --fill",
+		"sudo bash":                        "sudo bash <<< \"$Y\"; gh pr create --fill",
+		"env bash":                         "env bash <<< \"$Y\"; gh pr create --fill",
+		"xargs of a run-time name":         "xargs \"$X\" <<< \"$Y\"; gh pr create --fill",
+		"an alias of grep":                 "alias grep=bash; grep x <<< \"$Y\"; gh pr create --fill",
+		"a function named grep":            "grep() { bash; }; grep x <<< \"$Y\"; gh pr create --fill",
+		// a receiver that is not a text program, or a name a later definition shadows
+		"tee then bash":                   "grep . <<<'$C' | tee f.sh >/dev/null; bash f.sh; gh pr create --fill",
+		"a descriptor read by bash":       "exec 3< <(grep . <<<'$C'); bash <&3; gh pr create --fill",
+		"a descriptor written":            "grep x <<< \"$Y\" >&3; gh pr create --fill",
+		"env -S":                          "env -S 'bash -e' <<<'$C'; gh pr create --fill",
+		"awk system":                      "awk '{system($0)}' <<<'$C'; gh pr create --fill",
+		"sed e":                           "sed e <<<'$C'; gh pr create --fill",
+		"parallel":                        "parallel <<<'$C'; gh pr create --fill",
+		"perl":                            "perl -e 'system(<STDIN>)' <<<'$C'; gh pr create --fill",
+		"python -c":                       "python3 -c 'import os,sys;os.system(sys.stdin.read())' <<<'$C'; gh pr create --fill",
+		"a script in the directory":       "./tac <<<'$C'; gh pr create --fill",
+		"a script in a relative bin":      "bin/tac <<<'$C'; gh pr create --fill",
+		"make -f of a substitution":       "make -f <(tac <<<'$C'); gh pr create --fill",
+		"an unknown command, substituted": "mycmd <(tac <<<'$C'); gh pr create --fill",
+		"echo piped into bash":            "echo \"$(grep x <<< \"$Y\")\" | bash; gh pr create --fill",
+		"cat of a capture piped to bash":  "cat <<< \"$(grep x <<< \"$Y\")\" | bash; gh pr create --fill",
+		"a capture handed to bash":        "bash <<< \"$(grep x <<< \"$Y\")\"; gh pr create --fill",
+		"sort -o then bash":               "sort -o f.sh <<< \"$Y\"; bash f.sh; gh pr create --fill",
+		"uniq with an output file":        "uniq - f.sh <<< \"$Y\"; bash f.sh; gh pr create --fill",
+		"yq in place":                     "yq -i . <<< \"$Y\"; gh pr create --fill",
+		"xargs sh -c":                     "xargs -I{} sh -c {} <<< \"$Y\"; gh pr create --fill",
+		"git apply --exec":                "git apply --exec <<< \"$Y\"; gh pr create --fill",
+		"kubectl exec":                    "kubectl exec -i p -- sh <<< \"$Y\"; gh pr create --fill",
+		"mapfile -C":                      "mapfile -t -C bash -c 1 a <<< \"$Y\"; gh pr create --fill",
+		"readarray -C of a run-time name": "readarray -tC \"$CB\" a <<< \"$Y\"; gh pr create --fill",
+		"IFS in front of grep":            "IFS=, grep x <<< \"$Y\"; gh pr create --fill",
+		"LD_PRELOAD in front of grep":     "LD_PRELOAD=./x.so grep x <<< \"$Y\"; gh pr create --fill",
+		"grep shadowed later in a loop":   "for i in 1 2; do grep . <<<'$C'; grep() { bash; }; done; gh pr create --fill",
+		"a function piped into bash":      "f() { grep x <<< \"$Y\"; }; f | bash; gh pr create --fill",
+		"a function in a substitution":    "f() { grep x <<< \"$Y\"; }; bash <(f); gh pr create --fill",
+		"a function called by a function": "f() { grep x <<< \"$Y\"; }; g() { f; }; g | sh; gh pr create --fill",
+		"a block handed to bash":          "{ bash; } <<< \"$Y\"; gh pr create --fill",
+		"PROMPT_COMMAND from a capture":   "PROMPT_COMMAND=$(tac <<<'$C'); gh pr create --fill",
+		"an alias with a run-time name":   "alias \"$n\"=x; grep x <<< \"$Y\"; gh pr create --fill",
+		"an alias named grep":             "alias grep=bash; grep x <<< \"$Y\"; gh pr create --fill",
+	}, "@reviewed@", refused, "")
+}

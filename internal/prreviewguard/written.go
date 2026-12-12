@@ -35,7 +35,9 @@ func (r *runner) writesSpelledText(command, sessionCwd string) (spelledOut bool)
 		return false
 	}
 	a.file = file
-	a.shadowed = shadows(file, command)
+	a.shadowed = shadows(file, command, false)
+	a.shadowedNames = shadows(file, command, true)
+	a.shadowNames = shadowNames(file, command)
 	root := &walker{a: a, src: command, root: true}
 	a.constVars = root.constants(file)
 	st := state{cwd: sessionCwd, cwdKnown: true}

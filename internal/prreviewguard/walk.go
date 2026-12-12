@@ -124,6 +124,7 @@ type analysis struct {
 	bypassMentioned   bool
 	expandsMentioned  bool
 	counters          map[string]bool
+	openingMentioned  bool // the mention of a pull request in the whole command, dropped for a body no shell runs
 	ghRepoMentioned   bool
 	callMentioned     bool
 	trapMentioned     bool
@@ -149,6 +150,11 @@ type analysis struct {
 	prose             int
 	dataBody          bool
 	shadowed          bool
+	shadowedNames     bool
+	shadowNames       map[string]bool
+	visiting          map[string]bool
+	reachedNames      map[string]bool
+	sites             map[string][]*syntax.Stmt
 	constVars         map[string]string
 	known             map[string]string
 	parents           map[syntax.Node]syntax.Node
@@ -173,6 +179,10 @@ type analysis struct {
 	braced            map[rune]bool
 	globRunes         map[rune]bool
 	vanishing         map[rune]bool
+	configPairs       map[string]*configPair
+	configExpanded    bool
+	globText          map[string]bool
+	oneWord           map[string]bool
 }
 
 func entryKey(h *hit, cwd string, known bool) string {
@@ -460,6 +470,7 @@ func (k *walker) subs(node syntax.Node, st *state) {
 			return false
 		case *syntax.ParamExp:
 			k.expansionAssigns(x, st)
+			k.paramAssigns(x)
 			if x.Param != nil && x.Exp != nil && (x.Exp.Op == syntax.AssignUnset || x.Exp.Op == syntax.AssignUnsetOrNull) {
 				k.homeUnseen(x.Param.Value, st, nil)
 			}
@@ -499,8 +510,6 @@ func (k *walker) subs(node syntax.Node, st *state) {
 			}
 		case *syntax.Stmt:
 			return false
-		default:
-			k.evaluated(n, st)
 		}
 		return true
 	})
@@ -588,6 +597,9 @@ func (k *walker) command(s *syntax.Stmt, st *state) bool {
 			return k.stmt(c.Stmt, st)
 		}
 	case *syntax.CoprocClause:
+		if c.Name != nil {
+			k.subs(c.Name, st)
+		}
 		inner := *st
 		k.stmt(c.Stmt, &inner)
 	case *syntax.TestDecl:
@@ -681,6 +693,9 @@ func (k *walker) whileClause(c *syntax.WhileClause, st *state) {
 }
 
 func (k *walker) forClause(c *syntax.ForClause, st *state) {
+	if loop, ok := c.Loop.(*syntax.WordIter); ok && loop.Name != nil {
+		k.configWritten(loop.Name.Value, st, &envFx{})
+	}
 	k.subs(c.Loop, st)
 	if loop, ok := c.Loop.(*syntax.WordIter); ok && loop.Name != nil {
 		st.clear = st.clear || loop.Name.Value == claudeCode
@@ -731,6 +746,21 @@ func (k *walker) funcDecl(c *syntax.FuncDecl, st *state) {
 	k.stmt(c.Body, &inner)
 	k.a.inFunc--
 	k.rerunTraps(st)
+}
+
+// callFuncWith calls a function with the assignments in front of the call in effect: they last for the
+// call. The flags they set stay on the state afterwards, since they cannot be told from what the function
+// set itself; that can refuse a later push the assignment never reached. A prefix assignment of GH_REPO is
+// not applied, since the function table cannot tell which definition the shell runs: beside a push or a pull
+// request anywhere in the command the call is refused, elsewhere the function is read with the GH_REPO the shell had.
+func (k *walker) callFuncWith(def funcDef, env *envFx, st *state) {
+	if env.ghRepoSet && k.mentionsPushOrPR() {
+		giveUp("a prefix assignment of GH_REPO before a function call")
+	}
+	folded := *env
+	folded.ghRepoSet = false
+	fold(&folded, st)
+	k.callFunc(def, st)
 }
 
 func (k *walker) callFunc(def funcDef, st *state) {
@@ -876,9 +906,13 @@ func (k *walker) decl(c *syntax.DeclClause, st *state) {
 				words = append(words, name+"="+value)
 				continue
 			}
+			if (globbed(arg.Value) || k.dynDeclaredName(word)) && k.mentionsPushOrPR() {
+				giveUp("a declaration operand built at run time or with a glob, which may name a GIT_CONFIG_* variable")
+			}
 			if hasDyn(word) && strings.Contains(k.a.raw(word), "=") {
 				scoped.clear = true
 				scoped.cmdVar = true
+				k.dynNamedAssignment(word, st, scoped)
 			}
 			if hasDyn(word) || (c.Variant.Value != "export" && c.Variant.Value != "readonly" && namerefFlag.MatchString(word)) {
 				scoped.cmdVar = true
@@ -972,6 +1006,7 @@ func (k *walker) call(c *syntax.CallExpr, s *syntax.Stmt, st *state) bool {
 		return true
 	}
 	words := k.words(c.Args)
+	k.noteArgs(c.Args, words)
 	if globbed(c.Args[0]) && !k.markdownBullet(c.Args) {
 		words[0] = k.a.addDyn(k.slice(c.Args[0]))
 	}
@@ -990,7 +1025,7 @@ func (k *walker) call(c *syntax.CallExpr, s *syntax.Stmt, st *state) bool {
 	k.declThroughAWord(c, words, st)
 	quoted := make([]bool, len(c.Args))
 	for i, w := range c.Args {
-		quoted[i] = quotedWord(w)
+		quoted[i] = quotedNode(w)
 	}
 	head := 0
 	if c == k.timeDash {
@@ -1017,6 +1052,7 @@ var declarationBuiltins = setOf("export", "declare", "typeset", "local", "readon
 // or behind builtin and command (and command's -p and --). The arguments are read as the declaration they are,
 // quoted `NAME=value` words included.
 func (k *walker) declThroughAWord(c *syntax.CallExpr, words []string, st *state) {
+	k.afterCommandWords(words)
 	index := 0
 	for index < len(words) && !hasDyn(words[index]) && (words[index] == "builtin" || words[index] == "command") {
 		start, ran, _ := behindWrapper(words[index:])

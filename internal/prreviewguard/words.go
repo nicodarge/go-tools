@@ -488,6 +488,7 @@ func (k *walker) writeParts(sb *strings.Builder, parts []syntax.WordPart, quoted
 		case *syntax.DblQuoted:
 			k.writeParts(sb, p.Parts, true)
 		case *syntax.ParamExp:
+			k.paramAssigns(p)
 			if value, ok := k.knownValue(p); ok {
 				sb.WriteString(value)
 			} else {

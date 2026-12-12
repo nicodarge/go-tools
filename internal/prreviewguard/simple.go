@@ -20,6 +20,7 @@ func (k *walker) simple(words []string, quoted []bool, env *envFx, st *state, s 
 	}
 	quotedFirst := k.a.quotedWord
 	k.a.quotedWord = false
+	k.configWrites(words, st, env)
 	wrapped := words
 	first := baseName(words[0])
 	k.a.seq++
@@ -29,7 +30,7 @@ func (k *walker) simple(words []string, quoted []bool, env *envFx, st *state, s 
 		k.a.trapMentioned = true
 	}
 	if def, ok := k.a.funcs[wrapped[0]]; ok {
-		k.callFunc(def, st)
+		k.callFuncWith(def, env, st)
 	}
 	if text, ok := k.a.aliases[wrapped[0]]; ok && !k.a.expanding[wrapped[0]] && !quotedFirst {
 		k.expandAlias(wrapped[0], text, wrapped[1:], tailOf(quoted), env, st)
@@ -143,7 +144,7 @@ func (k *walker) simple(words []string, quoted []bool, env *envFx, st *state, s 
 		return false
 	case "find":
 		k.hiddenCall(st, env)
-		k.find(bwords, st)
+		k.find(bwords, env, st)
 		return false
 	case ":", "true":
 		return true
@@ -258,7 +259,7 @@ func (k *walker) shellEscape(words []string, st *state, env *envFx) {
 }
 
 // find reads the commands that find runs through -exec, -execdir, -ok and -okdir.
-func (k *walker) find(words []string, st *state) {
+func (k *walker) find(words []string, env *envFx, st *state) {
 	for position := 1; position < len(words); position++ {
 		switch words[position] {
 		case "-exec", "-execdir", "-ok", "-okdir":
@@ -267,7 +268,7 @@ func (k *walker) find(words []string, st *state) {
 				end++
 			}
 			if end > position+1 {
-				inner := *st
+				inner := inherit(st, env, false)
 				k.simple(words[position+1:end], nil, &envFx{}, &inner, nil)
 			}
 			position = end
@@ -335,6 +336,31 @@ func (k *walker) setOptions(args []string, st *state) {
 		}
 	}
 }
+
+var aliasPlain = regexp.MustCompile(`^[A-Za-z0-9_./ \t=-]+$`)
+
+var aliasDeclarers = setOf("export", "declare", "typeset", "local", "readonly", "env", "eval", "read", "mapfile",
+	"readarray", "printf", "getopts", "source", ".", "sudo", "xargs", "sh", "bash", "command", "builtin")
+
+// aliasMayDeclare is true for an alias body that may assign a variable named by an argument: anything that is
+// not plain words (a quote, a backslash, a $, a separator or an operator can spell or hide a declarer), or
+// plain words with a declarer in them. A lone . counts only in command position.
+func aliasMayDeclare(body string) bool {
+	if !aliasPlain.MatchString(body) {
+		return true
+	}
+	fields := strings.Fields(body)
+	command := true
+	for _, field := range fields {
+		if aliasDeclarers[field] && (field != "." || command) {
+			return true
+		}
+		command = command && strings.Contains(field, "=")
+	}
+	return false
+}
+
+var globSafe = regexp.MustCompile(`^[A-Za-z0-9_./:@%+,=*?\[\]-]+$`)
 
 func shellQuote(word string) string {
 	return "'" + strings.ReplaceAll(word, "'", `'\''`) + "'"
@@ -415,6 +441,10 @@ func (k *walker) runWords(expanded string, next aliasNext, args []string, quoted
 		}
 		if dyn {
 			sb.WriteString(k.a.raw(w))
+		} else if k.a.globText[w] && globSafe.MatchString(w) {
+			sb.WriteString(w)
+		} else if k.a.globText[w] && k.mentionsPushOrPR() && aliasMayDeclare(expanded) {
+			giveUp("an alias is called with a glob word it cannot hand over unquoted")
 		} else {
 			sb.WriteString(shellQuote(w))
 		}
@@ -603,7 +633,7 @@ func (k *walker) aliasValue(value string, active map[string]bool) (expansion str
 					continue
 				}
 			}
-			if position > start && pending != nextNone && quotedWord(word) {
+			if position > start && pending != nextNone && quotedNode(word) {
 				continue
 			}
 			if !plain {
@@ -641,9 +671,9 @@ func (k *walker) aliasValue(value string, active map[string]bool) (expansion str
 	return sb.String(), next
 }
 
-// quotedWord is true for a word with a quote or a backslash of its own: bash does not look it up as an
+// quotedNode is true for a word with a quote or a backslash of its own: bash does not look it up as an
 // alias, and it does not end the lookup of the words after an alias that ends in a blank.
-func quotedWord(word *syntax.Word) bool {
+func quotedNode(word *syntax.Word) bool {
 	for _, part := range word.Parts {
 		switch p := part.(type) {
 		case *syntax.SglQuoted, *syntax.DblQuoted:
@@ -1127,6 +1157,9 @@ func (k *walker) wrapper(words []string, env *envFx, st *state, s *syntax.Stmt) 
 				if dynName || ((strings.HasPrefix(word, "-u") || strings.HasPrefix(word, "--unset=")) && hasDyn(word)) {
 					env.clear = true
 				}
+				if k.a.globText[word] && k.mentionsPushOrPR() {
+					giveUp("a word with a glob among the assignments of env, which may expand to NAME=value")
+				}
 				env.cmdVar = env.cmdVar || dynName
 				env.noteWord(k.a.unansi(word))
 				if name, value, ok := splitAssignment(k.a.unansi(word)); ok {
@@ -1164,7 +1197,7 @@ func (k *walker) dynamicWord(words []string) {
 	if k.a.pushMentioned {
 		giveUp("a command word built at run time in a command that mentions push")
 	}
-	if raw := k.a.raw(words[0]); k.a.prCreateMentioned && (k.a.prose == 0 || (!strings.HasPrefix(raw, "$(") && !strings.HasPrefix(raw, "`"))) {
+	if raw := k.a.raw(words[0]); (k.a.prCreateMentioned || (k.a.openingMentioned && !k.a.dataBody)) && (k.a.prose == 0 || (!strings.HasPrefix(raw, "$(") && !strings.HasPrefix(raw, "`"))) {
 		giveUp("a command word built at run time in a command that mentions opening a pull request")
 	}
 	k.dynamicCall(words[1:])

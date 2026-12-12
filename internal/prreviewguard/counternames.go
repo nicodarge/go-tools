@@ -162,7 +162,7 @@ func callOpensCounters(call *syntax.CallExpr) (bool, []string) {
 		index++
 		for index < len(args) {
 			option, literal := literalWord(args[index])
-			if !literal || (option != "--" && !commandOption.MatchString(option)) {
+			if !literal || (option != "--" && !bareOption.MatchString(option)) {
 				break
 			}
 			if strings.ContainsAny(option, "vV") {

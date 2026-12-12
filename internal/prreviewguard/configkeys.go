@@ -41,11 +41,11 @@ var (
 	toolPlaceholder = regexp.MustCompile(`\$\{?(LOCAL|REMOTE|BASE|MERGED)\}?`)
 
 	// configFileVars are the variables that decide which file git reads its configuration from.
-	configFileVars = setOf("GIT_CONFIG_GLOBAL", "GIT_CONFIG_SYSTEM", "HOME", "XDG_CONFIG_HOME")
-	homeVars       = setOf("HOME", "XDG_CONFIG_HOME")
-	configPairVar  = regexp.MustCompile(`^GIT_CONFIG_(?:PARAMETERS|KEY_\d+|VALUE_\d+)$`)
-	appendWord     = regexp.MustCompile(`^[A-Za-z_][A-Za-z0-9_]*\+=`)
-	homeWord       = regexp.MustCompile(`(?:^|[^$\w{])(?:HOME|XDG_CONFIG_HOME)\b`)
+	configFileVars  = setOf("GIT_CONFIG_GLOBAL", "GIT_CONFIG_SYSTEM", "HOME", "XDG_CONFIG_HOME")
+	homeVars        = setOf("HOME", "XDG_CONFIG_HOME")
+	configAssignVar = regexp.MustCompile(`^GIT_CONFIG_(?:PARAMETERS|KEY_\d+|VALUE_\d+)$`)
+	appendWord      = regexp.MustCompile(`^[A-Za-z_][A-Za-z0-9_]*\+=`)
+	homeWord        = regexp.MustCompile(`(?:^|[^$\w{])(?:HOME|XDG_CONFIG_HOME)\b`)
 
 	// appendedCommandVar is, in the text the first look reads, an append (`+=`) to a variable that holds a
 	// command or to a half of a GIT_CONFIG_* pair.
@@ -273,7 +273,7 @@ func (k *walker) hiddenAssign(name string, appended bool, value string, w *synta
 		k.arithmeticWord(value, st, false)
 	}
 	switch {
-	case (appended || (commandVars[name] && k.holdsOwn(name, value))) && (commandVars[name] || configPairVar.MatchString(name)):
+	case (appended || (commandVars[name] && k.holdsOwn(name, value))) && (commandVars[name] || configAssignVar.MatchString(name)):
 		k.hide("an append to "+name+" (or a value that holds its old one), which git or gh runs as a command or reads a setting from, hides what it runs from this hook; assign it once, whole", st, env)
 	case k.a.callMentioned && configFileVars[name] && !(!appended && k.itself(name, value, w)) && (homeVars[name] || k.a.raw(value) != "/dev/null"):
 		k.hide(name+" moves the git configuration to a place the command may have written, or to none, which hides what git runs and the hooks it uses from this hook; do not set it in this command", st, env)

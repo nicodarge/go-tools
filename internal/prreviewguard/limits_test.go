@@ -197,3 +197,86 @@ func TestOnlyATopLevelSubagentStopIsExemptWhenUnreadable(t *testing.T) {
 		}
 	}
 }
+
+// TestARunTimeNameOrFormatBesideAPullRequestIsRefused pins the over-refusals kept on purpose: a builtin
+// that may name a GIT_CONFIG_* variable through a word built at run time cannot be told from one that
+// does not, so a command that opens a pull request and holds one is refused, whatever the clone.
+func TestARunTimeNameOrFormatBesideAPullRequestIsRefused(t *testing.T) {
+	fx := behaviourFixture(t)
+	runCases(t, fx, map[string]string{
+		"a format built at run time and an argument": "printf \"$FMT\" \"$x\" > b.md; gh pr create --body-file b.md",
+		"printf \"$@\"":                              "printf \"$@\" > b.md; gh pr create --body-file b.md",
+		"an unquoted format":                         "printf $BODY > b.md; gh pr create --body-file b.md",
+		"read, a name built at run time":             "read -r \"$v\"; gh pr create --fill",
+		"read, an unquoted word":                     "read $opts x; gh pr create --fill",
+		"mapfile, a name built at run time":          "mapfile -t \"$n\" < f; gh pr create --fill",
+		"printf -v, a name built at run time":        "printf -v \"$n\" x; gh pr create --fill",
+		"read -a, a name built at run time":          "read -a \"${arr[0]}\" <<< x; gh pr create --fill",
+		"command, a word built at run time after it": "command \"$o\" ls; gh pr create --fill",
+		"read, a glob name":                          "read file*; gh pr create --fill",
+		"printf, an indirect format":                 "printf \"${!F}\"; gh pr create --fill",
+		"getopts, a variable built at run time":      "getopts ab: \"$name\"; gh pr create --fill",
+		"getopts, the arguments after it":            "getopts ab: \"$o\" \"$@\"; gh pr create --fill",
+		"command, a glob":                            "command *; gh pr create --fill",
+		"command -v, a name built at run time":       "command -v \"$t\"; gh pr create --fill",
+		"export, the positional parameters":          "export \"$@\"; gh pr create --fill",
+		"export, a variable":                         "export $VARS; gh pr create --fill",
+		"export, a quoted variable":                  "export \"$VARS\"; gh pr create --fill",
+		"declare -x, a name built at run time":       "declare -x \"$name\"; gh pr create --fill",
+		"local, a name built at run time":            "local \"$v\"; gh pr create --fill",
+		"readonly, a name built at run time":         "readonly \"$v\"; gh pr create --fill",
+		"export, a glob":                             "export *.env; gh pr create --fill",
+		"export, a glob beside a bare push word":     "export *.env; git push origin HEAD",
+		"export, a glob beside an echoed push word":  "export *.env; echo push",
+		"export, a substitution":                     "export $(cat .env | xargs); gh pr create --fill",
+		"export, an assignment named at run time":    "export \"$name=$value\"; gh pr create --fill",
+		"env, a glob":                                "env *.x gh pr create --fill",
+	}, "@reviewed@", refused, "cannot be read reliably")
+}
+
+// TestAGitConfigNameOrFunctionPrefixBesideAPushIsRefused pins what is refused though the real command does no
+// harm: a name with a variable in it that starts GIT_CONFIG_, and a prefix assignment that stays on the state
+// after a function call.
+func TestAGitConfigNameOrFunctionPrefixBesideAPushIsRefused(t *testing.T) {
+	fx := behaviourFixture(t)
+	runCases(t, fx, map[string]string{
+		"a prefix of GIT_CONFIG_COUNT before a function, then a push":      "f() { :; }; GIT_CONFIG_COUNT=0 f; git push origin feat_x",
+		"a for variable that starts GIT_CONFIG_":                           "for GIT_CONFIG_$X in a; do :; done; git push origin feat_x",
+		"a quoted declaration that starts GIT_CONFIG_":                     "export \"GIT_CONFIG_$X=1\"; git push origin feat_x",
+		"a prefix of GIT_WORK_TREE before a function, then a pull request": "f() { echo; }; GIT_WORK_TREE=. f; gh pr create --fill",
+		"an indirect default assignment beside a push":                     "n=FOO; : ${!n:=x}; git push origin feat_x",
+		"an indirect default assignment beside an echoed push word":        "n=FOO; : ${!n:=x}; echo push",
+	}, "@reviewed@", refused, "")
+}
+
+// TestAPrefixOfGHRepoBeforeAFunctionBesideAPushOrPullRequestIsRefused pins what is refused though bash does
+// no harm: the prefix is restored once the function returns, and the guard does not apply it.
+func TestAPrefixOfGHRepoBeforeAFunctionBesideAPushOrPullRequestIsRefused(t *testing.T) {
+	fx := behaviourFixture(t)
+	earlier := "export GH_REPO=nicodarge/reviewed; "
+	runCases(t, fx, map[string]string{
+		"a function that exports another repository":                  earlier + "f() { export GH_REPO=nicodarge/other; }; GH_REPO=nicodarge/zzz f; gh pr create --fill",
+		"a function that assigns another repository, the clone's own": earlier + "f() { GH_REPO=nicodarge/other; }; GH_REPO=nicodarge/reviewed f; gh pr create --fill",
+		"a function that does nothing, the clone's own prefix":        "f() { echo; }; GH_REPO=nicodarge/reviewed f; gh pr create --fill",
+		"a function that does nothing, beside a push":                 "f() { echo; }; GH_REPO=nicodarge/other f; git push origin feat_x",
+		"a function that pushes":                                      "f() { git push origin feat_x; }; GH_REPO=nicodarge/other f",
+		"a prefix naming the clone's own repository":                  "f() { gh pr create --fill; }; GH_REPO=nicodarge/reviewed f",
+		"an empty prefix":            "f() { gh pr create --fill; }; GH_REPO= f",
+		"a prefix built at run time": "f() { gh pr create --fill; }; GH_REPO=$X f",
+	}, "@reviewed@", refused, "")
+}
+
+// TestATextFilterTheGuardCannotPlaceInTheProgramIsRefusedBesideAPullRequest pins what is refused though the
+// filter runs nothing: the program changes what a name runs as a whole (a PATH with the old one behind, a
+// file sourced), or the statement belongs to a shell string, which has no place in the program the guard
+// follows from the output to the shell.
+func TestATextFilterTheGuardCannotPlaceInTheProgramIsRefusedBesideAPullRequest(t *testing.T) {
+	fx := behaviourFixture(t)
+	runCases(t, fx, map[string]string{
+		"a PATH put in front":        "export PATH=~/bin:$PATH; grep x <<< \"$Y\"; gh pr create --fill",
+		"a library sourced":          "source ~/.nvm/nvm.sh; grep x <<< \"$Y\"; gh pr create --fill",
+		"a filter in a shell string": "sh -c 'grep x <<< \"$Y\"'; gh pr create --fill",
+		"env in front of cat":        "env FOO=1 cat <<< \"$Y\"; gh pr create --fill",
+		"sudo in front of tee":       "sudo tee /etc/x <<< \"$Y\"; gh pr create --fill",
+	}, "@reviewed@", refused, "")
+}
