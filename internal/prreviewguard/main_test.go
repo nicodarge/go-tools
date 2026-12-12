@@ -26,7 +26,7 @@ func TestMain(m *testing.M) {
 // fakeHeldGit is a git that hands its output pipes to a child and then hangs: killed at the deadline, it
 // leaves the child holding the pipes, so the caller that waits for them stays stuck for the child's lifetime.
 func fakeHeldGit() int {
-	child := exec.Command("sleep", "3")
+	child := exec.Command("sleep", "10")
 	child.Stdout, child.Stderr = os.Stdout, os.Stderr
 	if err := child.Start(); err != nil {
 		return 1

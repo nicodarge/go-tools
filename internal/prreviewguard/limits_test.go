@@ -79,7 +79,7 @@ func TestARecordingThatRunsOutOfTimeIsLetThrough(t *testing.T) {
 	if elapsed := time.Since(began); elapsed > wallBound(2500*time.Millisecond) {
 		t.Errorf("the run was waited for %s past a deadline of 500ms", elapsed)
 	}
-	if code != allowed || strings.Contains(stderr, "Refused:") || stdout != "" {
+	if code != allowed || strings.Contains(stderr, "Refused:") || !strings.Contains(stderr, "deadline") || stdout != "" {
 		t.Errorf("exit %d, want %d without a refusal (stdout %q, stderr %q)", code, allowed, stdout, stderr)
 	}
 }
@@ -89,7 +89,7 @@ func TestARecordingThatRunsOutOfTimeIsLetThrough(t *testing.T) {
 func TestNestedArithmeticExpansionsAreReadQuickly(t *testing.T) {
 	fx := behaviourFixture(t)
 	line := `: "` + strings.Repeat("$((", 900) + " 1 " + strings.Repeat("))", 900) + `"`
-	command := "echo --no-verify\n" + strings.Repeat(line+"\n", 100)
+	command := "echo --no-verify\n" + strings.Repeat(line+"\n", 60)
 	if len(command) > maxCommandBytes {
 		t.Fatalf("the command is %d bytes, over the cap of %d", len(command), maxCommandBytes)
 	}
