@@ -7,17 +7,16 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
-	"regexp"
 	"strings"
 	"time"
+
+	"github.com/nicodarge/go-tools/internal/reviewverdict"
 )
 
 const (
 	gitTimeout = 20 * time.Second
 	ghTimeout  = 30 * time.Second
 )
-
-var fullSHA = regexp.MustCompile(`^[0-9a-f]{40}$`)
 
 // failure is the panic value of a guard that broke: the call is refused rather than let through.
 type failure struct{ err error }
@@ -110,10 +109,7 @@ func (r *runner) git(cwd string, args ...string) (int, string) {
 	return res.code, strings.TrimSpace(res.stdout)
 }
 
-func (r *runner) rev(cwd, ref string) string {
-	code, out := r.git(cwd, "rev-parse", "--verify", "-q", ref+"^{commit}")
-	if code == 0 && fullSHA.MatchString(out) {
-		return out
-	}
-	return ""
-}
+// verdicts is the shared verdict decision, run through this runner's git.
+func (r *runner) verdicts() reviewverdict.Checker { return reviewverdict.Checker{Git: r.git} }
+
+func (r *runner) rev(cwd, ref string) string { return r.verdicts().Rev(cwd, ref) }

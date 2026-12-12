@@ -272,6 +272,7 @@ The payload is the hook JSON of Claude Code on standard input.
 - `SubagentStop`: exits `0` for every payload that reads as `SubagentStop`. A recorded or skipped verdict is reported as `{"systemMessage": "..."}` on standard output; a truncated payload whose top-level `hook_event_name` is `SubagentStop`, with no top-level `tool_name` before the cut, is ignored.
 - It runs `git` (and `gh pr view` for `gh pr ready <number|url|branch>`) from `PATH`, and `pr-review-record` from `PATH` to record a verdict.
 - A hook that Claude Code kills on its own timeout exits with a code that lets the call through, so a run has a deadline of its own (`hookDeadline`) that bounds the whole run, whatever phase it is in (the first look at the text, the parse, the passes over the tree, the walk, the `git` calls of the judgement): the work runs on a goroutine, and when the deadline passes the call is refused and what the goroutine is still doing is abandoned. A child process that the abandoned goroutine started (`git`, `gh`) may outlive the hook: the run is not waited for. A `pr-reviewer` verdict being recorded is let through at the deadline instead, as every failure of that path is; a SubagentStop payload that has not been read and parsed by the deadline is not yet known to be one and is refused. At most `maxEntries` distinct calls are judged per command; more are refused.
+- Every `git` and `gh` process it starts has a limit of its own, `gitTimeout` (20 s) and `ghTimeout` (30 s), cut to what is left of `hookDeadline` when that is less, so the overall deadline stays the one bound. A process that passes its limit is killed and is a failure of the guard, which refuses. Whether a pull request has a clean recorded verdict for the pushed tip, and which remotes lead to a `nicodarge` repository, is decided by `internal/reviewverdict`, which `claude-git-shim` calls too; the hook reads the command text, and the package decides on the clone.
 - A hook that the kernel or the memory cap of Claude Code commands kills exits with a code (137) that `claude-hook-fail-open` passes through as non-blocking, so the guard bounds its own memory and refuses first.
   - A command over `maxCommandBytes` (1 MiB) and a payload over `maxPayloadBytes` (8 MiB, which holds a command of `maxCommandBytes` with every byte JSON-escaped) are refused before the command is analysed. A payload the guard cannot read whole (over the cap, or truncated) exits `0`, unrecorded, only when its top-level `hook_event_name` is `SubagentStop` and no top-level `tool_name` precedes the cut: a command never is exempt, whatever its text or its nested keys say.
   - The caps bound a command, not the structure of a payload: JSON within the cap is decoded whole, and a payload of 8 MiB made of small nested objects held about 390 MB at its peak when measured on 2026-12-12. Only the watchdog bounds that.
@@ -427,7 +428,18 @@ The global options before the subcommand (`-C`, `-c`, `--config-env`, `--git-dir
 | `auth token`, `auth status -t` | Refused: they print a credential |
 | `api` | The method is `-X`/`--method`, else `POST` when `-f`/`-F`/`--input` is given and `GET` otherwise, as gh decides it. `POST repos/<o>/<r>/pulls` and `PUT repos/<o>/<r>/pulls/<n>/merge` are refused, and so is a non-`GET` `graphql` request whose query (`-f`/`-F query=`, `-F query=@file`, an `--input` file, decoded from JSON when it is) names `createPullRequest`, `markPullRequestReadyForReview`, `mergePullRequest` or `enablePullRequestAutoMerge`; a body read from standard input or from a file the shim cannot read is refused. `-H X-HTTP-Method-Override` is refused |
 
-Every rule fails closed on arguments it cannot read, and a command no rule names passes straight through. The shim makes no network call of its own: the verdict logic reads local files and git, and the only `gh` calls are the REST read of a pull request's head and `gh alias list`.
+Every rule fails closed on arguments it cannot read, and a command no rule names passes straight through. The shim makes no network call of its own: the verdict logic reads local files and git, and the only `gh` calls are the REST read of a pull request's head and `gh alias list`. The verdict logic is the package `internal/reviewverdict`, shared with `claude-pr-review-guard`: the shim only reads its own argv, environment and `gh` flags, and hands the package the repository, head and pull request the call names.
+
+Every process the shim starts is bounded, and a process that passes its limit is killed and refused with a reason that says it timed out, never waited for and never let through:
+
+| Call | Limit |
+| --- | --- |
+| `git` (configuration reads, alias expansion, the verdict check) | 5 s each |
+| `gh alias list` | 5 s |
+| `gh api` (the head of a readied pull request) | 15 s |
+| the whole verdict check of `pr create` / `pr ready`, all its calls together | 30 s; each call gets what is left of it when that is less than its own limit |
+
+A finished process that leaves a descendant holding its output open is an error after one more second, so it is refused too.
 
 ### What the shim does not cover
 

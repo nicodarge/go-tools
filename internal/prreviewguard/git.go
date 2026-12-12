@@ -4,6 +4,8 @@ import (
 	"regexp"
 	"slices"
 	"strings"
+
+	"github.com/nicodarge/go-tools/internal/reviewverdict"
 )
 
 var (
@@ -305,7 +307,7 @@ func pushReasonsOf(sub string, rest []string, st *state, env *envFx) (reasons []
 	}
 	for _, arg := range rest {
 		_, url, hasValue := strings.Cut(arg, "=")
-		if originPattern.MatchString(arg) || (hasValue && strings.HasPrefix(arg, "--repo=") && originPattern.MatchString(url)) {
+		if reviewverdict.OriginPattern.MatchString(arg) || (hasValue && strings.HasPrefix(arg, "--repo=") && reviewverdict.OriginPattern.MatchString(url)) {
 			ours = true
 		}
 	}

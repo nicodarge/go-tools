@@ -188,7 +188,7 @@ func (s *Shim) checkAutocorrect(gitPath string, cmd gitCmd) error {
 // gitConfigValue is `git <globals> config --get key` as git itself reads the configuration.
 func (s *Shim) gitConfigValue(gitPath string, cmd gitCmd, key string) (value string, found bool, err error) {
 	args := append(append([]string{}, cmd.globals...), "config", "--get", key)
-	out, code, runErr := s.run(s.Cwd, gitPath, args...)
+	out, code, runErr := s.run(gitTimeout, s.Cwd, gitPath, args...)
 	switch {
 	case runErr != nil:
 		return "", false, fmt.Errorf("could not run git to read %s: %w", key, runErr)

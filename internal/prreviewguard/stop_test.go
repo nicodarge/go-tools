@@ -7,6 +7,8 @@ import (
 	"path/filepath"
 	"strings"
 	"testing"
+
+	"github.com/nicodarge/go-tools/internal/reviewverdict"
 )
 
 type stopFixture struct {
@@ -29,7 +31,7 @@ type stopCase struct {
 
 func (sf *stopFixture) verdictLines(work string) [][]string {
 	common := sf.git(work, "rev-parse", "--path-format=absolute", "--git-common-dir")
-	return readVerdicts(filepath.Join(common, "pr-review-verdict"))
+	return reviewverdict.Checker{}.Verdicts(filepath.Join(common, "pr-review-verdict"))
 }
 
 func nonEmpty(lines [][]string) [][]string {

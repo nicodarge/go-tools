@@ -8,6 +8,8 @@ import (
 	"path/filepath"
 	"strings"
 	"time"
+
+	"github.com/nicodarge/go-tools/internal/reviewverdict"
 )
 
 const (
@@ -119,7 +121,7 @@ func (r *runner) mergeBase(clone, sha string) (ref, base string) {
 	if ref == "" {
 		return "", ""
 	}
-	if code, out := r.git(clone, "merge-base", ref, sha); code == 0 && fullSHA.MatchString(out) {
+	if code, out := r.git(clone, "merge-base", ref, sha); code == 0 && reviewverdict.FullSHA.MatchString(out) {
 		return ref, out
 	}
 	return ref, ""
@@ -187,16 +189,16 @@ func (r *runner) recordingNote(payload map[string]any) string {
 		return notRecorded("%s is on a detached HEAD. %s", clone, hand)
 	}
 	code, full := r.git(clone, "rev-parse", "--verify", "-q", got.sha+"^{commit}")
-	if code != 0 || !fullSHA.MatchString(full) {
+	if code != 0 || !reviewverdict.FullSHA.MatchString(full) {
 		return notRecorded("%s is not a commit of %s. %s", got.sha, clone, hand)
 	}
 	tip := r.rev(clone, "HEAD")
 	if full != tip {
 		shownTip := "?"
 		if tip != "" {
-			shownTip = short(tip)
+			shownTip = reviewverdict.Short(tip)
 		}
-		return notRecorded("%s is not the tip of %s checked out in %s (%s). %s", short(full), branch, clone, shownTip, hand)
+		return notRecorded("%s is not the tip of %s checked out in %s (%s). %s", reviewverdict.Short(full), branch, clone, shownTip, hand)
 	}
 	ref, expected := r.mergeBase(clone, full)
 	agrees := expected != "" && strings.HasPrefix(expected, got.base)
@@ -206,13 +208,13 @@ func (r *runner) recordingNote(payload map[string]any) string {
 	if !agrees {
 		shown := "not computable"
 		if expected != "" {
-			shown = short(expected)
+			shown = reviewverdict.Short(expected)
 		}
 		if ref == "" {
 			ref = "origin/<default branch>"
 		}
 		return notRecorded("the report names merge base %s but git merge-base %s %s in %s is %s, so it may have diffed against another base. %s",
-			got.base, ref, short(full), clone, shown, hand)
+			got.base, ref, reviewverdict.Short(full), clone, shown, hand)
 	}
 	recorder := r.lookPath("pr-review-record")
 	if recorder == "" {
@@ -229,7 +231,7 @@ func (r *runner) recordingNote(payload map[string]any) string {
 		}
 		return notRecorded("pr-review-record failed (%s).", detail)
 	}
-	return fmt.Sprintf("pr-reviewer verdict recorded: %s for %s on %s (%s)", got.verdict, short(full), branch, strings.TrimSpace(res.stdout))
+	return fmt.Sprintf("pr-reviewer verdict recorded: %s for %s on %s (%s)", got.verdict, reviewverdict.Short(full), branch, strings.TrimSpace(res.stdout))
 }
 
 func realPath(path string) string {

@@ -8,6 +8,7 @@ import (
 	"os/exec"
 	"path/filepath"
 	"strings"
+	"time"
 )
 
 var compiledIn = map[string][]string{
@@ -15,27 +16,66 @@ var compiledIn = map[string][]string{
 	"gh":  {"/usr/bin/gh", "/bin/gh"},
 }
 
+// Every process the shim starts to judge a call is bounded: a call that passes its limit is killed and
+// refused, never waited for and never let through.
+const (
+	// gitTimeout bounds one local git call: a configuration read, a ref lookup.
+	gitTimeout = 5 * time.Second
+	// ghLocalTimeout bounds the gh call that reads only gh's own configuration (`gh alias list`).
+	ghLocalTimeout = 5 * time.Second
+	// ghAPITimeout bounds the gh call that reaches the GitHub API (the head of a readied pull request).
+	ghAPITimeout = 15 * time.Second
+	// reviewDeadline bounds the whole verdict check of `gh pr create` and `gh pr ready`, however many git
+	// calls it makes; each call gets what is left of it when that is less than its own limit.
+	reviewDeadline = 30 * time.Second
+	// waitDelay is how long a finished process may keep its output open before the call is an error.
+	waitDelay = time.Second
+)
+
+// ErrTimeout is the error of a process that was killed for passing its limit.
+var ErrTimeout = errors.New("timed out")
+
 // RunFunc runs path with args in dir under env and returns its standard output and exit code. An error
 // is a program that could not be run at all.
 type RunFunc func(dir string, env []string, path string, args ...string) (stdout string, code int, err error)
 
-// ExecRun is the RunFunc that starts the process.
+// ExecRun is the RunFunc that starts the process, bounded by gitTimeout.
 func ExecRun(dir string, env []string, path string, args ...string) (string, int, error) {
+	return ExecRunWithin(gitTimeout, dir, env, path, args...)
+}
+
+// ExecRunWithin starts the process and kills it when it has not ended after timeout, which is an error
+// that wraps ErrTimeout.
+func ExecRunWithin(timeout time.Duration, dir string, env []string, path string, args ...string) (string, int, error) {
 	var out bytes.Buffer
-	cmd := &exec.Cmd{Path: path, Args: append([]string{filepath.Base(path)}, args...), Dir: dir, Env: env, Stdout: &out}
-	err := cmd.Run()
-	var exit *exec.ExitError
-	if err != nil && !errors.As(err, &exit) {
+	cmd := &exec.Cmd{Path: path, Args: append([]string{filepath.Base(path)}, args...), Dir: dir, Env: env, Stdout: &out, WaitDelay: waitDelay}
+	if err := cmd.Start(); err != nil {
 		return "", 0, err
+	}
+	done := make(chan error, 1)
+	go func() { done <- cmd.Wait() }()
+	timer := time.NewTimer(timeout)
+	defer timer.Stop()
+	select {
+	case err := <-done:
+		var exit *exec.ExitError
+		if err != nil && !errors.As(err, &exit) {
+			return "", 0, err
+		}
+	case <-timer.C:
+		_ = cmd.Process.Kill()
+		<-done
+		return "", 0, fmt.Errorf("%s %w after %s", filepath.Base(path), ErrTimeout, timeout)
 	}
 	return out.String(), cmd.ProcessState.ExitCode(), nil
 }
 
-func (s *Shim) run(dir, path string, args ...string) (string, int, error) {
+// run runs a real tool and gives it timeout; a Run the shim was given is answerable for its own bound.
+func (s *Shim) run(timeout time.Duration, dir, path string, args ...string) (string, int, error) {
 	if s.Run != nil {
 		return s.Run(dir, s.Env, path, args...)
 	}
-	return ExecRun(dir, s.Env, path, args...)
+	return ExecRunWithin(timeout, dir, s.Env, path, args...)
 }
 
 func (s *Shim) isSelf(info os.FileInfo) bool {

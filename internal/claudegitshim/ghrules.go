@@ -4,6 +4,8 @@ import (
 	"fmt"
 	"regexp"
 	"strings"
+
+	"github.com/nicodarge/go-tools/internal/reviewverdict"
 )
 
 const graphqlAdvice = "reads through GraphQL, whose quota every session shares; use the REST API instead: " +
@@ -184,7 +186,7 @@ func (s *Shim) ghPRCreate(rest []string) string {
 		return "gh pr create: " + reason
 	}
 	head, headSet := parsed.last("head")
-	return s.checkReview(gateRequest{what: "gh pr create", repo: s.ghRepoFor(parsed), head: head, headSet: headSet})
+	return s.checkReview(reviewverdict.Request{What: "gh pr create", Repo: s.ghRepoFor(parsed), Head: head, HeadSet: headSet}, "")
 }
 
 func (s *Shim) ghPRReady(rest []string) string {
@@ -208,7 +210,7 @@ func (s *Shim) ghPRReady(rest []string) string {
 	if len(parsed.positionals) == 1 {
 		target = parsed.positionals[0]
 	}
-	return s.checkReview(gateRequest{what: "gh pr ready", repo: s.ghRepoFor(parsed), target: target})
+	return s.checkReview(reviewverdict.Request{What: "gh pr ready", Repo: s.ghRepoFor(parsed)}, target)
 }
 
 func (s *Shim) ghPREdit(rest []string) string {
@@ -270,8 +272,11 @@ func (s *Shim) checkGhAlias(name string) string {
 	if err != nil {
 		return err.Error()
 	}
-	out, code, err := s.run(s.Cwd, ghPath, "alias", "list")
-	if err != nil || code != 0 {
+	out, code, err := s.run(ghLocalTimeout, s.Cwd, ghPath, "alias", "list")
+	switch {
+	case err != nil:
+		return "the gh aliases could not be read (" + err.Error() + "), so " + name + " cannot be told from an alias"
+	case code != 0:
 		return "the gh aliases could not be read, so " + name + " cannot be told from an alias"
 	}
 	for _, line := range strings.Split(out, "\n") {

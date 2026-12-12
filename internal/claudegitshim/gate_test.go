@@ -1,8 +1,13 @@
 package claudegitshim
 
 import (
+	"errors"
+	"fmt"
+	"os/exec"
+	"path/filepath"
 	"strings"
 	"testing"
+	"time"
 )
 
 const oursURL = "git@github.com:nicodarge/ours.git"
@@ -22,7 +27,10 @@ func gateShim(w *world, cwd string, answers map[string]string, env ...string) *S
 	return s
 }
 
+// TestPullRequestGate holds the wiring of the shim to the shared verdict decision (internal/reviewverdict
+// holds the decision itself): which directory, repository, head and pull request the call hands it.
 func TestPullRequestGate(t *testing.T) {
+	clean := func(w *world, work, tip string) string { w.verdict(work, "feat", tip, "clean"); return "" }
 	tests := []struct {
 		name    string
 		args    string
@@ -30,38 +38,9 @@ func TestPullRequestGate(t *testing.T) {
 		setup   func(w *world, work, tip string) string // returns the directory to run in; "" for work
 		refused string
 	}{
-		{name: "a clean verdict for the pushed tip", args: "pr create --title t",
-			setup: func(w *world, work, tip string) string { w.verdict(work, "feat", tip, "clean"); return "" }},
-		{name: "new is an alias of create", args: "pr new",
-			setup: func(w *world, work, tip string) string { w.verdict(work, "feat", tip, "clean"); return "" }},
-		{name: "no verdict at all", args: "pr create", refused: "no pr-reviewer verdict is recorded for feat"},
-		{name: "a verdict for another branch only", args: "pr create", refused: "no pr-reviewer verdict is recorded for feat",
-			setup: func(w *world, work, tip string) string { w.verdict(work, "other", tip, "clean"); return "" }},
-		{name: "needs changes", args: "pr create", refused: "was 'needs-changes'",
-			setup: func(w *world, work, tip string) string { w.verdict(work, "feat", tip, "needs-changes"); return "" }},
-		{name: "needs changes after clean", args: "pr create", refused: "was 'needs-changes'",
-			setup: func(w *world, work, tip string) string {
-				w.verdict(work, "feat", tip, "clean")
-				w.verdict(work, "feat", tip, "needs-changes")
-				return ""
-			}},
-		{name: "clean for an older commit", args: "pr create", refused: "last clean pr-reviewer verdict is for",
-			setup: func(w *world, work, tip string) string {
-				w.verdict(work, "feat", tip, "clean")
-				w.write(work+"/f", "three")
-				w.run(work, "commit", "-qam", "three")
-				w.run(work, "push", "-q", "origin", "feat")
-				return ""
-			}},
-		{name: "clean for a tip that is not pushed", args: "pr create", refused: "is not what origin has",
-			setup: func(w *world, work, _ string) string {
-				w.write(work+"/f", "three")
-				w.run(work, "commit", "-qam", "three")
-				w.verdict(work, "feat", w.run(work, "rev-parse", "HEAD"), "clean")
-				return ""
-			}},
-		{name: "a detached HEAD", args: "pr create", refused: "detached HEAD",
-			setup: func(w *world, work, _ string) string { w.run(work, "checkout", "-q", "--detach"); return "" }},
+		{name: "a clean verdict for the pushed tip", args: "pr create --title t", setup: clean},
+		{name: "new is an alias of create", args: "pr new", setup: clean},
+		{name: "no verdict at all", args: "pr create", refused: "gh pr create: no pr-reviewer verdict is recorded for feat"},
 		{name: "--head of the reviewed branch", args: "pr create --head feat",
 			setup: func(w *world, work, tip string) string {
 				w.verdict(work, "feat", tip, "clean")
@@ -69,50 +48,27 @@ func TestPullRequestGate(t *testing.T) {
 				return ""
 			}},
 		{name: "--head of an unreviewed branch", args: "pr create -H production", refused: "no pr-reviewer verdict is recorded for production",
-			setup: func(w *world, work, tip string) string { w.verdict(work, "feat", tip, "clean"); return "" }},
-		{name: "--head of a branch that does not exist", args: "pr create --head nope", refused: "branch nope does not exist"},
-		{name: "--head owner:branch of ours", args: "pr create --head nicodarge:feat",
-			setup: func(w *world, work, tip string) string { w.verdict(work, "feat", tip, "clean"); return "" }},
-		{name: "--head owner:branch of a fork", args: "pr create --head someone:feat", refused: "fork"},
-		{name: "-R of this repository", args: "pr create -R nicodarge/ours",
-			setup: func(w *world, work, tip string) string { w.verdict(work, "feat", tip, "clean"); return "" }},
-		{name: "-R of another nicodarge repository", args: "pr create -R nicodarge/other", refused: "runs in the clone of nicodarge/ours"},
+			setup: clean},
+		{name: "-R of this repository", args: "pr create -R nicodarge/ours", setup: clean},
+		{name: "-R of another nicodarge repository", args: "pr create -R nicodarge/other", refused: "-R nicodarge/other runs in the clone of nicodarge/ours"},
 		{name: "-R given as a URL", args: "pr create -R https://github.com/nicodarge/other", refused: "runs in the clone of nicodarge/ours"},
 		{name: "GH_REPO of another nicodarge repository", args: "pr create", env: []string{"GH_REPO=nicodarge/other"},
-			refused: "runs in the clone of nicodarge/ours"},
-		{name: "-R wins over GH_REPO", args: "pr create -R nicodarge/ours", env: []string{"GH_REPO=nicodarge/other"},
-			setup: func(w *world, work, tip string) string { w.verdict(work, "feat", tip, "clean"); return "" }},
+			refused: "-R nicodarge/other runs in the clone of nicodarge/ours"},
+		{name: "-R wins over GH_REPO", args: "pr create -R nicodarge/ours", env: []string{"GH_REPO=nicodarge/other"}, setup: clean},
 		{name: "outside a clone, naming a nicodarge repository", args: "pr create -R nicodarge/ours", refused: "outside a git clone",
-			setup: func(w *world, _, _ string) string { return w.mkdir(w.tmp + "/plain") }},
-		{name: "outside a clone, naming another repository", args: "pr create -R other/repo",
 			setup: func(w *world, _, _ string) string { return w.mkdir(w.tmp + "/plain") }},
 		{name: "outside a clone, naming nothing", args: "pr create",
 			setup: func(w *world, _, _ string) string { return w.mkdir(w.tmp + "/plain") }},
-		{name: "a clone of another owner, naming a nicodarge repository", args: "pr create -R nicodarge/ours",
-			refused: "are not a nicodarge repository",
-			setup:   func(w *world, _, _ string) string { return w.repo("foreign", "https://github.com/other/foreign.git") }},
-		{name: "a clone of another owner, naming nothing", args: "pr create",
-			setup: func(w *world, _, _ string) string { return w.repo("foreign", "https://github.com/other/foreign.git") }},
-		{name: "a clone whose remote is a path to a clone of ours", args: "pr create", refused: "no pr-reviewer verdict",
-			setup: func(w *world, work, _ string) string {
-				w.run("", "clone", "-q", work, w.tmp+"/mirror")
-				return w.tmp + "/mirror"
-			}},
-		{name: "ready of the current branch", args: "pr ready",
-			setup: func(w *world, work, tip string) string { w.verdict(work, "feat", tip, "clean"); return "" }},
+		{name: "ready of the current branch", args: "pr ready", setup: clean},
 		{name: "ready of the current branch, unreviewed", args: "pr ready", refused: "gh pr ready: no pr-reviewer verdict"},
 		{name: "ready --undo needs no verdict", args: "pr ready --undo"},
 		{name: "ready --undo of a pull request", args: "pr ready 5 --undo"},
-		{name: "ready of a number", args: "pr ready 5",
-			setup: func(w *world, work, tip string) string { w.verdict(work, "feat", tip, "clean"); return "" }},
+		{name: "ready of a number", args: "pr ready 5", setup: clean},
 		{name: "ready of a number, unreviewed", args: "pr ready 5", refused: "no pr-reviewer verdict is recorded for feat"},
-		{name: "ready of #number", args: "pr ready #5",
-			setup: func(w *world, work, tip string) string { w.verdict(work, "feat", tip, "clean"); return "" }},
-		{name: "ready of a URL", args: "pr ready https://github.com/nicodarge/ours/pull/5",
-			setup: func(w *world, work, tip string) string { w.verdict(work, "feat", tip, "clean"); return "" }},
-		{name: "ready of a branch", args: "pr ready feat",
-			setup: func(w *world, work, tip string) string { w.verdict(work, "feat", tip, "clean"); return "" }},
-		{name: "ready of a number that is not readable", args: "pr ready 6", refused: "could not be read"},
+		{name: "ready of #number", args: "pr ready #5", setup: clean},
+		{name: "ready of a URL", args: "pr ready https://github.com/nicodarge/ours/pull/5", setup: clean},
+		{name: "ready of a branch", args: "pr ready feat", setup: clean},
+		{name: "ready of a number that is not readable", args: "pr ready 6", refused: "gh pr ready 6: the pull request could not be read"},
 		{name: "ready of two", args: "pr ready 5 6", refused: "more than one"},
 	}
 	for _, tc := range tests {
@@ -188,5 +144,62 @@ func TestPullRequestGateReadsTheBranchTargetThroughRest(t *testing.T) {
 				t.Fatalf("got %q, want a refusal containing %q", got, tc.refused)
 			}
 		})
+	}
+}
+
+func TestPullRequestGateIsBounded(t *testing.T) {
+	w, work, tip := oursClone(t)
+	w.verdict(work, "feat", tip, "clean")
+	timedOut := func(tool string) RunFunc {
+		return func(dir string, env []string, path string, args ...string) (string, int, error) {
+			if filepath.Base(path) == tool {
+				return "", 0, fmt.Errorf("%s %w after 1s", tool, ErrTimeout)
+			}
+			return ExecRun(dir, env, path, args...)
+		}
+	}
+	for _, tc := range []struct{ name, tool, args string }{
+		{"a git that times out", "git", "pr create"},
+		{"a gh api that times out", "gh", "pr ready 5"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			s := w.shim(work)
+			s.Run = timedOut(tc.tool)
+			got := s.decideGh(splitArgs(tc.args))
+			if !strings.Contains(got, "timed out") {
+				t.Fatalf("got %q, want a refusal that says it timed out", got)
+			}
+		})
+	}
+	t.Run("a deadline that has passed", func(t *testing.T) {
+		g := &gate{shim: w.shim(work), gitPath: w.git, deadline: time.Now().Add(-time.Second)}
+		if code, _ := g.git(work, "status"); code != -1 || !errors.Is(g.failed, errDeadline) {
+			t.Fatalf("code %d, failed %v", code, g.failed)
+		}
+	})
+	t.Run("a git that cannot start", func(t *testing.T) {
+		s := w.shim(work)
+		s.RealPaths["git"] = "/nonexistent/git"
+		if got := s.decideGh(splitArgs("pr create")); !strings.Contains(got, "could not be checked") {
+			t.Fatalf("got %q", got)
+		}
+	})
+}
+
+func TestExecRunWithinKillsAtTheLimit(t *testing.T) {
+	sleep, err := exec.LookPath("sleep")
+	if err != nil {
+		t.Skip("sleep is not installed")
+	}
+	start := time.Now()
+	_, _, err = ExecRunWithin(50*time.Millisecond, "", nil, sleep, "30")
+	if !errors.Is(err, ErrTimeout) {
+		t.Fatalf("got %v, want ErrTimeout", err)
+	}
+	if elapsed := time.Since(start); elapsed > 10*time.Second {
+		t.Fatalf("took %s", elapsed)
+	}
+	if out, code, runErr := ExecRunWithin(time.Minute, "", nil, sleep, "0"); runErr != nil || code != 0 || out != "" {
+		t.Fatalf("a quick process: %q %d %v", out, code, runErr)
 	}
 }
