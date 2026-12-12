@@ -2,7 +2,6 @@ package prreviewguard
 
 import (
 	"regexp"
-	"slices"
 	"strconv"
 	"strings"
 
@@ -12,7 +11,7 @@ import (
 // gitApplyOptions are the options of `git apply` that leave what it writes to the patch: it reads the patch
 // from its standard input and writes the files the patch names, with the content the patch gives them.
 var gitApplyOptions = setOf("-", "-v", "--verbose", "--binary", "--allow-empty", "--index", "-3", "--3way",
-	"--ignore-space-change", "--ignore-whitespace", "-b")
+	"--ignore-space-change", "--ignore-whitespace")
 
 var whitespaceActions = setOf("warn", "nowarn", "error", "error-all", "fix", "strip")
 
@@ -20,15 +19,17 @@ var hunkHeader = regexp.MustCompile(`^@@ -([0-9]+)(?:,([0-9]+))? \+[0-9]+(?:,([0
 
 // patchedFile is a file a patch writes, by the name the patch gives it: created is true for a file it
 // creates, whose content is then the lines it adds; any other file keeps what it held with the patch applied
-// to it, which is not known.
+// to it, which is not known. The lines are gathered in added and joined into text once the patch is read.
 type patchedFile struct {
 	name    string
 	created bool
 	text    string
+	added   []string
 }
 
 // noteGitApply notes the files `git apply` writes: each file the patch names, by that name, with the lines
-// it adds when the patch creates it. Git writes the names relative to its working directory, which the
+// it adds when the patch creates it, as written and with the blanks at the end of each line dropped, which git
+// does under `--whitespace=fix`, `--whitespace=strip` and `apply.whitespace`, however they reach it. Git writes the names relative to its working directory, which the
 // guard does not track here, so a file is noted by its base name and a run of a file of that name in any
 // directory is read with its text. A patch that is not read (from a file, with an option that moves or
 // reverses it, a binary one, one that renames, copies or links, or that does not parse) may write any file
@@ -40,16 +41,15 @@ func (k *walker) noteGitApply(args []string, s *syntax.Stmt, note func(path, tex
 	}
 	if known && !hasDyn(text) {
 		if files, ok := parsePatch(text); ok && len(files) > 0 {
-			fixes := slices.Contains(args, "--whitespace=fix") || slices.Contains(args, "--whitespace=strip")
 			for _, file := range files {
-				if fixes {
-					lines := strings.Split(strings.TrimSuffix(file.text, "\n"), "\n")
-					for index, line := range lines {
-						lines[index] = strings.TrimRight(line, " \t\r")
-					}
-					file.text = strings.TrimRight(strings.Join(lines, "\n"), "\n") + "\n"
-				}
 				k.a.noteWrite(fileWrite{path: file.name, text: file.text, known: file.created, by: k.a.seq})
+				lines := strings.Split(strings.TrimSuffix(file.text, "\n"), "\n")
+				for index, line := range lines {
+					lines[index] = strings.TrimRight(line, " \t\r")
+				}
+				if fixed := strings.TrimRight(strings.Join(lines, "\n"), "\n") + "\n"; file.created && fixed != file.text {
+					k.a.noteWrite(fileWrite{path: file.name, text: fixed, known: file.created, by: k.a.seq})
+				}
 			}
 			return
 		}
@@ -155,7 +155,7 @@ func parsePatch(text string) ([]patchedFile, bool) {
 				case body[0] == '+':
 					newCount--
 					if files[current].created {
-						files[current].text += body[1:] + "\n"
+						files[current].added = append(files[current].added, body[1:])
 					}
 				case body[0] == '\\':
 				default:
@@ -170,6 +170,11 @@ func parsePatch(text string) ([]patchedFile, bool) {
 			}
 		default:
 			index++
+		}
+	}
+	for index := range files {
+		if len(files[index].added) > 0 {
+			files[index].text = strings.Join(files[index].added, "\n") + "\n"
 		}
 	}
 	return files, true

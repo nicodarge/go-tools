@@ -46,6 +46,14 @@ const (
 
 var braceGroup = regexp.MustCompile(`\{[^{}]*,[^{}]*\}`)
 
+// blankContinuation is a backslash, the blanks git drops under --whitespace=fix and a newline; linePrefixes
+// strip the one or two characters a patch puts before each line (+, -, a space, > , + , ! ), so the text of
+// a patch reads as the file it writes. Form feed and vertical tab are not blanks to git.
+var (
+	blankContinuation = regexp.MustCompile(`\\[ \t\r]*\n`)
+	linePrefixes      = []*regexp.Regexp{regexp.MustCompile(`(?m)^[^\n]`), regexp.MustCompile(`(?m)^[^\n][^\n]?`)}
+)
+
 // expandBraceToken is the words a brace expansion makes of one word, joined by spaces; a word with no
 // group, or that would make more than maxBraceWords, is returned as it is.
 func expandBraceToken(token string) string {
@@ -88,8 +96,17 @@ func hintText(command string) string {
 		texts = append(texts, decodeANSIQuotes(command))
 	}
 	for _, text := range texts {
+		if !strings.Contains(text, "\\") {
+			continue
+		}
 		if strings.Contains(text, "\\\n") {
-			texts = append(texts, strings.ReplaceAll(text, "\\\n", ""), strings.ReplaceAll(text, "\\\n+", ""))
+			texts = append(texts, strings.ReplaceAll(text, "\\\n", ""))
+		}
+		if blankContinuation.MatchString(text) {
+			texts = append(texts, blankContinuation.ReplaceAllString(text, ""))
+			for _, strip := range linePrefixes {
+				texts = append(texts, blankContinuation.ReplaceAllString(strip.ReplaceAllString(text, ""), ""))
+			}
 		}
 	}
 	flats := make([]string, len(texts))
