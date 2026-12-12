@@ -202,11 +202,11 @@ func (k *walker) defineAliases(args []string, env *envFx, st *state) {
 func (k *walker) expandAlias(name, text string, args []string, env *envFx, st *state) {
 	var sb strings.Builder
 	sb.WriteString(text)
-	next := endsInBlank(text)
+	next := k.aliasTail(text)
 	for _, w := range args {
 		sb.WriteByte(' ')
 		if next && !hasDyn(w) {
-			if expansion, again, ok := k.aliasChain(w, map[string]bool{}); ok {
+			if expansion, again, ok := k.aliasWord(w, nil); ok {
 				sb.WriteString(expansion)
 				next = again
 				continue
@@ -224,57 +224,118 @@ func (k *walker) expandAlias(name, text string, args []string, env *envFx, st *s
 	k.runInShell(sb.String(), env, st)
 }
 
-// endsInBlank is true when bash also expands the word after an alias whose value ends so: a space or a
+// endsInBlank is true for a value after which bash also expands the next word: it ends in a space or a
 // tab, never a newline.
 func endsInBlank(text string) bool {
 	return strings.HasSuffix(text, " ") || strings.HasSuffix(text, "\t")
 }
 
-// aliasChain is the text bash puts in place of the word w that follows an alias whose value ends in a
-// blank, and whether the word after it is expanded in turn. The first word of an expansion is expanded
-// again, as bash does, except for an alias already being expanded in this chain.
-func (k *walker) aliasChain(w string, active map[string]bool) (string, bool, bool) {
-	text, ok := k.a.aliases[w]
-	if !ok || active[w] {
-		return "", false, false
+// aliasTail is true when the word after an alias value is looked up as an alias: the value ends in a
+// blank, is empty, ends a command (`;`, `&`, a newline, a bare assignment, `time`), so the next word
+// starts one, as bash reads it.
+func (k *walker) aliasTail(value string) bool {
+	if strings.TrimSpace(value) == "" || endsInBlank(value) {
+		return true
 	}
-	active[w] = true
-	first, from, to := k.aliasFirstWord(text)
-	if first == "" {
-		return text, endsInBlank(text), true
+	if last := strings.TrimRight(value, " \t"); strings.HasSuffix(last, ";") || strings.HasSuffix(last, "&") || strings.HasSuffix(last, "\n") {
+		return true
 	}
-	inner, again, expanded := k.aliasChain(first, active)
-	if !expanded {
-		return text, endsInBlank(text), true
+	file, err := parseShell(value, k.a.deadline)
+	if err != nil || len(file.Stmts) == 0 {
+		return false
 	}
-	rest := text[to:]
-	return text[:from] + inner + rest, endsInBlank(text) || (strings.TrimSpace(rest) == "" && again), true
+	switch cmd := file.Stmts[len(file.Stmts)-1].Cmd.(type) {
+	case *syntax.CallExpr:
+		return len(cmd.Args) == 0 && len(cmd.Assigns) > 0
+	case *syntax.TimeClause:
+		return cmd.Stmt == nil
+	}
+	return false
 }
 
-// aliasFirstWord is the command word of an alias value, after any assignments, when it is one plain
-// word, with its offsets in the text.
-func (k *walker) aliasFirstWord(text string) (string, int, int) {
-	file, err := parseShell(text, k.a.deadline)
+// aliasWord is what bash puts in place of the word w when it is looked up as an alias, and whether the
+// word after it is looked up too. An alias being expanded in the same chain is left as it is.
+func (k *walker) aliasWord(w string, active map[string]bool) (expansion string, again, ok bool) {
+	value, found := k.a.aliases[w]
+	if !found || active[w] {
+		return "", false, false
+	}
+	k.tick()
+	if active == nil {
+		active = map[string]bool{}
+	}
+	active[w] = true
+	defer delete(active, w)
+	expansion, again = k.aliasValue(value, active)
+	return expansion, again, true
+}
+
+// aliasValue reads the words of the first command of an alias value that bash looks up in turn: the
+// first one, then each one that follows an alias whose own value asks for it.
+func (k *walker) aliasValue(value string, active map[string]bool) (expansion string, again bool) {
+	tail := k.aliasTail(value)
+	file, err := parseShell(value, k.a.deadline)
 	if err != nil || len(file.Stmts) == 0 {
-		return "", 0, 0
+		return value, tail
 	}
-	call, ok := file.Stmts[0].Cmd.(*syntax.CallExpr)
-	if !ok || len(call.Args) == 0 {
-		return "", 0, 0
+	stmt := file.Stmts[0]
+	for {
+		binary, isBinary := stmt.Cmd.(*syntax.BinaryCmd)
+		if !isBinary {
+			break
+		}
+		stmt = binary.X
 	}
-	word := call.Args[0]
+	call, isCall := stmt.Cmd.(*syntax.CallExpr)
+	if !isCall {
+		if _, aliased := k.a.aliases[firstField(value)]; aliased && !active[firstField(value)] {
+			giveUp("an alias chain this hook cannot read")
+		}
+		return value, tail
+	}
+	var sb strings.Builder
+	pos, end := 0, 0
+	pending := true
+	for _, word := range call.Args {
+		from, to := int(word.Pos().Offset()), int(word.End().Offset())
+		if from < pos || to > len(value) {
+			giveUp("an alias chain this hook cannot read")
+		}
+		end = to
+		if lit, plain := literalWord(word, value); pending && plain {
+			if replaced, more, ok := k.aliasWord(lit, active); ok {
+				sb.WriteString(value[pos:from])
+				sb.WriteString(replaced)
+				pos, pending = to, more
+				continue
+			}
+		}
+		pending = false
+	}
+	sb.WriteString(value[pos:])
+	return sb.String(), tail || (pending && strings.TrimSpace(value[end:]) == "")
+}
+
+// literalWord is the text of a word made of one unquoted literal, the only kind bash looks up as an alias.
+func literalWord(word *syntax.Word, source string) (string, bool) {
 	if len(word.Parts) != 1 {
-		return "", 0, 0
+		return "", false
 	}
 	lit, ok := word.Parts[0].(*syntax.Lit)
-	if !ok {
-		return "", 0, 0
-	}
 	from, to := int(word.Pos().Offset()), int(word.End().Offset())
-	if from < 0 || to > len(text) || text[from:to] != lit.Value {
-		return "", 0, 0
+	if !ok || from < 0 || to > len(source) || source[from:to] != lit.Value {
+		return "", false
 	}
-	return lit.Value, from, to
+	return lit.Value, true
+}
+
+// firstField is the first word of a text, up to a blank or a shell operator.
+func firstField(text string) string {
+	fields := strings.FieldsFunc(text, func(r rune) bool { return strings.ContainsRune(" \t\n;&|()<>", r) })
+	if len(fields) == 0 {
+		return ""
+	}
+	return fields[0]
 }
 
 // trap reads the action of `trap action signal...`, which the shell runs later.
