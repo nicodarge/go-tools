@@ -343,6 +343,9 @@ func (r *runner) analyze(command, sessionCwd string) (entries []entry, reason st
 	}
 	a.scriptsOpens = a.scriptsOpens || r.spelled.opens
 	a.scriptsBypass = a.scriptsBypass || r.spelled.bypass
+	a.bypassMentioned = bypassHint.MatchString(masked)
+	a.expandsMentioned = promptExpansion.MatchString(masked)
+	a.counters = unassignedCounters(flatText, a.opensCounters(file, command))
 	st := state{cwd: sessionCwd, cwdKnown: true}
 	a.arithmeticText = arithmeticContext.MatchString(flatText) || a.integerMentioned
 	a.homeBare = homeWord.MatchString(flatText) || homeWord.MatchString(command)

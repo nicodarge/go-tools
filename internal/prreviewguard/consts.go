@@ -16,11 +16,12 @@ var (
 		"GH_BROWSER", "BROWSER")
 )
 
-// commandVar reads the value of a variable that git or gh runs as a command, as the shell string it is.
+// commandVar reads the value of a variable that git, gh or a shell runs as a command, as the shell string it is.
 func (k *walker) commandVar(name, value string, st *state, env *envFx) {
 	if commandVars[name] && value != "" {
 		k.script(value, inherit(st, env, false))
 	}
+	k.shellVar(name, value, st, env)
 }
 
 // pathOption is the option of command that looks the program up in the default path: -p, repeated as

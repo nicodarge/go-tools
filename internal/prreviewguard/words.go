@@ -129,6 +129,29 @@ func (a *analysis) written(s string, decoded bool) string {
 	return out
 }
 
+// unansi is word with each `$'...'` whose text is known decoded, the other parts built at run time kept:
+// what a name or an assignment spelled with escapes says.
+func (a *analysis) unansi(word string) string {
+	if !hasDyn(word) {
+		return word
+	}
+	var sb strings.Builder
+	for _, r := range word {
+		if isDynRune(r) {
+			if text, ok := a.ansi[dynIndex(r)]; ok {
+				if a.ansiCut[dynIndex(r)] {
+					giveUp("a $'...' cut short by a NUL, next to a push or a pull request, which a shell may read otherwise")
+				}
+				noMarkers(text)
+				sb.WriteString(text)
+				continue
+			}
+		}
+		sb.WriteRune(r)
+	}
+	return sb.String()
+}
+
 func untilNUL(text string) string {
 	if nul := strings.IndexByte(text, 0); nul >= 0 {
 		return text[:nul]
@@ -138,6 +161,16 @@ func untilNUL(text string) string {
 
 // ansiFull is the text bash 5.3 makes of the body of a `$'...'` word, with what follows a NUL kept.
 func ansiFull(body string) string {
+	return ansiDecode(body, false)
+}
+
+// printfFormat is the text the escapes of a `printf` format make: those of a `$'...'` word, except that
+// `\c` is two plain characters and `\x` takes no braces.
+func printfFormat(body string) string {
+	return ansiDecode(body, true)
+}
+
+func ansiDecode(body string, format bool) string {
 	var sb strings.Builder
 	digits := func(from, most int, base int) (value, count int) {
 		for count < most && from+count < len(body) {
@@ -181,7 +214,7 @@ func ansiFull(body string) string {
 			index += count - 1
 		case 'x':
 			from, most := index+1, 2
-			braced := from < len(body) && body[from] == '{'
+			braced := !format && from < len(body) && body[from] == '{'
 			if braced {
 				from, most = from+1, len(body)
 			}
@@ -212,7 +245,7 @@ func ansiFull(body string) string {
 				sb.WriteByte(escape)
 			}
 		case 'c':
-			if index+1 >= len(body) {
+			if format || index+1 >= len(body) {
 				sb.WriteString(`\c`)
 				break
 			}

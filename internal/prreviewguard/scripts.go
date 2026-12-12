@@ -513,7 +513,7 @@ func (k *walker) echoPrintText(call *syntax.CallExpr) (string, bool) {
 	case "echo":
 		return echoText(words[1:])
 	case "printf":
-		return printfText(words[1:])
+		return writtenPrintf(words[1:])
 	}
 	return "", false
 }
@@ -547,9 +547,9 @@ func echoText(args []string) (string, bool) {
 	return text, true
 }
 
-// printfText is what printf prints for a format of literal text, `%s`, `%b` and `%%` over arguments,
+// writtenPrintf is what printf prints for a format of literal text, `%s`, `%b` and `%%` over arguments,
 // with the escapes of the format and of the `%b` operands decoded as bash does.
-func printfText(args []string) (string, bool) {
+func writtenPrintf(args []string) (string, bool) {
 	options := true
 	if len(args) > 0 && args[0] == "--" {
 		args, options = args[1:], false

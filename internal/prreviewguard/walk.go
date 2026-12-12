@@ -120,6 +120,9 @@ type analysis struct {
 	collectOnly       bool
 	seq               int
 	origin            string
+	bypassMentioned   bool
+	expandsMentioned  bool
+	counters          map[string]bool
 	ghRepoMentioned   bool
 	callMentioned     bool
 	trapMentioned     bool
@@ -650,6 +653,9 @@ func (k *walker) forClause(c *syntax.ForClause, st *state) {
 	if loop, ok := c.Loop.(*syntax.WordIter); ok && loop.Name != nil {
 		k.homeUnseen(loop.Name.Value, st, nil)
 	}
+	if loop, ok := c.Loop.(*syntax.WordIter); ok && loop.Name != nil && shellStringVars[loop.Name.Value] {
+		k.shellVar(loop.Name.Value, k.a.addDyn("$FOR"), st, &envFx{})
+	}
 	start := *st
 	body := start
 	k.stmtList(c.Do, &body)
@@ -805,6 +811,7 @@ func (k *walker) decl(c *syntax.DeclClause, st *state) {
 			k.noteStartupFile(as.Name.Value, value, st, env)
 		} else if as.Name != nil {
 			k.hiddenAssign(as.Name.Value, as.Append, "", nil, st, env)
+			k.arrayVar(as.Name.Value, as.Array, st, env)
 		}
 	}
 	scoped := &envFx{}
@@ -812,7 +819,7 @@ func (k *walker) decl(c *syntax.DeclClause, st *state) {
 	for _, arg := range c.Args {
 		switch {
 		case arg.Name == nil:
-			word := k.word(arg.Value)
+			word := k.a.unansi(k.word(arg.Value))
 			if strings.IndexByte(word, '[') > 0 {
 				k.homeUnseen(word, st, scoped)
 			}
@@ -849,6 +856,7 @@ func (k *walker) decl(c *syntax.DeclClause, st *state) {
 			k.commandVar(arg.Name.Value, value, st, scoped)
 			k.hiddenAssign(arg.Name.Value, arg.Append, value, arg.Value, st, scoped)
 			k.noteStartupFile(arg.Name.Value, value, st, scoped)
+			k.arrayVar(arg.Name.Value, arg.Array, st, scoped)
 			k.setKnown(arg.Name.Value)
 			words = append(words, arg.Name.Value+"="+value)
 		}
@@ -912,6 +920,7 @@ func (k *walker) call(c *syntax.CallExpr, s *syntax.Stmt, st *state) bool {
 			k.noteStartupFile(as.Name.Value, value, st, env)
 		} else if as.Name != nil {
 			k.hiddenAssign(as.Name.Value, as.Append, "", nil, st, env)
+			k.arrayVar(as.Name.Value, as.Array, st, env)
 		}
 	}
 	if len(c.Args) == 0 {
@@ -924,6 +933,7 @@ func (k *walker) call(c *syntax.CallExpr, s *syntax.Stmt, st *state) bool {
 		return true
 	}
 	words := k.words(c.Args)
+	k.markGlobbed(c.Args, words)
 	if globbed(c.Args[0]) && !k.markdownBullet(c.Args) {
 		words[0] = k.a.addDyn(k.slice(c.Args[0]))
 	}

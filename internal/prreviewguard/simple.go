@@ -41,6 +41,7 @@ func (k *walker) simple(words []string, quoted []bool, env *envFx, st *state, s 
 	if native := baseName(name); native == "find" || native == "printf" || native == "true" || native == ":" {
 		name = native
 	}
+	k.builtinStrings(words, env, st)
 	switch name {
 	case "let":
 		for _, w := range bwords[1:] {
@@ -568,7 +569,7 @@ func (k *walker) aliasValue(value string, active map[string]bool) (expansion str
 		for position := start; position < len(call.Args); position++ {
 			word := call.Args[position]
 			from, to := int(word.Pos().Offset()), int(word.End().Offset())
-			lit, plain := literalWord(word, value)
+			lit, plain := sourceLiteral(word, value)
 			if pending != nextNone && plain {
 				if replaced, more, ok := k.aliasWord(lit, active); ok {
 					edits = append(edits, edit{from, to, replaced})
@@ -638,8 +639,8 @@ func tailOf(flags []bool) []bool {
 	return flags[1:]
 }
 
-// literalWord is the text of a word made of one unquoted literal, the only kind bash looks up as an alias.
-func literalWord(word *syntax.Word, source string) (string, bool) {
+// sourceLiteral is the text of a word made of one unquoted literal, the only kind bash looks up as an alias.
+func sourceLiteral(word *syntax.Word, source string) (string, bool) {
 	if len(word.Parts) != 1 {
 		return "", false
 	}
@@ -912,6 +913,7 @@ func (k *walker) shell(words []string, env *envFx, st *state, s *syntax.Stmt) {
 	if shellNoExec(words) {
 		return
 	}
+	k.rcFile(words)
 	k.noteStartFiles(words, env, st)
 	for position := 1; position < len(words); position++ {
 		if shellCFlag.MatchString(words[position]) {
@@ -999,6 +1001,10 @@ func (k *walker) wrapper(words []string, env *envFx, st *state, s *syntax.Stmt) 
 	first := baseName(words[0])
 	inEnv, inExec, inSudo := first == "env", first == "exec", first == "sudo"
 	resets, preserves, viaXargs := resetters[first], false, first == "xargs"
+	replace := ""
+	if viaXargs {
+		replace = xargsReplacement(words)
+	}
 	chdir, skip := false, false
 	shellAt := -1
 	wrapsFile := false
@@ -1054,7 +1060,7 @@ func (k *walker) wrapper(words []string, env *envFx, st *state, s *syntax.Stmt) 
 		}
 		switch {
 		case tool == "xargs":
-			viaXargs = true
+			viaXargs, replace = true, xargsReplacement(words[position:])
 		case tool == "env":
 			inEnv = true
 		case tool == "sudo":
@@ -1096,11 +1102,12 @@ func (k *walker) wrapper(words []string, env *envFx, st *state, s *syntax.Stmt) 
 					env.clear = true
 				}
 				env.cmdVar = env.cmdVar || dynName
-				env.noteWord(word)
-				if name, value, ok := splitAssignment(word); ok {
+				env.noteWord(k.a.unansi(word))
+				if name, value, ok := splitAssignment(k.a.unansi(word)); ok {
 					k.commandVar(name, value, st, env)
 				}
 				k.hiddenWord(word, st, env)
+				k.xargsAssignment(word, replace, st, env)
 			}
 		}
 		text := k.a.value(word)
