@@ -183,7 +183,7 @@ func (k *walker) ghHit(args []string) *hit {
 	for _, arg := range args {
 		if skipValue != "" {
 			if k.a.mayShift(arg) && k.a.globOpens(arg, maps.Keys(ghSpellings)) && (len(positionals) == 0 || ((positionals[0] == "pr" || positionals[0] == "api") && len(positionals) < 2)) {
-				panic(unreadable{reason: "the value of a gh option is a glob that may expand to several words, which can hide the subcommand; " +
+				panic(unreadable{reason: "the value of a gh option is a glob or a brace expansion that may expand to several words, which can hide the subcommand; " +
 					"write the value out.", heredoc: true})
 			}
 			if blindAt < 0 && k.a.mayVanish(arg) {

@@ -363,9 +363,63 @@ func (k *walker) slice(n syntax.Node) string {
 	return k.src[start:end]
 }
 
+// braceWord reads a word that holds a brace expansion, which the shell makes into several words: the
+// unquoted text of the word, with each part that is not a literal (a quote, an expansion, a
+// substitution) taken as one character, is tested for one, since a quote or an expansion inside an
+// alternative splits the word into parts and no literal holds the braces. The text before the braces
+// stays as it is when keepPrefix is set, and the rest of the word is one part built at run time, kept
+// in braced.
+func (k *walker) braceWord(w *syntax.Word, keepPrefix bool) (string, bool) {
+	var text strings.Builder
+	starts := make([]int, len(w.Parts))
+	for index, part := range w.Parts {
+		starts[index] = text.Len()
+		if lit, ok := part.(*syntax.Lit); ok {
+			text.WriteString(lit.Value)
+		} else {
+			text.WriteByte('x')
+		}
+	}
+	found := braceExpansion.FindStringIndex(text.String())
+	if found == nil {
+		return "", false
+	}
+	var sb strings.Builder
+	start := int(w.Pos().Offset())
+	if keepPrefix {
+		for index, part := range w.Parts {
+			lit, ok := part.(*syntax.Lit)
+			if !ok || found[0] >= starts[index]+len(lit.Value) {
+				continue
+			}
+			offset := found[0] - starts[index]
+			k.writeParts(&sb, w.Parts[:index], false)
+			sb.WriteString(unescapeBare(lit.Value[:offset]))
+			start = int(lit.Pos().Offset()) + offset
+			break
+		}
+	}
+	raw := "$?"
+	if end := int(w.End().Offset()); start >= 0 && start <= end && end <= len(k.src) {
+		raw = k.src[start:end]
+	}
+	marker := k.a.addDyn(raw)
+	if k.a.braced == nil {
+		k.a.braced = map[rune]bool{}
+	}
+	for _, r := range marker {
+		k.a.braced[r] = true
+	}
+	sb.WriteString(marker)
+	return sb.String(), true
+}
+
 func (k *walker) word(w *syntax.Word) string {
 	if w == nil {
 		return ""
+	}
+	if text, ok := k.braceWord(w, true); ok {
+		return text
 	}
 	var sb strings.Builder
 	k.writeParts(&sb, w.Parts, false)
@@ -388,14 +442,7 @@ func (k *walker) writeParts(sb *strings.Builder, parts []syntax.WordPart, quoted
 			case quoted:
 				sb.WriteString(unescapeQuoted(p.Value))
 			case braceExpansion.MatchString(p.Value):
-				marker := k.a.addDyn(p.Value)
-				if k.a.braced == nil {
-					k.a.braced = map[rune]bool{}
-				}
-				for _, r := range marker {
-					k.a.braced[r] = true
-				}
-				sb.WriteString(marker)
+				sb.WriteString(k.a.addDyn(p.Value))
 			default:
 				sb.WriteString(unescapeBare(p.Value))
 			}

@@ -41,8 +41,6 @@ func partsPattern(parts []syntax.WordPart, quoted bool) string {
 		case *syntax.Lit:
 			if quoted {
 				sb.WriteString(globChars.Replace(p.Value))
-			} else if braceExpansion.MatchString(p.Value) {
-				sb.WriteString("*")
 			} else {
 				sb.WriteString(litPattern(p.Value))
 			}
@@ -127,6 +125,15 @@ func lastBracketClose(w *syntax.Word) (part, offset int) {
 // as built at run time while the text around the glob stays what it is. A `[` is a glob only when a `]`
 // follows it.
 func (k *walker) globWord(w *syntax.Word) string {
+	if text, ok := k.braceWord(w, false); ok {
+		for _, r := range text {
+			if k.a.globRunes == nil {
+				k.a.globRunes = map[rune]bool{}
+			}
+			k.a.globRunes[r] = true
+		}
+		return text
+	}
 	closePart, closeOffset := lastBracketClose(w)
 	var sb, run strings.Builder
 	flushRun := func() {
@@ -148,11 +155,7 @@ func (k *walker) globWord(w *syntax.Word) string {
 			continue
 		}
 		lit, ok := part.(*syntax.Lit)
-		if ok && braceExpansion.MatchString(lit.Value) && strings.ContainsAny(lit.Value, "*?[") {
-			run.WriteString(lit.Value)
-			continue
-		}
-		if !ok || braceExpansion.MatchString(lit.Value) {
+		if !ok {
 			flushRun()
 			k.writeParts(&sb, []syntax.WordPart{part}, false)
 			continue
