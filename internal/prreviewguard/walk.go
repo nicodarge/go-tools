@@ -102,7 +102,8 @@ type analysis struct {
 	homeBare          bool
 	textRule          string
 	command           string
-	noCall            int8
+	wholeKnown        bool
+	wholeCall         bool
 	arithmeticText    bool
 	trapText          bool
 	integerMentioned  bool
@@ -265,23 +266,24 @@ func parseShell(text string, deadline time.Time) (*syntax.File, error) {
 	return nil, nil
 }
 
-// spellsNoCall is true when the whole command spells no pull request and no push, so that a script string
-// of it that does not parse can run nothing the guard looks for.
-func (a *analysis) spellsNoCall() bool {
-	if a.noCall == 0 {
-		flat := hintText(a.command)
-		a.noCall = 2
-		if !wordPush.MatchString(flat) && !pushHint(flat) && !mentionsOpening(flat) && !mentionsCall(flat, a.command) {
-			a.noCall = 1
-		}
+// harmlessWhenUnread is true for a script string given to another command that does not parse and holds
+// nothing the guard looks for, in a command whose old first look (a pull request, a push or a git or gh
+// call, the one production reads) is false: `select 1` given to psql next to a `+=` of a command
+// variable. The string's own text decides, so a `+=` or a moved home in it keeps the refusal.
+func (a *analysis) harmlessWhenUnread(text string) bool {
+	if !a.wholeKnown {
+		a.wholeKnown = true
+		a.wholeCall = mentionsCall(hintText(a.command), a.command)
 	}
-	return a.noCall == 1
+	return !a.wholeCall && !pushHint(hintText(text)) && !mentions(text)
 }
 
-func (a *analysis) parse(text string) *syntax.File {
+// parse reads text; a command that does not parse is refused, but a script string given to another
+// command (nested) that is harmless when unread is skipped.
+func (a *analysis) parse(text string, nested bool) *syntax.File {
 	file, err := parseShell(text, a.deadline)
 	if err != nil {
-		if a.spellsNoCall() {
+		if nested && a.harmlessWhenUnread(text) {
 			return &syntax.File{}
 		}
 		giveUp("the command does not parse (%v)", err)
@@ -311,7 +313,7 @@ func (k *walker) runScript(text string, st *state) {
 		giveUp("shell strings nested too deeply")
 	}
 	raw := k.a.value(text)
-	k.nested(raw).stmtList(k.a.parse(raw).Stmts, st)
+	k.nested(raw).stmtList(k.a.parse(raw, true).Stmts, st)
 }
 
 // script reads text as a script run by a child shell: nothing it does reaches the caller's state.
@@ -820,5 +822,5 @@ func (k *walker) declThroughAWord(c *syntax.CallExpr, words []string, st *state)
 		giveUp("a declaration whose arguments cannot be read")
 	}
 	text := words[index] + " " + k.src[start:end]
-	k.nested(text).stmtList(k.a.parse(text).Stmts, st)
+	k.nested(text).stmtList(k.a.parse(text, true).Stmts, st)
 }

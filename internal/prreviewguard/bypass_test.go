@@ -1607,17 +1607,39 @@ func TestAScriptRunByAnyPathIsReadAndAnOrdinaryCommandStaysAllowedAwayFromOurClo
 		"a path in a directory, timeout":   "mkdir d; printf 'unset HOME\\n' > d/f; chmod +x d/f; timeout 9 d/f; git push origin feat",
 		"a path behind sudo":               "mkdir d; printf 'unset HOME\\n' > d/f; chmod +x d/f; sudo -n d/f; git push origin feat",
 		"a data path behind a wrapper":     "timeout 30 curl -o ./out.json http://x; git commit -m \"docs: HOME\" && git push origin feat",
+		"a system path with dots":          "/usr/bin/../../tmp/f; echo HOME; git push origin feat",
+		"a system path with a dot":         "/usr/bin/./../../tmp/f; echo HOME; git push origin feat",
+		"a system path with a double /":    "/usr/bin//../../tmp/f; echo HOME; git push origin feat",
+		"a bin path with dots":             "/bin/../home/x/f; echo HOME; git push origin feat",
+		"a sbin path with dots":            "/sbin/../tmp/f; echo HOME; git push origin feat",
+		"a system path with dots, timeout": "timeout 9 /usr/bin/../../tmp/f; echo HOME; git push origin feat",
+		"a system path with dots, nohup":   "nohup /usr/bin/../../tmp/f; echo HOME; git push origin feat",
+		"a system path with dots, xargs":   "xargs /usr/bin/../../tmp/f; echo HOME; git push origin feat",
+		"a system path with dots, sudo":    "sudo /bin/../home/x/f; echo HOME; git push origin feat",
+		"a system path with dots, env":     "env /usr/bin//../../tmp/f; echo HOME; git push origin feat",
 		"a home path behind a wrapper":     "timeout 30 ~/bin/check; git commit -m \"fix HOME detection\" && git push origin feat",
 	}, "@unreviewed@", refused, "")
+	runCases(t, fx, map[string]string{
+		"an append and a syntax error":          "export GIT_EDITOR='gh p'; GIT_EDITOR+='r creat'; GIT_EDITOR+='e --fill'\ngit commit -e\n(",
+		"an append and a syntax error, bash":    "bash -c 'GIT_EDITOR=\"gh p\"\nGIT_EDITOR+=\"r creat\"\nGIT_EDITOR+=\"e --fill\"\ngit commit -e\n('",
+		"an append and a syntax error, sh":      "sh -c 'GIT_EDITOR=\"gh p\"\nGIT_EDITOR+=\"r creat\"\nGIT_EDITOR+=\"e --fill\"\ngit commit -e\n('",
+		"an append and a syntax error, eval":    "eval 'GIT_EDITOR=\"gh p\"\nGIT_EDITOR+=\"r creat\"\nGIT_EDITOR+=\"e --fill\"\ngit commit -e\n('",
+		"an append and a syntax error, timeout": "timeout 9 bash -c 'GIT_EDITOR=\"gh p\"\nGIT_EDITOR+=\"r creat\"\nGIT_EDITOR+=\"e --fill\"\ngit commit -e\n('",
+		"an append and a syntax error, env":     "env bash -c 'GIT_EDITOR=\"gh p\"\nGIT_EDITOR+=\"r creat\"\nGIT_EDITOR+=\"e --fill\"\ngit commit -e\n('",
+		"an append and a syntax error, here":    "bash <<< 'GIT_EDITOR=\"gh p\"\nGIT_EDITOR+=\"r creat\"\nGIT_EDITOR+=\"e --fill\"\ngit commit -e\n('",
+	}, "@plain@", refused, "")
 	for _, cwd := range []string{"@plain@", "@foreign@"} {
 		runCases(t, fx, map[string]string{
-			"a commit message with a heredoc":      "git commit -m \"$(cat <<'EOF'\nfix: set HOME=/x for tests; let n=1\nEOF\n)\" && git push origin feat",
-			"a commit message read from stdin":     "git commit -F - <<'EOF'\nfix: set HOME=/x for tests; let n=1\nEOF\ngit push origin feat",
-			"a self-reference and a SQL argument":  "export EDITOR=vim; echo \"editor is $EDITOR\"; timeout 5 psql -c 'select now()'",
-			"a self-reference and a SQL via sudo":  "PAGER=less; echo $PAGER; sudo -u postgres psql -c 'select 1'",
-			"an appended variable and a SQL query": "PAGER+=' -R'; sudo -u postgres psql -c 'select 1'",
-			"a here-string that is a path":         "read HOME <<< /x; git push origin feat",
-			"a script by a path, a push":           "printf 'unset HOME\\n' > @tmp@/f; chmod +x @tmp@/f; env @tmp@/f; git push origin feat",
+			"a commit message with a heredoc":             "git commit -m \"$(cat <<'EOF'\nfix: set HOME=/x for tests; let n=1\nEOF\n)\" && git push origin feat",
+			"a commit message read from stdin":            "git commit -F - <<'EOF'\nfix: set HOME=/x for tests; let n=1\nEOF\ngit push origin feat",
+			"a self-reference and a SQL argument":         "export EDITOR=vim; echo \"editor is $EDITOR\"; timeout 5 psql -c 'select now()'",
+			"a self-reference and a SQL via sudo":         "PAGER=less; echo $PAGER; sudo -u postgres psql -c 'select 1'",
+			"an appended variable and a SQL query":        "PAGER+=' -R'; sudo -u postgres psql -c 'select 1'",
+			"a path in a here-string, outside our clones": "read HOME <<< /x; git push origin feat",
+			"a SQL string and a commit message":           "sudo -u postgres psql -c 'select now()' && git commit -m 'fix HOME' && git push origin feat",
+			"a SQL string after a push":                   "git commit -m 'fix HOME'; git push origin feat; timeout 5 psql -c 'select now()'",
+			"a shell string that is not shell":            "bash -c 'select 1'; git commit -m 'fix HOME' && git push origin feat",
+			"a script by a path, a push":                  "printf 'unset HOME\\n' > @tmp@/f; chmod +x @tmp@/f; env @tmp@/f; git push origin feat",
 		}, cwd, allowed, "")
 	}
 }

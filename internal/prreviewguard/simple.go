@@ -667,11 +667,11 @@ func (k *walker) emit(args []string, st *state, env *envFx, tool string) {
 // In the body of a here-document or here-string, which may be data (`read HOME <<< /x`), only a relative
 // or home path and a `.sh` name count.
 func (k *walker) runsFile(word string) bool {
-	if strings.HasSuffix(word, ".sh") {
-		return true
-	}
 	if assignment.MatchString(word) {
 		return false
+	}
+	if strings.HasSuffix(word, ".sh") {
+		return true
 	}
 	if k.a.prose > 0 {
 		return strings.HasPrefix(word, "./") || strings.HasPrefix(word, "../") || strings.HasPrefix(word, "~/")
@@ -679,10 +679,24 @@ func (k *walker) runsFile(word string) bool {
 	if !strings.Contains(word, "/") {
 		return false
 	}
+	if strings.Contains(word, "//") || hasDotSegment(word) {
+		return true
+	}
 	for _, dir := range []string{"/usr/bin/", "/usr/sbin/", "/bin/", "/sbin/"} {
 		if strings.HasPrefix(word, dir) {
 			return false
 		}
 	}
 	return true
+}
+
+// hasDotSegment is true for a path with a `.` or `..` segment, which can leave the system directory it
+// starts with.
+func hasDotSegment(path string) bool {
+	for _, segment := range strings.Split(path, "/") {
+		if segment == "." || segment == ".." {
+			return true
+		}
+	}
+	return false
 }

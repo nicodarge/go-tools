@@ -255,7 +255,7 @@ func (r *runner) analyze(command, sessionCwd string) (entries []entry, reason st
 	}()
 	noMarkers(command)
 	a.command = command
-	file := a.parse(command)
+	file := a.parse(command, false)
 	a.file = file
 	a.shadowed = shadows(file, command)
 	root := &walker{a: a, src: command, root: true}
