@@ -264,7 +264,7 @@ func (r *runner) analyze(command, sessionCwd string) (entries []entry, reason st
 	a.prCreateMentioned = mentionsOpening(masked)
 	a.bypassMentioned = bypassHint.MatchString(masked)
 	a.expandsMentioned = promptExpansion.MatchString(masked)
-	a.counters = unassignedCounters(hintText(command), a.opensCounters(file))
+	a.counters = unassignedCounters(hintText(command), a.opensCounters(file, command))
 	st := state{cwd: sessionCwd, cwdKnown: true}
 	root.stmtList(file.Stmts, &st)
 	return a.entries, "", false

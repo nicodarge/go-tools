@@ -8,8 +8,9 @@ import (
 )
 
 const (
-	// maxNameScripts and maxNameDepth bound the strings opensCounters parses: the string of each `-c`
-	// and each `eval` is a program of its own.
+	// maxNameScripts and maxNameDepth bound the strings opensCounters parses: each literal string of the
+	// program that holds the word of a builtin which takes names is a program of its own. A bound that is
+	// reached opens the counters.
 	maxNameScripts = 256
 	maxNameDepth   = 4
 )
@@ -18,52 +19,118 @@ var (
 	nameBuiltins = setOf("unset", "declare", "typeset", "local", "export", "readonly", "read", "mapfile", "readarray", "getopts")
 	namerefOpt   = regexp.MustCompile(`^-[A-Za-z]*n`)
 	compgenVOpt  = regexp.MustCompile(`^-[A-Za-z]*V`)
-	commandCOpt  = regexp.MustCompile(`^-[A-Za-z]*c$`)
+
+	// nameWords are the words that make a string worth parsing; looseNames is what a string that does not
+	// parse is searched for: a builtin that takes names, then anything up to the end of the line or a
+	// `;`, then a `$`, a backquote or a glob.
+	nameWords  = regexp.MustCompile(`\b(?:unset|declare|typeset|local|export|readonly|read|mapfile|readarray|getopts|compgen|printf|eval|alias|BASH_ALIASES)\b`)
+	looseNames = regexp.MustCompile(`\b(?:unset|declare|typeset|local|export|readonly|read|mapfile|readarray|getopts|compgen|printf|eval)\b[^\n;]*(?:[$\x60*?\[]|[@+!]\()|\b(?:alias|BASH_ALIASES)\b`)
 )
 
-// opensCounters reports a call, in the program or in the string of a `-c` or an `eval` that is spelled out,
-// that gives a builtin which takes the name of a variable a name built at run time or a glob (`unset
-// ${n}ENO`, `read -r LINEN?`, `read -r LINE@(N|X)O`): the variable it sets may be a counter, which then
-// holds any text. The words of a call are read as the parser splits them, so a redirection (`&>f`,
-// `{fd}<<<x`, `< <(:)`), a quoted separator or an option value between the builtin and its name hides
-// nothing. A NAME=value word counts by its name, and an `eval` given a word built at run time runs one.
-func (a *analysis) opensCounters(file *syntax.File) bool {
+// opensCounters reports a call, in the program or in a literal string of it that parses as a program (a
+// quoted word, a here-document, a here-string, the string of an `eval`), that gives a builtin which takes
+// the name of a variable a name built at run time or a glob (`unset ${n}ENO`, `read -r LINEN?`, `read -r
+// LINE@(N|X)O`): the variable it sets may be a counter, which then holds any text. The words of a call
+// are read as the parser splits them, so a redirection (`&>f`, `{fd}<<<x`, `< <(:)`), a quoted separator
+// or an option value between the builtin and its name hides nothing. A NAME=value word counts by its
+// name, and an `eval` given a word built at run time runs one. A string with such a builtin in it that
+// does not parse is searched as text, up to the end of its line or a `;`.
+func (a *analysis) opensCounters(file *syntax.File, src string) bool {
 	scripts := 0
-	var scan func(file *syntax.File, depth int) bool
-	scan = func(file *syntax.File, depth int) bool {
+	var scan func(file *syntax.File, src string, depth int) bool
+	var text func(text string, depth int) bool
+	text = func(body string, depth int) bool {
+		if !nameWords.MatchString(body) {
+			return false
+		}
+		if depth >= maxNameDepth || scripts >= maxNameScripts {
+			return true
+		}
+		scripts++
+		inner, err := parseShell(body, a.deadline)
+		if err != nil {
+			return looseNames.MatchString(body)
+		}
+		return scan(inner, body, depth+1)
+	}
+	scan = func(file *syntax.File, src string, depth int) bool {
 		open := false
 		syntax.Walk(file, func(node syntax.Node) bool {
 			if open {
 				return false
 			}
-			if decl, ok := node.(*syntax.DeclClause); ok && declOpensCounters(decl) {
-				open = true
-				return false
-			}
-			call, ok := node.(*syntax.CallExpr)
-			if !ok {
-				return true
-			}
-			opens, strs := callOpensCounters(call)
-			if opens {
-				open = true
-				return false
-			}
-			for _, text := range strs {
-				if depth >= maxNameDepth || scripts >= maxNameScripts {
-					continue
+			var body string
+			switch node := node.(type) {
+			case *syntax.DeclClause:
+				open = declOpensCounters(node)
+			case *syntax.CallExpr:
+				var strs []string
+				open, strs = callOpensCounters(node)
+				for _, str := range strs {
+					open = open || text(str, depth)
 				}
-				scripts++
-				if inner, err := parseShell(text, a.deadline); err == nil && scan(inner, depth+1) {
-					open = true
-					return false
+			case *syntax.SglQuoted:
+				if !node.Dollar {
+					open = text(node.Value, depth)
+				}
+			case *syntax.DblQuoted:
+				body = wordText(&syntax.Word{Parts: []syntax.WordPart{node}}, src)
+				open = text(body, depth)
+			case *syntax.Redirect:
+				if node.Hdoc != nil {
+					open = text(wordText(node.Hdoc, src), depth)
 				}
 			}
-			return true
+			return !open
 		})
 		return open
 	}
-	return scan(file, 0)
+	return scan(file, src, 0)
+}
+
+// wordText is the text a word stands for as far as it is spelled out: literal text and quoted text with
+// the escapes the shell removes, and the source of each part that is built at run time.
+func wordText(word *syntax.Word, src string) string {
+	var sb strings.Builder
+	var add func(parts []syntax.WordPart, quoted bool)
+	add = func(parts []syntax.WordPart, quoted bool) {
+		for _, part := range parts {
+			switch part := part.(type) {
+			case *syntax.Lit:
+				if quoted {
+					sb.WriteString(unescapeDouble(part.Value))
+				} else {
+					sb.WriteString(unescapeLit(part.Value))
+				}
+			case *syntax.SglQuoted:
+				sb.WriteString(part.Value)
+			case *syntax.DblQuoted:
+				add(part.Parts, true)
+			default:
+				if start, end := int(part.Pos().Offset()), int(part.End().Offset()); start >= 0 && start <= end && end <= len(src) {
+					sb.WriteString(src[start:end])
+				}
+			}
+		}
+	}
+	add(word.Parts, false)
+	return sb.String()
+}
+
+// unescapeDouble removes the backslashes a double-quoted string drops: before `$`, a backquote, `"`, a
+// backslash and a newline.
+func unescapeDouble(text string) string {
+	if !strings.Contains(text, `\`) {
+		return text
+	}
+	var sb strings.Builder
+	for index := 0; index < len(text); index++ {
+		if text[index] == '\\' && index+1 < len(text) && strings.IndexByte("$`\"\\\n", text[index+1]) >= 0 {
+			index++
+		}
+		sb.WriteByte(text[index])
+	}
+	return sb.String()
 }
 
 // declOpensCounters reads `export`, `declare`, `typeset`, `local` and `readonly`, which the parser reads as
@@ -141,14 +208,19 @@ func callOpensCounters(call *syntax.CallExpr) (bool, []string) {
 		}
 		return false, nil
 	case name == "printf":
-		for position, word := range rest {
-			option, literal := literalWord(word)
+		for position := 0; position < len(rest); position++ {
+			option, literal := literalWord(rest[position])
 			switch {
 			case literal && option == "-v":
-				return position+1 < len(rest) && dynamicWord(rest[position+1], true), nil
-			case !literal && startsWithLit(word, "-v"):
-				return dynamicWord(word, true), nil
-			case literal && strings.HasPrefix(option, "-"):
+				position++
+				if position < len(rest) && dynamicWord(rest[position], true) {
+					return true, nil
+				}
+			case !literal && startsWithLit(rest[position], "-v"):
+				if dynamicWord(rest[position], true) {
+					return true, nil
+				}
+			case literal && strings.HasPrefix(option, "-") && option != "--":
 			default:
 				return false, nil
 			}
@@ -165,19 +237,12 @@ func callOpensCounters(call *syntax.CallExpr) (bool, []string) {
 		}
 		return false, []string{strings.Join(texts, " ")}
 	}
-	var strs []string
-	for position, word := range rest {
-		if option, literal := literalWord(word); literal && commandCOpt.MatchString(option) && position+1 < len(rest) {
-			if text, literal := literalWord(rest[position+1]); literal {
-				strs = append(strs, text)
-			}
-		}
-	}
-	return false, strs
+	return false, nil
 }
 
 // literalWord is the text of a word made only of literal text and quoted literal text, with the
-// backslashes of the unquoted parts removed.
+// backslashes of the unquoted parts removed, and in double quotes those before `$`, a backquote, `"`, a
+// backslash and a newline.
 func literalWord(word *syntax.Word) (string, bool) {
 	var sb strings.Builder
 	for _, part := range word.Parts {
@@ -195,7 +260,7 @@ func literalWord(word *syntax.Word) (string, bool) {
 				if !ok {
 					return "", false
 				}
-				sb.WriteString(unescapeLit(lit.Value))
+				sb.WriteString(unescapeDouble(lit.Value))
 			}
 		default:
 			return "", false
