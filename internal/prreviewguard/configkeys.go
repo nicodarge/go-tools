@@ -275,7 +275,7 @@ func (k *walker) hiddenAssign(name string, appended bool, value string, w *synta
 	switch {
 	case (appended || (commandVars[name] && k.holdsOwn(name, value))) && (commandVars[name] || configAssignVar.MatchString(name)):
 		k.hide("an append to "+name+" (or a value that holds its old one), which git or gh runs as a command or reads a setting from, hides what it runs from this hook; assign it once, whole", st, env)
-	case k.a.callMentioned && configFileVars[name] && !(!appended && k.itself(name, value, w)) && (homeVars[name] || k.a.raw(value) != "/dev/null"):
+	case k.a.callMentioned && configFileVars[name] && (appended || !k.itself(name, value, w)) && (homeVars[name] || k.a.raw(value) != "/dev/null"):
 		k.hide(name+" moves the git configuration to a place the command may have written, or to none, which hides what git runs and the hooks it uses from this hook; do not set it in this command", st, env)
 	}
 }

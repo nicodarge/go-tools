@@ -383,7 +383,7 @@ func TestParseGhFlags(t *testing.T) {
 		{"unknown short", "-Z", "", nil, true},
 		{"-h is help", "-h", "", func(g *ghArgs) bool { h, _, _ := g.boolean("help"); return h }, false},
 		{"-h in a cluster", "-dh", "", func(g *ghArgs) bool { h, _, _ := g.boolean("help"); d, _, _ := g.boolean("draft"); return h && d }, false},
-		{"a lone dash is a positional", "-", "-", func(g *ghArgs) bool { return true }, false},
+		{"a lone dash is a positional", "-", "-", func(_ *ghArgs) bool { return true }, false},
 	}
 	for _, tc := range tests {
 		t.Run(tc.name, func(t *testing.T) {

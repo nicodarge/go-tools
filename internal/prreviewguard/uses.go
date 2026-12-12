@@ -277,9 +277,6 @@ func spellsIn(text string) spelled {
 	return spelled{opens: opens, bypass: bypass}
 }
 
-// scriptSpells is true for a text that spells a pull request to open or a way around the hooks.
-func scriptSpells(text string) bool { return spellsIn(text).any() }
-
 // plainPushOnly is true for a text whose only mention is a push with no way around the hooks in it.
 func plainPushOnly(text string) bool {
 	flat := hintText(text)

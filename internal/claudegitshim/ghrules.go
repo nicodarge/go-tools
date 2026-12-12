@@ -19,10 +19,6 @@ var (
 		"reference", "release", "repo", "ruleset", "run", "search", "secret", "skill", "ssh-key", "status", "telemetry",
 		"variable", "version", "workflow")
 	ghReadCommands = setOf("view", "list", "ls", "checks", "diff", "status")
-	ghNamedPR      = setOf("create", "new", "ready", "merge", "edit", "view", "list", "ls", "checks", "diff", "status")
-	// ghNamedCommands are the commands the rules judge, by group.
-	ghNamedCommands = map[string]map[string]bool{"pr": ghNamedPR, "auth": setOf("token", "status"),
-		"search": setOf("issues", "prs")}
 
 	sweepQualifier     = regexp.MustCompile(`(?i)(?:^|[\s(])-?(?:user|org):`)
 	archivedQualifier  = regexp.MustCompile(`(?i)(?:^|[\s(])archived:\s*false(?:$|[\s)])`)
