@@ -109,6 +109,7 @@ type analysis struct {
 	evaluator         bool
 	prompted          bool
 	nullglob          bool
+	braced            map[rune]bool
 	globRunes         map[rune]bool
 	vanishing         map[rune]bool
 }

@@ -388,7 +388,14 @@ func (k *walker) writeParts(sb *strings.Builder, parts []syntax.WordPart, quoted
 			case quoted:
 				sb.WriteString(unescapeQuoted(p.Value))
 			case braceExpansion.MatchString(p.Value):
-				sb.WriteString(k.a.addDyn(p.Value))
+				marker := k.a.addDyn(p.Value)
+				if k.a.braced == nil {
+					k.a.braced = map[rune]bool{}
+				}
+				for _, r := range marker {
+					k.a.braced[r] = true
+				}
+				sb.WriteString(marker)
 			default:
 				sb.WriteString(unescapeBare(p.Value))
 			}

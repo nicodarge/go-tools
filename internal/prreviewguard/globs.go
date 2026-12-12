@@ -41,11 +41,17 @@ func partsPattern(parts []syntax.WordPart, quoted bool) string {
 		case *syntax.Lit:
 			if quoted {
 				sb.WriteString(globChars.Replace(p.Value))
+			} else if braceExpansion.MatchString(p.Value) {
+				sb.WriteString("*")
 			} else {
 				sb.WriteString(litPattern(p.Value))
 			}
 		case *syntax.SglQuoted:
-			sb.WriteString(globChars.Replace(p.Value))
+			if p.Dollar && strings.Contains(p.Value, `\`) {
+				sb.WriteString(globChars.Replace(untilNUL(ansiFull(p.Value))))
+			} else {
+				sb.WriteString(globChars.Replace(p.Value))
+			}
 		case *syntax.DblQuoted:
 			sb.WriteString(partsPattern(p.Parts, true))
 		default:
@@ -212,14 +218,24 @@ func (k *walker) markGlobs(args []*syntax.Word, words []string) (marked bool) {
 	return marked
 }
 
-// globOpens is true when a word with a marked glob, as the value of an option, may expand to words that
-// shift the subcommand of the call: all of them start with the text before the first part built at run
-// time, so that text is empty, starts with a dash (a file named `--repo` or `-R` is an option that takes
-// a word of the call as its value), or is the start of one of names, the words the guard decides on.
-// A slash before the first glob is in every word, and no option or subcommand has one.
+// shifts is true for the marker of a glob or of a brace expansion, which become several words.
+func (a *analysis) shifts(r rune) bool { return a.globRunes[r] || a.braced[r] }
+
+// mayShift is true for a word with a glob or a brace expansion in it: it may be several words, which
+// moves the words after it up to the place of the value of the option before it.
+func (a *analysis) mayShift(word string) bool { return strings.IndexFunc(word, a.shifts) >= 0 }
+
+// globOpens is true when a word with a glob or a brace expansion, as the value of an option, may expand
+// to words that shift the subcommand of the call: all of them start with the text before the first part
+// built at run time, so that text is empty, starts with a dash (a file named `--repo` or `-R` is an
+// option that takes a word of the call as its value), or is the start of one of names, the words the
+// guard decides on. A slash before the first glob is in every word, and none that takes the next word
+// as its value has one, unless a part built at run time follows that slash and may split it.
 func (a *analysis) globOpens(word string, names iter.Seq[string]) bool {
-	if at := strings.IndexFunc(word, func(r rune) bool { return a.globRunes[r] }); at >= 0 && strings.Contains(word[:at], "/") {
-		return false
+	if at := strings.IndexFunc(word, a.shifts); at >= 0 {
+		if slash := strings.LastIndex(word[:at], "/"); slash >= 0 {
+			return strings.ContainsFunc(word[slash:], func(r rune) bool { return isDynRune(r) && !a.shifts(r) })
+		}
 	}
 	prefix := word
 	if at := strings.IndexFunc(word, isDynRune); at >= 0 {

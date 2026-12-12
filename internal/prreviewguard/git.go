@@ -118,7 +118,7 @@ func (k *walker) gitHit(args []string, st *state, env *envFx) (h *hit, cwd strin
 		}
 		if blindAt < 0 && (arg == "-C" || arg == "-c" || arg == "--config-env" || gitValueOptions[arg] || isRedirectFlag(arg)) {
 			switch {
-			case k.a.hasGlob(value) && k.a.globOpens(value, slices.Values(globTriggers)):
+			case k.a.mayShift(value) && k.a.globOpens(value, slices.Values(globTriggers)):
 				blindAt = index // the value is itself in args[blindAt+1:]: it may be several words
 			case k.a.mayVanish(value):
 				blindAt = index + 1

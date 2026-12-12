@@ -182,7 +182,7 @@ func (k *walker) ghHit(args []string) *hit {
 	isPR := func() bool { return len(positionals) > 0 && positionals[0] == "pr" }
 	for _, arg := range args {
 		if skipValue != "" {
-			if k.a.hasGlob(arg) && k.a.globOpens(arg, maps.Keys(ghSpellings)) && (len(positionals) == 0 || ((positionals[0] == "pr" || positionals[0] == "api") && len(positionals) < 2)) {
+			if k.a.mayShift(arg) && k.a.globOpens(arg, maps.Keys(ghSpellings)) && (len(positionals) == 0 || ((positionals[0] == "pr" || positionals[0] == "api") && len(positionals) < 2)) {
 				panic(unreadable{reason: "the value of a gh option is a glob that may expand to several words, which can hide the subcommand; " +
 					"write the value out.", heredoc: true})
 			}
