@@ -291,22 +291,27 @@ func (a *analysis) parse(text string, nested bool) *syntax.File {
 	return file
 }
 
-// skipped is the reading of a script string that was not parsed: while the state is hidden, what it runs
-// may change the directory or the repository (`cd`, `git -C`, `GIT_DIR=`) before the call that is
-// judged, so the call is judged at a directory that is not known, here and after the string.
-func (k *walker) skipped(st *state) {
+// skipped is the reading of a script string that was not parsed. What it runs may change the directory
+// or the repository (`cd`, `git -C`, `GIT_DIR=`): when it runs in the current shell (here), the calls
+// after it run at a directory that is not known; and while the state is hidden, it is judged as a call at
+// a directory that is not known, refused in every directory.
+func (k *walker) skipped(st *state, here bool) {
+	if here {
+		st.cwdKnown = false
+	}
 	if st.hidden == "" && k.a.textFallback() == "" {
 		return
 	}
-	st.cwdKnown = false
-	k.hiddenCall(st, &envFx{})
+	unknown := *st
+	unknown.cwdKnown = false
+	k.hiddenCall(&unknown, &envFx{})
 }
 
 // runParsed reads text as the script string it is, or marks it skipped.
-func (k *walker) runParsed(text string, st *state) {
+func (k *walker) runParsed(text string, st *state, here bool) {
 	file := k.a.parse(text, true)
 	if file == nil {
-		k.skipped(st)
+		k.skipped(st, here)
 		return
 	}
 	k.nested(text).stmtList(file.Stmts, st)
@@ -334,7 +339,7 @@ func (k *walker) runScript(text string, st *state) {
 		giveUp("shell strings nested too deeply")
 	}
 	raw := k.a.value(text)
-	k.runParsed(raw, st)
+	k.runParsed(raw, st, true)
 }
 
 // script reads text as a script run by a child shell: nothing it does reaches the caller's state.
@@ -843,5 +848,5 @@ func (k *walker) declThroughAWord(c *syntax.CallExpr, words []string, st *state)
 		giveUp("a declaration whose arguments cannot be read")
 	}
 	text := words[index] + " " + k.src[start:end]
-	k.runParsed(text, st)
+	k.runParsed(text, st, false)
 }
