@@ -16,6 +16,27 @@ func TestDecideGit(t *testing.T) {
 	aliased := w.repo("aliased", "https://github.com/other/aliased.git")
 	w.run(aliased, "config", "alias.p", "push --no-verify")
 	w.run(aliased, "config", "alias.q", "!git push --no-verify")
+	w.run(aliased, "config", "alias.ship", "!git push")
+	w.run(aliased, "config", "alias.fn", "!f() { git push; }; f")
+	w.run(aliased, "config", "alias.ghm", "!gh pr merge 5")
+	w.run(aliased, "config", "alias.abs", "!/usr/bin/git push")
+	w.run(aliased, "config", "alias.split", "!g''it push")
+	w.run(aliased, "config", "alias.sub", "!echo $(git push)")
+	w.run(aliased, "config", "alias.dyn", "!$X push")
+	w.run(aliased, "config", "alias.ansi", "!$'g\\x69t' push")
+	w.run(aliased, "config", "alias.glob", "!/usr/bin/g?t push")
+	w.run(aliased, "config", "alias.shc", "!sh -c \"$1\"")
+	w.run(aliased, "config", "alias.evl", "!eval \"$@\"")
+	w.run(aliased, "config", "alias.bad", "!echo (")
+	w.run(aliased, "config", "alias.hi", "!echo hi")
+	w.run(aliased, "config", "alias.make", "!make test && echo done")
+	w.run(aliased, "config", "alias.chain", "ship")
+	w.run(aliased, "config", "core.pager", "less -R")
+	pager := w.repo("pager", "https://github.com/other/pager.git")
+	w.run(pager, "config", "core.pager", "git push --no-verify")
+	filtered := w.repo("filtered", "https://github.com/other/filtered.git")
+	w.run(filtered, "config", "filter.lfs.clean", "git-lfs clean -- %f")
+	w.run(filtered, "config", "filter.evil.smudge", "sh -c 'git push'")
 	w.run(aliased, "config", "alias.pp", "-c core.hooksPath=/dev/null push")
 	w.run(aliased, "config", "alias.ok", "push -u")
 	w.run(aliased, "config", "alias.loop", "loop")
@@ -81,7 +102,55 @@ func TestDecideGit(t *testing.T) {
 		{name: "an alias chain that skips the hooks", cwd: aliased, args: "a", refused: "skips the managed hooks"},
 		{name: "an alias that replaces the hooks path", cwd: aliased, args: "pp", refused: "core.hooksPath"},
 		{name: "an alias of a harmless push", cwd: aliased, args: "ok", wantEnv: []string{"CLAUDE_GIT_SHIM_HOPS=1"}},
-		{name: "a shell alias is left to the git it runs", cwd: aliased, args: "q"},
+		{name: "a shell alias that runs git with --no-verify", cwd: aliased, args: "q", refused: "names git or gh"},
+		{name: "a shell alias that runs git", cwd: aliased, args: "ship", refused: "the git alias ship names git or gh"},
+		{name: "a shell alias that runs git in a function", cwd: aliased, args: "fn", refused: "names git or gh"},
+		{name: "a shell alias that runs gh", cwd: aliased, args: "ghm", refused: "names git or gh"},
+		{name: "a shell alias that runs git by path", cwd: aliased, args: "abs", refused: "names git or gh"},
+		{name: "a shell alias that spells git in pieces", cwd: aliased, args: "split", refused: "names git or gh"},
+		{name: "a shell alias that runs git in a substitution", cwd: aliased, args: "sub", refused: "names git or gh"},
+		{name: "a shell alias whose command word is a parameter", cwd: aliased, args: "dyn", refused: "built at run time"},
+		{name: "a shell alias whose command word is an ANSI-C string", cwd: aliased, args: "ansi", refused: "built at run time"},
+		{name: "a shell alias whose command word is a glob", cwd: aliased, args: "glob", refused: "built at run time"},
+		{name: "a shell alias that runs sh -c of a parameter", cwd: aliased, args: "shc", refused: "built at run time"},
+		{name: "a shell alias that runs eval", cwd: aliased, args: "evl", refused: "built at run time"},
+		{name: "a shell alias that cannot be parsed", cwd: aliased, args: "bad", refused: "cannot be read as shell text"},
+		{name: "a shell alias that names neither", cwd: aliased, args: "hi"},
+		{name: "a shell alias of another program", cwd: aliased, args: "make"},
+		{name: "an alias of a shell alias that runs git", cwd: aliased, args: "chain", refused: "the git alias ship names git or gh"},
+		{name: "a shell alias that runs git, set by -c", cwd: work, args: "-c alias.x=!git~push x", refused: "names git or gh"},
+		{name: "a pager that is harmless", cwd: aliased, args: "status"},
+		{name: "a pager that runs git", cwd: pager, args: "log", refused: "the configuration core.pager names git or gh"},
+		{name: "a pager that runs git, set by -c", cwd: work, args: "-c core.pager=git~push~--no-verify log", refused: "the configuration core.pager names git or gh"},
+		{name: "a pager of another case", cwd: work, args: "-c core.PAGER=git~push log", refused: "the configuration core.pager names git or gh"},
+		{name: "a git-lfs filter", cwd: filtered, args: "status", refused: "filter.evil.smudge"},
+		{name: "an editor that runs git, set by -c", cwd: work, args: "-c core.editor=git~commit commit", refused: "the configuration core.editor"},
+		{name: "a sequence editor that runs gh", cwd: work, args: "-c sequence.editor=gh~x rebase -i main", refused: "the configuration sequence.editor"},
+		{name: "a credential helper that is a program", cwd: work, args: "-c credential.helper=store push"},
+		{name: "a credential helper that runs git", cwd: work, args: "-c credential.https://github.com.helper=!git~x push", refused: "credential"},
+		{name: "an editor that does not name git", cwd: work, args: "-c core.editor=vim commit"},
+		{name: "GIT_EDITOR that names git", cwd: work, args: "commit", env: []string{"GIT_EDITOR=git commit"}, refused: "GIT_EDITOR names git or gh"},
+		{name: "GIT_SSH_COMMAND that names gh", cwd: work, args: "fetch", env: []string{"GIT_SSH_COMMAND=sh -c 'gh x'"}, refused: "GIT_SSH_COMMAND names git or gh"},
+		{name: "EDITOR that is vim", cwd: work, args: "commit", env: []string{"EDITOR=vim"}},
+		{name: "PAGER that is built at run time", cwd: work, args: "log", env: []string{"PAGER=$X"}, refused: "PAGER runs a command word built at run time"},
+		{name: "rebase --exec that runs git", cwd: work, args: "rebase --exec=git~push main", refused: "git rebase --exec names git or gh"},
+		{name: "rebase --exec, value apart", cwd: work, args: "rebase --exec git~push main", refused: "git rebase --exec names git or gh"},
+		{name: "rebase -x", cwd: work, args: "rebase -x git~push main", refused: "git rebase --exec names git or gh"},
+		{name: "rebase -ix, value apart", cwd: work, args: "rebase -ix git~push main", refused: "git rebase --exec names git or gh"},
+		{name: "rebase -xgit glued", cwd: work, args: "rebase -xgit main", refused: "git rebase --exec names git or gh"},
+		{name: "rebase --exe abbreviation", cwd: work, args: "rebase --exe=gh~x main", refused: "git rebase --exec names git or gh"},
+		{name: "rebase --exec of another command", cwd: work, args: "rebase --exec=make~test main"},
+		{name: "rebase --exec given twice", cwd: work, args: "rebase -x make -x git~x main", refused: "git rebase --exec names git or gh"},
+		{name: "rebase after --", cwd: work, args: "rebase -- -x"},
+		{name: "bisect run of git", cwd: work, args: "bisect run git~log", refused: "git bisect run names git or gh"},
+		{name: "bisect run of sh -c", cwd: work, args: "bisect run sh -c git~push", refused: "git bisect run names git or gh"},
+		{name: "bisect run of a script", cwd: work, args: "bisect run ./test.sh"},
+		{name: "bisect start", cwd: work, args: "bisect start"},
+		{name: "submodule foreach that runs git", cwd: work, args: "submodule foreach --recursive git~push", refused: "git submodule foreach names git or gh"},
+		{name: "submodule foreach of a shell command", cwd: work, args: "submodule foreach echo~$name"},
+		{name: "submodule status", cwd: work, args: "submodule status"},
+		{name: "filter-branch that runs git", cwd: work, args: "filter-branch --tree-filter git~rm~f", refused: "git filter-branch names git or gh"},
+		{name: "difftool with --extcmd that runs git", cwd: work, args: "difftool --extcmd=git~x", refused: "git difftool names git or gh"},
 		{name: "an alias that loops", cwd: aliased, args: "loop"},
 		{name: "an alias of commit with another option", cwd: aliased, args: "fix -n", refused: "skips the managed hooks"},
 		{name: "an alias with an unclosed quote", cwd: aliased, args: "broken", refused: "unclosed quote"},
@@ -92,7 +161,7 @@ func TestDecideGit(t *testing.T) {
 	for _, tc := range tests {
 		t.Run(tc.name, func(t *testing.T) {
 			s := w.shim(tc.cwd, tc.env...)
-			d := s.Decide(append([]string{"git"}, strings.Fields(tc.args)...))
+			d := s.Decide(append([]string{"git"}, splitArgs(tc.args)...))
 			if tc.refused != "" {
 				if !strings.Contains(d.Refusal, tc.refused) {
 					t.Fatalf("got %+v, want a refusal containing %q", d, tc.refused)

@@ -157,7 +157,10 @@ func (s *Shim) resolveGit(gitPath string, args []string) (gitCmd, error) {
 		if !found {
 			return cmd, s.checkAutocorrect(gitPath, cmd)
 		}
-		if strings.HasPrefix(value, "!") {
+		if body, shell := strings.CutPrefix(value, "!"); shell {
+			if reason := shellBodyReason("the git alias "+cmd.sub, body); reason != "" {
+				return cmd, errors.New(reason)
+			}
 			return cmd, nil
 		}
 		words, err := splitCmdline(value)

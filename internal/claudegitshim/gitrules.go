@@ -21,6 +21,11 @@ func (s *Shim) decideGit(args []string) (reason string, extra []string) {
 	if err != nil {
 		return err.Error(), nil
 	}
+	if !cmd.info && cmd.sub != "" {
+		if reason = s.checkSpawners(gitPath, cmd); reason != "" {
+			return reason, nil
+		}
+	}
 	if cmd.info || !hookedCommands[cmd.sub] {
 		return "", nil
 	}
