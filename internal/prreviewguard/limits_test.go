@@ -35,3 +35,59 @@ func TestTooManyCallsAreRefused(t *testing.T) {
 		t.Errorf("half the cap: exit %d, want %d (%.200s)", code, allowed, stderr)
 	}
 }
+
+func TestOversizedCommandIsRefused(t *testing.T) {
+	fx := behaviourFixture(t)
+	run := func(command string) (int, string) {
+		code, stderr, _ := fx.run(bashPayload(command, fx.tmp), invocation{entrypoint: cli(), procCwd: fx.tmp})
+		return code, stderr
+	}
+	if code, stderr := run("echo " + strings.Repeat("a", maxCommandBytes)); code != refused || !strings.HasPrefix(stderr, "Refused:") || !strings.Contains(stderr, fmt.Sprintf("exceeds the %d bytes the guard reads", maxCommandBytes)) {
+		t.Errorf("a command over the cap: exit %d, want %d naming the size (%.200s)", code, refused, stderr)
+	}
+	if code, stderr := run("echo " + strings.Repeat("a", maxCommandBytes-len("echo "))); code != allowed {
+		t.Errorf("a command of exactly the cap: exit %d, want %d (%.200s)", code, allowed, stderr)
+	}
+}
+
+func TestOversizedPayloadIsRefused(t *testing.T) {
+	fx := behaviourFixture(t)
+	pad := strings.Repeat("a", maxPayloadBytes)
+	code, stderr, _ := fx.run(`{"tool_name":"Bash","tool_input":{"command":"echo"},"pad":"`+pad+`"}`, invocation{entrypoint: cli(), procCwd: fx.tmp})
+	if code != refused || !strings.HasPrefix(stderr, "Refused:") || !strings.Contains(stderr, "payload") {
+		t.Errorf("a payload over the cap: exit %d, want %d naming the payload (%.200s)", code, refused, stderr)
+	}
+	code, stderr, _ = fx.run(`{"hook_event_name":"SubagentStop","agent_type":"pr-reviewer","pad":"`+pad+`"}`, invocation{entrypoint: cli(), procCwd: fx.tmp})
+	if code != allowed {
+		t.Errorf("a SubagentStop payload over the cap: exit %d, want %d (%.200s)", code, allowed, stderr)
+	}
+}
+
+// Only a top-level hook_event_name that names SubagentStop, in a payload with no top-level tool_name, exempts
+// a payload the guard cannot read whole: a command never is exempt, whatever its text or its nested keys say.
+func TestOnlyATopLevelSubagentStopIsExemptWhenUnreadable(t *testing.T) {
+	fx := behaviourFixture(t)
+	pad := strings.Repeat("a", maxPayloadBytes)
+	for name, payload := range map[string]string{
+		"a nested key in a Bash command, over the cap":    `{"tool_name":"Bash","tool_input":{"command":"gh pr create --fill","hook_event_name":"SubagentStop"},"pad":"` + pad + `"}`,
+		"a nested key in a Monitor command, over the cap": `{"tool_name":"Monitor","tool_input":{"command":"gh pr create --fill","hook_event_name":"SubagentStop"},"pad":"` + pad + `"}`,
+		"a nested key before the pad, over the cap":       `{"x":{"hook_event_name":"SubagentStop"},"agent_type":"pr-reviewer","pad":"` + pad + `"}`,
+		"the event after the pad, over the cap":           `{"pad":"` + pad + `","hook_event_name":"SubagentStop"}`,
+		"the event with a tool_name, over the cap":        `{"hook_event_name":"SubagentStop","tool_name":"Bash","tool_input":{"command":"gh pr create --fill"},"pad":"` + pad + `"}`,
+		"a nested key in a truncated payload":             `{"tool_name":"Bash","tool_input":{"command":"gh pr create --fill","hook_event_name":"SubagentStop"}`,
+		"the event with a tool_name in a truncated one":   `{"hook_event_name":"SubagentStop","tool_name":"Bash","tool_input":{"command":"gh pr create --fill"}`,
+	} {
+		code, stderr, _ := fx.run(payload, invocation{entrypoint: cli(), procCwd: fx.tmp})
+		if code != refused || !strings.HasPrefix(stderr, "Refused:") {
+			t.Errorf("%s: exit %d, want %d (%.200s)", name, code, refused, stderr)
+		}
+	}
+	for name, payload := range map[string]string{
+		"the event before the pad, over the cap":     `{"session_id":"s","hook_event_name":"SubagentStop","pad":"` + pad + `"}`,
+		"the event after a nested object, truncated": `{"x":{"a":[1,{"b":2}]},"hook_event_name":"SubagentStop","agent_type":"pr-rev`,
+	} {
+		if code, stderr, _ := fx.run(payload, invocation{entrypoint: cli(), procCwd: fx.tmp}); code != allowed {
+			t.Errorf("%s: exit %d, want %d (%.200s)", name, code, allowed, stderr)
+		}
+	}
+}
