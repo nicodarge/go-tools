@@ -99,6 +99,8 @@ type analysis struct {
 	prCreateMentioned bool
 	aliasUnread       bool
 	aliasDead         bool
+	aliasOff          bool
+	topStmt           *syntax.Stmt
 	aliasAt           map[string]int
 	topStart          int
 	topEnd            int

@@ -263,11 +263,11 @@ func (r *runner) analyze(command, sessionCwd string) (entries []entry, reason st
 	a.pushMentioned = pushHint(masked)
 	a.prCreateMentioned = mentionsOpening(masked)
 	whole := hintText(command)
-	a.aliasUnread = wordAliasTab.MatchString(whole)
+	a.aliasUnread = wordAliasTab.MatchString(masked)
 	a.wholeMention = pushHint(whole) || mentionsOpening(whole)
 	st := state{cwd: sessionCwd, cwdKnown: true}
 	for _, s := range file.Stmts {
-		a.topStart, a.topEnd = int(s.Pos().Line()), int(s.End().Line())
+		a.topStart, a.topEnd, a.topStmt = int(s.Pos().Line()), int(s.End().Line()), s
 		root.stmt(s, &st)
 	}
 	root.rerunAllTraps(&st)

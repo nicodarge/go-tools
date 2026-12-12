@@ -1,6 +1,7 @@
 package prreviewguard
 
 import (
+	"slices"
 	"strings"
 	"unicode/utf8"
 
@@ -22,7 +23,11 @@ func (k *walker) simple(words []string, env *envFx, st *state, s *syntax.Stmt) b
 	}
 	bwords := unwrapBuiltin(words)
 	aliased := k.a.aliasDead || k.aliasedAmong(words[:len(words)-len(bwords)+1])
-	switch baseName(bwords[0]) {
+	name := bwords[0]
+	if native := baseName(name); native == "find" || native == "printf" || native == "true" || native == ":" {
+		name = native
+	}
+	switch name {
 	case "cd", "pushd":
 		if aliased {
 			st.cwd, st.cwdKnown = "", false
@@ -40,11 +45,11 @@ func (k *walker) simple(words []string, env *envFx, st *state, s *syntax.Stmt) b
 		}
 		return true
 	case "read", "mapfile", "readarray", "getopts", "printf":
-		for _, name := range writtenNames(baseName(bwords[0]), bwords[1:]) {
-			if base, _, _ := strings.Cut(name, "["); base == claudeCode || hasDyn(name) {
+		for _, written := range writtenNames(name, bwords[1:]) {
+			if base, _, _ := strings.Cut(written, "["); base == claudeCode || hasDyn(written) {
 				st.clear = true
 			}
-			writesCommandVar(name, st)
+			writesCommandVar(written, st)
 		}
 		return false
 	case "set":
@@ -56,9 +61,20 @@ func (k *walker) simple(words []string, env *envFx, st *state, s *syntax.Stmt) b
 				giveUp("shopt %s changes how the shell runs the next commands", w)
 			}
 		}
+		if slices.Contains(bwords[1:], "-u") && slices.Contains(bwords[1:], "expand_aliases") {
+			k.a.aliasOff = true
+		}
 		return true
 	case "alias":
-		k.defineAliases(bwords[1:], env, st)
+		k.defineAliases(bwords[1:], env, st, s)
+		return true
+	case "unalias":
+		for _, w := range bwords[1:] {
+			if w == "-a" || hasDyn(w) {
+				k.a.aliasOff = true
+			}
+			k.a.aliasAt[w] = deadAlias
+		}
 		return true
 	case "trap":
 		k.trap(bwords[1:], env, st)
@@ -240,7 +256,12 @@ func shellQuote(word string) string {
 	return "'" + strings.ReplaceAll(word, "'", `'\''`) + "'"
 }
 
-func (k *walker) defineAliases(args []string, env *envFx, st *state) {
+// deadAlias is the line of an alias that bash may not expand where the guard reads it: defined in a
+// subshell, a condition, a list or a text evaluated, or after expand_aliases was switched off.
+const deadAlias = int(^uint(0) >> 1)
+
+func (k *walker) defineAliases(args []string, env *envFx, st *state, s *syntax.Stmt) {
+	unconditional := s != nil && s == k.a.topStmt && !s.Background && !s.Negated && !s.Coprocess
 	for _, w := range args {
 		if hasDyn(w) {
 			k.a.aliasUnread = true
@@ -251,7 +272,10 @@ func (k *walker) defineAliases(args []string, env *envFx, st *state) {
 		}
 		text := k.a.value(value)
 		k.a.aliases[name] = text
-		k.a.aliasAt[name] = k.a.topEnd
+		k.a.aliasAt[name] = deadAlias
+		if unconditional {
+			k.a.aliasAt[name] = k.a.topEnd
+		}
 		k.script(text, inherit(st, env, false))
 	}
 }
@@ -271,8 +295,11 @@ func (k *walker) expandAlias(name, text string, args []string, env *envFx, st *s
 	defer delete(k.a.expanding, name)
 	dead := k.a.aliasDead
 	defer func() { k.a.aliasDead = dead }()
-	k.a.aliasDead = dead || k.a.inFunc > 0 || k.a.aliasAt[name] >= k.a.topStart
+	k.a.aliasDead = dead || k.a.inFunc > 0 || k.a.aliasOff || k.a.aliasAt[name] >= k.a.topStart
 	k.runInShell(sb.String(), env, st)
+	if strings.HasSuffix(text, " ") || strings.HasSuffix(text, "\t") {
+		st.cwd, st.cwdKnown = "", false
+	}
 }
 
 // trapDef is a trap action; exit is set when only EXIT (or 0) installs it.
