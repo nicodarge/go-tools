@@ -309,6 +309,8 @@ func (k *walker) subs(node syntax.Node, st *state) {
 			return false
 		case *syntax.Stmt:
 			return false
+		default:
+			k.evaluated(n, st)
 		}
 		return true
 	})
@@ -609,6 +611,9 @@ func (k *walker) decl(c *syntax.DeclClause, st *state) {
 		switch {
 		case arg.Name == nil:
 			word := k.word(arg.Value)
+			if evaluatesDeclared[c.Variant.Value] && strings.Contains(word, "=") {
+				k.subscript(k.a.value(word), false, st)
+			}
 			if name, value, ok := splitAssignment(word); ok {
 				// the parser keeps a quoted `NAME=value` as a plain word, but the shell assigns it.
 				scoped.note(name, value)
@@ -689,9 +694,16 @@ func (k *walker) call(c *syntax.CallExpr, s *syntax.Stmt, st *state) bool {
 	if globbed(c.Args[0]) && !k.markdownBullet(c.Args) {
 		words[0] = k.a.addDyn(k.slice(c.Args[0]))
 	}
+	if k.markGlobs(c.Args, words) && hasDyn(words[0]) {
+		giveUp("a command word built at run time followed by a glob that may spell a gh or git word")
+	}
+	k.builtinSubscripts(words, st)
 	k.declThroughAWord(c, words, st)
 	return k.simple(words, env, st, s)
 }
+
+// evaluatesDeclared are the declaration builtins that evaluate the subscript of a name they assign.
+var evaluatesDeclared = setOf("declare", "typeset", "local")
 
 // declarationBuiltins are the builtins that assign the variables they are given.
 var declarationBuiltins = setOf("export", "declare", "typeset", "local", "readonly")

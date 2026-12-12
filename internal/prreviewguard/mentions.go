@@ -173,6 +173,9 @@ func mentions(command string) bool {
 			return true
 		}
 	}
+	if globSpelledNarrow(flat) {
+		return true
+	}
 	if !pushHint(flat) {
 		return false
 	}
@@ -192,7 +195,7 @@ func mentions(command string) bool {
 
 // triggerWords are the words a glob in the text of a program may stand for: the ones that open a pull
 // request, push, or go around the hooks.
-var triggerWords = []string{"gh", "git", "hub", "pr", "create", "new", "ready", "push", "send-pack", "api", "pulls", "graphql",
+var triggerWords = []string{"gh", "git", "hub", "pr", "create", "new", "ready", "push", "send-pack", "api", "pulls", "graphql", "pull-request",
 	"--no-verify", "--no-verif", "--no-veri", "--no-ver", "--no-ve", "--no-v"}
 
 var globToken = regexp.MustCompile(`[A-Za-z0-9_*?\[\]!^-]+`)
@@ -282,8 +285,21 @@ func inClass(class string, c byte) bool {
 // `p?sh`, `g[i]t`, `cr*e`. A word that only has a glob character in it, as the code of a program has
 // them, expands to none.
 func globSpelled(flat string) bool {
+	return globSpelledBy(flat, false)
+}
+
+// globSpelledNarrow is globSpelled for a shell command, where `p*` and `n*` are everyday words: a token
+// with a `*` counts only when two of its characters are literal.
+func globSpelledNarrow(flat string) bool {
+	return globSpelledBy(flat, true)
+}
+
+func globSpelledBy(flat string, narrow bool) bool {
 	for _, token := range globToken.FindAllString(flat, -1) {
 		if len(token) > maxGlobToken || !strings.ContainsAny(token, "*?[") || strings.Trim(token, "*?[]!^") == "" {
+			continue
+		}
+		if narrow && strings.Contains(token, "*") && len(strings.Trim(token, "*?[]!^")) < 2 {
 			continue
 		}
 		for _, word := range triggerWords {
