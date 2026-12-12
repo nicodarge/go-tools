@@ -16,7 +16,7 @@ No tool here needs Node.js, Python or any runtime: each is one static Go binary 
 | `.golangci.yaml` | Linter configuration |
 | `.pre-commit-hooks.yaml` | The hooks other repositories use through `repo: https://github.com/nicodarge/go-tools` |
 
-`cmd/version` prints the version of the release it was built from.
+`cmd/version` prints the version of the release it was built from. `cmd/claude-git-shim` is not run under its own name: it is installed as two symlinks, `git` and `gh`.
 
 ## bump-checkers
 
@@ -331,6 +331,50 @@ It refuses, as unreadable, only what the parse cannot resolve in a command that 
 ### Tests
 
 `internal/prreviewguard/testdata/parity.json` holds the cases of the test suite of the text-based hook this one replaces, with the exit code and the message each expects; `TestParityCorpus` runs them against real repositories. `differences_test.go` lists every case where this hook decides differently on purpose, with the reason. `TestSubagentStop` ports the verdict-recording cases, `behaviour_test.go` holds the commands the old hook refused for want of a parser next to the same commands made dangerous, `bypass_test.go`, `exec_test.go`, `reading_test.go` and `limits_test.go` hold the bypasses of the adversarial reviews and the over-refusals kept out, `memory_test.go` holds the memory budget read from the cgroup and the watchdog that `WatchMemory` starts (a process that grows past its budget is refused with exit `2` and a `Refused:` line), `cmd/claude-pr-review-guard/main_test.go` holds that the command starts it, and `FuzzAnalyze` checks that no text makes the reading panic and that a word of a call spelled another way (a quote pair, a backslash, a brace group, `$'...'`) is still read.
+
+## claude-git-shim
+
+`claude-git-shim` stands in front of `git` and `gh` inside Claude Code's shell commands and enforces, at run time with the real argv and environment, what the text-reading `claude-pr-review-guard` hook can only guess from the command text: after aliases, quoting, `eval` and globs are resolved, the shim sees exactly what runs. The hook stays as a first filter.
+
+It is one binary that dispatches on `basename(argv[0])`: `git` or `gh`, installed as two symlinks in a directory that the shell prefix of the Claude Code session puts first in `PATH`. Any other name is a usage error (exit `2`). A refusal prints `claude-git-shim: refused: <reason>` on standard error and exits `2`; everything else replaces the process (`execve`) with the real binary, same argv, same environment except what a rule below sets.
+
+The real binary is the first of `/usr/bin/git`, `/bin/git` (`/usr/bin/gh`, `/bin/gh`) that is an executable and is not the shim itself, else the first `PATH` entry that holds one and is neither the directory the shim was started from nor a link to the shim (compared by file identity). `CLAUDE_GIT_SHIM_HOPS` counts the nested calls through the shim and the fourth is refused, so a mis-installed link cannot loop.
+
+### git
+
+The global options before the subcommand (`-C`, `-c`, `--config-env`, `--git-dir`, `--work-tree`, `--namespace`, `--super-prefix`, `--attr-source`, `--exec-path[=]`, `--bare`, `-p`/`-P`, the `--literal-pathspecs` family, in both `--opt=value` and `--opt value` forms) are read as git reads them; an option the shim does not know is refused, since it could hide the subcommand. An alias of the subcommand is expanded from the configuration git itself reads (`git config --get alias.<name>`, with the same options and environment) and the expansion is judged; a `!` alias runs a shell whose `git` goes through the shim again. A subcommand that is neither a built-in nor an alias is refused when `help.autocorrect` would run the command git guesses.
+
+| Subcommands | Rule |
+| --- | --- |
+| `push`, `commit`, `merge`, `am`, `rebase`, `cherry-pick` | Refuse `--no-verify`, every prefix of it (git accepts the unique ones and refuses the ambiguous ones; the shim reads all of them as `--no-verify`), and `-n` where it is `--no-verify` (`commit`, `am`; in `push` it is `--dry-run`, in `merge` and `rebase` `--no-stat`, in `cherry-pick` `--no-commit`). The last of `--no-verify` and an exact `--verify` wins, as in git; the values of options and everything after `--` are not options |
+| `push`, `commit` | The `core.hooksPath` that `git <same global options> config --get core.hooksPath` prints, with the same environment and working directory, must be the managed hooks directory compiled in (`/usr/local/share/git-hooks`, `gr_devtools::githooks`). That one comparison covers `-c`, `--config-env`, `GIT_CONFIG_*`, `GIT_CONFIG_PARAMETERS`, `HOME`, `XDG_CONFIG_HOME` and a repository's own setting. `GIT_EXEC_PATH`, `GIT_TEMPLATE_DIR` and `--exec-path=` are refused |
+| `push` | `CLAUDECODE=1` is set in the environment of the real git, so the pre-push review gate (`git-pr-review-gate`) always arms |
+
+### gh
+
+`gh` is read as cobra and pflag read it: the command words are found with the rule cobra applies before it knows a command's flags, and the flags of the commands the rules judge are read against a table of their real flags (long, short, glued and clustered forms, `--flag=false` for the booleans). A flag that is not in the table is refused for those commands. A `gh` alias that expands to a command the rules judge is refused (the shim sees the alias name); a `!` alias runs a shell whose `gh` goes through the shim again.
+
+| Command | Rule |
+| --- | --- |
+| `pr create`, `pr ready` | Allowed only when the branch tip proposed has a clean recorded verdict (`<git common dir>/pr-review-verdict`) and is pushed, as the `claude-pr-review-guard` hook decides it for a `nicodarge/*` repository; the repository is `-R`/`--repo`, else `GH_REPO`, else the clone's remotes. A clone with no `nicodarge` remote that names no `nicodarge` repository is let through. `pr ready <number\|url\|branch>` reads the head of that pull request with a REST call of the real `gh` and refuses when it cannot; `pr ready --undo` is let through |
+| `pr create`, `pr edit` | `--body`/`-b` is refused: the body comes from `--body-file`/`-F` (`-` reads standard input, which the shim cannot check, and is refused) |
+| `pr create`, `pr edit`, `pr merge` | The title, subject, body and body file are refused when they carry an assistant attribution: a `Generated with [Claude Code]` footer, a `Co-Authored-By: Claude` trailer, `noreply@anthropic.com` or a line that starts with the robot emoji |
+| `pr merge` | Needs `--squash` and `--match-head-commit <sha>`; `--merge` and `--rebase` are refused. `--admin` is allowed. `--disable-auto` is let through |
+| `pr view`, `pr list`, `pr checks`, `pr diff`, `pr status` | Refused, pointing at the REST equivalents: the GraphQL quota is shared by every session |
+| `search prs`, `search issues`, `api search/issues` | An owner or organization sweep (`--owner`, `user:`, `org:`) is refused unless it leaves archived repositories out (`--archived=false`, `archived:false`) |
+| `auth token`, `auth status -t` | Refused: they print a credential |
+| `api` | The method is `-X`/`--method`, else `POST` when `-f`/`-F`/`--input` is given and `GET` otherwise, as gh decides it. `POST repos/<o>/<r>/pulls` and `PUT repos/<o>/<r>/pulls/<n>/merge` are refused, and so is a non-`GET` `graphql` request whose query (`-f`/`-F query=`, `-F query=@file`, an `--input` file, decoded from JSON when it is) names `createPullRequest`, `markPullRequestReadyForReview`, `mergePullRequest` or `enablePullRequestAutoMerge`; a body read from standard input or from a file the shim cannot read is refused. `-H X-HTTP-Method-Override` is refused |
+
+Every rule fails closed on arguments it cannot read, and a command no rule names passes straight through. The shim makes no network call of its own: the verdict logic reads local files and git, and the only `gh` calls are the REST read of a pull request's head and `gh alias list`.
+
+### What the shim does not cover
+
+These stay with the `claude-pr-review-guard` text hook, or are not reached at all:
+
+- a command that names the real binary by absolute path (`/usr/bin/git push --no-verify`), or a `PATH` reordered so that the shim is not first;
+- another program that talks to GitHub's API or to git's transport directly (`curl`, a library, `git send-pack`);
+- the hooks of `merge`, `am`, `rebase`, `cherry-pick` and every subcommand besides `push` and `commit`: they are only read for `--no-verify`, not held to the managed hooks directory;
+- `gh` extensions, and GraphQL searches written as GraphQL (`gh api graphql` with a `search(...)` query).
 
 ## pr-precheck
 

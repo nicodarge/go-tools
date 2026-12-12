@@ -1,0 +1,379 @@
+package claudegitshim
+
+import (
+	"errors"
+	"io/fs"
+	"slices"
+	"strings"
+	"testing"
+)
+
+const (
+	robotBody   = "Fixes the thing.\n\n\U0001F916 made by a machine\n"
+	createdBody = "Fixes the thing.\n\nGenerated with [Claude Code](https://claude.com/claude-code)\n"
+	trailerBody = "Fixes the thing.\n\nCo-Authored-By: Claude Sonnet <noreply@anthropic.com>\n"
+	mailBody    = "Signed by noreply@anthropic.com\n"
+	cleanBody   = "Fixes the thing.\n\n## Test plan\n\n- [x] checked\n"
+)
+
+// splitArgs splits a command line at spaces; a tilde stands for a space inside a word.
+func splitArgs(line string) []string {
+	out := strings.Fields(line)
+	for index := range out {
+		out[index] = strings.ReplaceAll(out[index], "~", " ")
+	}
+	return out
+}
+
+func ghShim(files map[string]string, aliases string) (*Shim, *scriptedRun) {
+	run := &scriptedRun{answers: map[string]string{"alias list": aliases}}
+	return &Shim{
+		Env:       []string{"PATH=/nonexistent"},
+		Cwd:       "/work",
+		RealPaths: map[string]string{"git": "/fake/git", "gh": "/fake/gh"},
+		Run:       run.run,
+		ReadFile: func(path string) ([]byte, error) {
+			if text, ok := files[path]; ok {
+				return []byte(text), nil
+			}
+			return nil, fs.ErrNotExist
+		},
+	}, run
+}
+
+func TestDecideGh(t *testing.T) {
+	files := map[string]string{
+		"robot.md":   robotBody,
+		"created.md": createdBody,
+		"trailer.md": trailerBody,
+		"mail.md":    mailBody,
+		"clean.md":   cleanBody,
+		"big.md":     strings.Repeat("x", maxFileBytes+1),
+		"mutation.graphql": "mutation { createPullRequest(input: {repositoryId: \"x\", baseRefName: \"a\", headRefName: \"b\", title: \"t\"}) " +
+			"{ pullRequest { url } } }",
+		"merge.json":   `{"query": "mutation { mergePullRequest(input: {pullRequestId: \"x\"}) { clientMutationId } }"}`,
+		"escaped.json": `{"query": "mutation { createPullRequest(input: {}) { clientMutationId } }"}`,
+		"read.json":    `{"query": "query { viewer { login } }"}`,
+	}
+	tests := []struct {
+		name    string
+		args    string
+		refused string // a substring of the refusal; "" lets the call through
+	}{
+		// the REST equivalents
+		{"pr view", "pr view 1", "GraphQL"},
+		{"pr view with json", "pr view 1 --json number", "GraphQL"},
+		{"pr list", "pr list --state open", "GraphQL"},
+		{"pr ls", "pr ls", "GraphQL"},
+		{"pr checks", "pr checks 3", "GraphQL"},
+		{"pr diff", "pr diff 3", "GraphQL"},
+		{"pr status", "pr status", "GraphQL"},
+		{"-R before the command words", "-R o/r pr view 1", "GraphQL"},
+		{"-R between the command words", "pr -R o/r view 1", "GraphQL"},
+		{"help of a refused command", "pr view --help", ""},
+		{"pr checkout is not named", "pr checkout 3", ""},
+		{"pr comment is not named", "pr comment 3 --body hi", ""},
+		{"pr alone", "pr", ""},
+		{"repo view is not named", "repo view o/r", ""},
+		{"help command", "help pr view", ""},
+		{"no arguments", "", ""},
+		{"--version", "--version", ""},
+
+		// credentials
+		{"auth token", "auth token", "credential"},
+		{"auth token with a host", "auth token --hostname github.com", "credential"},
+		{"auth token with a user", "auth token -u me", "credential"},
+		{"auth status", "auth status", ""},
+		{"auth status -t", "auth status -t", "credential"},
+		{"auth status --show-token", "auth status --show-token", "credential"},
+		{"auth status clustered", "auth status -at", "credential"},
+		{"auth status --show-token=true", "auth status --show-token=true", "credential"},
+		{"auth status --show-token=false", "auth status --show-token=false", ""},
+		{"auth status -h is the host", "auth status -h github.com", ""},
+		{"auth login is not named", "auth login --with-token", ""},
+		{"auth status with an unknown flag", "auth status --frobnicate", "not one this shim knows"},
+
+		// search
+		{"search prs by owner", "search prs --owner nicodarge foo", "archived"},
+		{"search issues by owner, glued", "search issues --owner=nicodarge", "archived"},
+		{"search issues by owner, left out archived", "search issues --owner=nicodarge --archived=false", ""},
+		{"search issues archived=0", "search issues --owner x --archived=0", ""},
+		{"search issues, archived is true", "search issues --owner x --archived", "archived"},
+		{"search issues, archived=true", "search issues --owner x --archived=true", "archived"},
+		{"search by a user qualifier", "search issues user:nicodarge is:open", "archived"},
+		{"search by an org qualifier", "search prs org:acme is:open", "archived"},
+		{"search by a negated user qualifier", "search prs -- -user:acme foo", "archived"},
+		{"search with archived:false", "search issues user:nicodarge archived:false", ""},
+		{"search with archived: false", "search issues org:acme archived:false is:open", ""},
+		{"search with archived:true in the query", "search issues org:acme archived:true", "archived"},
+		{"search of one repository", "search issues -R o/r foo", ""},
+		{"search with no owner", "search issues foo bar", ""},
+		{"search repos is not named", "search repos --owner x", ""},
+		{"search with an unknown flag", "search issues --frobnicate x --owner a", "not one this shim knows"},
+		{"search with a bad archived value", "search issues --owner a --archived=maybe", "not a boolean"},
+
+		// gh api
+		{"api read", "api repos/o/r/pulls/1", ""},
+		{"api list pulls", "api repos/o/r/pulls", ""},
+		{"api POST by -f", "api repos/o/r/pulls -f title=x -f head=b -f base=main", "opens a pull request"},
+		{"api POST by -X", "api -X POST repos/o/r/pulls", "opens a pull request"},
+		{"api POST by --method=", "api --method=POST /repos/o/r/pulls/", "opens a pull request"},
+		{"api POST glued", "api -XPOST repos/o/r/pulls", "opens a pull request"},
+		{"api POST by --input", "api repos/o/r/pulls --input body.json", "opens a pull request"},
+		{"api POST lower case", "api -X post repos/o/r/pulls", "opens a pull request"},
+		{"api POST with a host", "api https://api.github.com/repos/o/r/pulls -X POST", "opens a pull request"},
+		{"api POST with a placeholder", "api repos/{owner}/{repo}/pulls -f head=b", "opens a pull request"},
+		{"api POST with dot segments", "api repos/o/r/x/../pulls -f head=b", "opens a pull request"},
+		{"api POST with an escaped slash", "api repos/o/r/pulls%2F -f head=b", "opens a pull request"},
+		{"api POST with a query", "api repos/o/r/pulls?x=1 -f head=b", "opens a pull request"},
+		{"api POST by repository id", "api repositories/123/pulls -f head=b", "opens a pull request"},
+		{"api explicit GET with fields", "api -X GET repos/o/r/pulls -f state=open", ""},
+		{"api POST to issues", "api repos/o/r/issues -f title=x", ""},
+		{"api PUT merge", "api -X PUT repos/o/r/pulls/5/merge", "merges a pull request"},
+		{"api PUT merge by fields", "api repos/o/r/pulls/5/merge -X PUT -f merge_method=squash", "merges a pull request"},
+		{"api GET merge status", "api repos/o/r/pulls/5/merge", ""},
+		{"api method override header", "api -X POST -H X-HTTP-Method-Override:PUT repos/o/r/pulls/5/merge", "changes the method"},
+		{"api -h is no flag", "api -h x repos/o/r", "not one this shim knows"},
+		{"api with an unknown flag", "api --frobnicate repos/o/r", "not one this shim knows"},
+		{"api help", "api --help", ""},
+		{"api create mutation", "api graphql -f query=mutation{createPullRequest(input:{}){x}}", "createPullRequest"},
+		{"api ready mutation", "api graphql -f query=mutation{markPullRequestReadyForReview(input:{}){x}}", "markPullRequestReadyForReview"},
+		{"api merge mutation", "api graphql -f query=mutation{mergePullRequest(input:{}){x}}", "mergePullRequest"},
+		{"api auto-merge mutation", "api graphql -f query=mutation{enablePullRequestAutoMerge(input:{}){x}}", "enablePullRequestAutoMerge"},
+		{"api mutation, any case", "api graphql -f query=mutation{CREATEPULLREQUEST(input:{}){x}}", "CREATEPULLREQUEST"},
+		{"api mutation from a typed field file", "api graphql -F query=@mutation.graphql", "createPullRequest"},
+		{"api mutation from stdin", "api graphql -F query=@-", "standard input"},
+		{"api mutation from a missing file", "api graphql -F query=@missing.graphql", "cannot be read"},
+		{"api a raw field is not a file", "api graphql -f query=@mutation.graphql", ""},
+		{"api input from stdin", "api graphql --input -", "standard input"},
+		{"api input from a missing file", "api graphql --input missing.json", "cannot be read"},
+		{"api input with a merge", "api graphql --input merge.json", "mergePullRequest"},
+		{"api input with an escaped name", "api graphql --input escaped.json", "createPullRequest"},
+		{"api input that reads", "api graphql --input read.json", ""},
+		{"api a read query", "api graphql -f query={viewer{login}}", ""},
+		{"api a read query with variables", "api graphql -f query=query($o:String!){repository(owner:$o){id}} -F o=nicodarge", ""},
+		{"api explicit GET graphql", "api graphql -X GET -f query=mutation{createPullRequest(input:{}){x}}", ""},
+		{"api graphql path with a slash", "api /graphql -f query=mutation{createPullRequest(input:{}){x}}", "createPullRequest"},
+		{"api graphql in upper case", "api GraphQL -f query=mutation{createPullRequest(input:{}){x}}", "createPullRequest"},
+		{"api search of an owner", "api search/issues?q=user%3Anicodarge+is%3Aopen", "archived"},
+		{"api search of an owner, archived out", "api search/issues?q=user%3Anicodarge+archived%3Afalse", ""},
+		{"api search by a field", "api -X GET search/issues -f q=org:acme", "archived"},
+		{"api search by a field, archived out", "api -X GET search/issues -f q=org:acme~archived:false", ""},
+		{"api search of a repository", "api -X GET search/issues -f q=repo:a/b~is:open", ""},
+		{"api search in a file", "api -X GET search/issues -F q=@missing.txt", "cannot be read"},
+		{"api search with no q", "api search/issues", ""},
+		{"api search of code", "api search/code?q=user%3Aacme", ""},
+
+		// gh pr merge
+		{"merge squash with the sha", "pr merge 5 --squash --match-head-commit abc1234", ""},
+		{"merge -s with a glued sha", "pr merge -s --match-head-commit=0123456789abcdef0123456789abcdef01234567 7", ""},
+		{"merge with --admin", "pr merge 5 --admin --squash --match-head-commit abc1234", ""},
+		{"merge with --auto", "pr merge 5 --auto --squash --match-head-commit abc1234 --delete-branch", ""},
+		{"merge --disable-auto", "pr merge 5 --disable-auto", ""},
+		{"merge help", "pr merge --help", ""},
+		{"merge without --squash", "pr merge 5 --match-head-commit abc1234", "--squash"},
+		{"merge --merge", "pr merge 5 --merge --match-head-commit abc1234", "squash merged"},
+		{"merge -m", "pr merge 5 -m --squash --match-head-commit abc1234", "squash merged"},
+		{"merge --rebase", "pr merge 5 --rebase --match-head-commit abc1234", "squash merged"},
+		{"merge -r", "pr merge 5 -r --match-head-commit abc1234", "squash merged"},
+		{"merge --squash=false", "pr merge 5 --squash=false --match-head-commit abc1234", "--squash"},
+		{"merge without the sha", "pr merge 5 --squash", "--match-head-commit"},
+		{"merge with an empty sha", "pr merge 5 --squash --match-head-commit=", "--match-head-commit"},
+		{"merge with a sha that is not hexadecimal", "pr merge 5 --squash --match-head-commit HEAD", "--match-head-commit"},
+		{"merge with a short sha", "pr merge 5 --squash --match-head-commit abc12", "--match-head-commit"},
+		{"merge with an unknown flag", "pr merge 5 --squash --frobnicate", "not one this shim knows"},
+		{"merge body with an attribution", "pr merge 5 --squash --match-head-commit abc1234 --body-file robot.md", "robot emoji"},
+		{"merge body from a file that is clean", "pr merge 5 --squash --match-head-commit abc1234 -F clean.md", ""},
+		{"merge body from stdin", "pr merge 5 --squash --match-head-commit abc1234 --body-file -", "standard input"},
+		{"merge body text with an attribution", "pr merge 5 --squash --match-head-commit abc1234 --body Co-Authored-By:Claude", "Co-Authored-By"},
+		{"merge body text that is clean", "pr merge 5 --squash --match-head-commit abc1234 --body fixes", ""},
+		{"merge subject with an attribution", "pr merge 5 --squash --match-head-commit abc1234 -t Generated~with~Claude", "assistant attribution"},
+
+		// the text of a pull request
+		{"create with --body", "pr create --title t --body x", "--body"},
+		{"create with -b", "pr create -b x", "--body"},
+		{"create with -bx", "pr create -bx", "--body"},
+		{"create with --body=", "pr create --body=x", "--body"},
+		{"new with --body", "pr new --body x", "--body"},
+		{"create with the robot line", "pr create --body-file robot.md", "robot emoji"},
+		{"create with the footer", "pr create -F created.md", "Generated with"},
+		{"create with the trailer", "pr create --body-file=trailer.md", "Co-Authored-By"},
+		{"create with the address", "pr create --body-file mail.md", "noreply@anthropic.com"},
+		{"create with a body file on stdin", "pr create --body-file -", "standard input"},
+		{"create with a body file that is missing", "pr create --body-file missing.md", "cannot be read"},
+		{"create with a body file that is too large", "pr create --body-file big.md", "too large"},
+		{"create with an attribution in the title", "pr create --title Generated~with~[Claude~Code] -F clean.md", "--title"},
+		{"edit with --body", "pr edit 1 --body x", "--body"},
+		{"edit with -b", "pr edit 1 -b x", "--body"},
+		{"edit with the robot line", "pr edit 1 --body-file robot.md", "robot emoji"},
+		{"edit with a title", "pr edit 1 -t Co-Authored-By:Claude", "--title"},
+		{"edit with a clean body file", "pr edit 1 --body-file clean.md", ""},
+		{"edit labels", "pr edit 1 --add-label x", ""},
+		{"edit with an unknown flag", "pr edit 1 --frobnicate", "not one this shim knows"},
+		{"create help", "pr create --help", ""},
+	}
+	for _, tc := range tests {
+		t.Run(tc.name, func(t *testing.T) {
+			s, _ := ghShim(files, "")
+			got := s.decideGh(splitArgs(tc.args))
+			if tc.refused == "" {
+				if got != "" {
+					t.Fatalf("refused: %s", got)
+				}
+				return
+			}
+			if !strings.Contains(got, tc.refused) {
+				t.Fatalf("got %q, want a refusal containing %q", got, tc.refused)
+			}
+		})
+	}
+}
+
+func TestDecideGhAliases(t *testing.T) {
+	aliases := "co: pr checkout\nprc:\tpr create\nsh: !echo hi\nw: pr view $1\nv: api repos/x/y\nmerge-it: pr merge\n" +
+		"var: $1 view\nsearcher: search issues --owner x\nstatus-me: pr status\nauthtok: auth token\n"
+	tests := []struct {
+		name    string
+		args    string
+		refused string
+	}{
+		{"a harmless alias", "co 5", ""},
+		{"an alias of pr create", "prc --title x", "cannot judge"},
+		{"a shell alias", "sh", ""},
+		{"an alias of pr view with a placeholder", "w 1", "cannot judge"},
+		{"an alias of api", "v", "cannot judge"},
+		{"an alias of pr merge", "merge-it 5", "cannot judge"},
+		{"an alias that starts with a placeholder", "var", "cannot judge"},
+		{"an alias of a search", "searcher", "cannot judge"},
+		{"an alias of pr status", "status-me", "cannot judge"},
+		{"an alias of auth token", "authtok", "cannot judge"},
+		{"a name that is no alias", "frobnicate", ""},
+		{"a built-in command", "repo view", ""},
+	}
+	for _, tc := range tests {
+		t.Run(tc.name, func(t *testing.T) {
+			s, run := ghShim(nil, aliases)
+			got := s.decideGh(splitArgs(tc.args))
+			if (tc.refused == "") != (got == "") || !strings.Contains(got, tc.refused) {
+				t.Fatalf("got %q, want a refusal containing %q", got, tc.refused)
+			}
+			if strings.HasPrefix(tc.args, "repo") && len(run.calls) != 0 {
+				t.Errorf("a built-in command read the aliases: %v", run.calls)
+			}
+		})
+	}
+}
+
+func TestDecideGhRefusesWhenTheAliasesCannotBeRead(t *testing.T) {
+	s := &Shim{Env: []string{"PATH=/nonexistent"}, RealPaths: map[string]string{"gh": "/fake/gh"},
+		Run: func(string, []string, string, ...string) (string, int, error) { return "", 0, errors.New("boom") }}
+	if got := s.decideGh([]string{"frobnicate"}); !strings.Contains(got, "aliases could not be read") {
+		t.Fatalf("got %q", got)
+	}
+	s.Run = func(string, []string, string, ...string) (string, int, error) { return "", 1, nil }
+	if got := s.decideGh([]string{"frobnicate"}); !strings.Contains(got, "aliases could not be read") {
+		t.Fatalf("got %q", got)
+	}
+}
+
+func TestGhCommandWords(t *testing.T) {
+	tests := []struct {
+		name      string
+		args      string
+		n         int
+		wantWords string
+		wantRest  string
+	}{
+		{"plain", "pr create --title x", 2, "pr create", "--title x"},
+		{"flag before", "-R o/r pr view 1", 2, "pr view", "-R o/r 1"},
+		{"flag between", "pr -R o/r view 1", 2, "pr view", "-R o/r 1"},
+		{"glued value", "--repo=o/r pr view", 2, "pr view", "--repo=o/r"},
+		{"an unknown flag takes the next word", "--web pr view", 2, "view", "--web pr"},
+		{"--help does not", "--help pr view", 2, "pr view", "--help"},
+		{"one word", "api repos/o/r -X POST", 1, "api", "repos/o/r -X POST"},
+		{"-- ends the search", "pr -- create", 2, "pr", "-- create"},
+		{"short cluster takes no value", "-abc pr view", 2, "pr view", "-abc"},
+		{"nothing", "", 2, "", ""},
+	}
+	for _, tc := range tests {
+		t.Run(tc.name, func(t *testing.T) {
+			words, rest := ghCommandWords(strings.Fields(tc.args), tc.n)
+			if !slices.Equal(words, strings.Fields(tc.wantWords)) || !slices.Equal(rest, strings.Fields(tc.wantRest)) {
+				t.Fatalf("got %q and %q", words, rest)
+			}
+		})
+	}
+}
+
+func TestParseGhFlags(t *testing.T) {
+	tests := []struct {
+		name    string
+		args    string
+		wantPos string
+		check   func(*ghArgs) bool
+		wantErr bool
+	}{
+		{"long value", "--title x pos", "pos", func(g *ghArgs) bool { v, _ := g.last("title"); return v == "x" }, false},
+		{"long glued", "--title=x", "", func(g *ghArgs) bool { v, _ := g.last("title"); return v == "x" }, false},
+		{"short value", "-t x", "", func(g *ghArgs) bool { v, _ := g.last("title"); return v == "x" }, false},
+		{"short glued", "-tx", "", func(g *ghArgs) bool { v, _ := g.last("title"); return v == "x" }, false},
+		{"short equals", "-t=x", "", func(g *ghArgs) bool { v, _ := g.last("title"); return v == "x" }, false},
+		{"cluster of bools then a value", "-dwt x", "", func(g *ghArgs) bool {
+			d, _, _ := g.boolean("draft")
+			v, _ := g.last("title")
+			return d && v == "x"
+		}, false},
+		{"bool with a value", "--draft=false", "", func(g *ghArgs) bool { d, set, _ := g.boolean("draft"); return !d && set }, false},
+		{"a bool takes no separate value", "--draft false", "false", func(g *ghArgs) bool { d, _, _ := g.boolean("draft"); return d }, false},
+		{"flags after positionals", "pos --title x pos2", "pos pos2", func(g *ghArgs) bool { return len(g.all("title")) == 1 }, false},
+		{"-- ends the flags", "-- --title x", "--title x", func(g *ghArgs) bool { return len(g.flags) == 0 }, false},
+		{"repeated", "--label a --label b", "", func(g *ghArgs) bool { return slices.Equal(g.all("label"), []string{"a", "b"}) }, false},
+		{"missing value", "--title", "", nil, true},
+		{"missing short value", "-t", "", nil, true},
+		{"unknown long", "--nope", "", nil, true},
+		{"unknown short", "-Z", "", nil, true},
+		{"a lone dash is a positional", "-", "-", func(g *ghArgs) bool { return true }, false},
+	}
+	for _, tc := range tests {
+		t.Run(tc.name, func(t *testing.T) {
+			got, err := parseGhFlags(ghPRCreateFlags, strings.Fields(tc.args))
+			if (err != nil) != tc.wantErr {
+				t.Fatalf("error %v, want error %v", err, tc.wantErr)
+			}
+			if tc.wantErr {
+				return
+			}
+			if !slices.Equal(got.positionals, strings.Fields(tc.wantPos)) || !tc.check(got) {
+				t.Fatalf("got %+v", got)
+			}
+		})
+	}
+}
+
+func TestAttribution(t *testing.T) {
+	tests := []struct {
+		name string
+		text string
+		want bool
+	}{
+		{"clean", cleanBody, false},
+		{"the footer", createdBody, true},
+		{"the footer in lower case", "generated with [claude code]", true},
+		{"the footer written by", "Generated by Claude", true},
+		{"the trailer", "Co-authored-by: Claude <x>", true},
+		{"the address", "ping noreply@anthropic.com", true},
+		{"the robot line", "\U0001F916 made it", true},
+		{"the robot line, indented", "text\n   \U0001F916 made it", true},
+		{"a robot mid-line is not the line", "the \U0001F916 robot", false},
+		{"a human co-author", "Co-Authored-By: Alex <a@example.com>", false},
+		{"the word claude", "Claude is mentioned in the docs", false},
+		{"generated with something else", "Generated with protoc", false},
+	}
+	for _, tc := range tests {
+		t.Run(tc.name, func(t *testing.T) {
+			if got := attribution(tc.text) != ""; got != tc.want {
+				t.Fatalf("attribution(%q) found = %v, want %v", tc.text, got, tc.want)
+			}
+		})
+	}
+}

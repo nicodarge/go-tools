@@ -61,6 +61,15 @@ builds:
     goarch: [amd64, arm64]
     flags: [-trimpath]
 
+  - id: claude-git-shim
+    main: ./cmd/claude-git-shim
+    binary: claude-git-shim
+    env:
+      - CGO_ENABLED=0
+    goos: [linux]
+    goarch: [amd64, arm64]
+    flags: [-trimpath]
+
   - id: pr-precheck
     main: ./cmd/pr-precheck
     binary: pr-precheck
