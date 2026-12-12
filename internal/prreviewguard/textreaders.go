@@ -515,3 +515,93 @@ func (k *walker) keepsToStdDescriptors(r *syntax.Redirect) bool {
 	}
 	return true
 }
+
+// textFilters are the programs that read their standard input as text to select, count or split and have no
+// way to run it.
+var textFilters = setOf("grep", "egrep", "fgrep", "cut", "tr", "nl", "wc", "head", "tail", "cat")
+
+var sortFlags = regexp.MustCompile(`^-[nrufbdgiMhRV]+$`)
+
+// filterCommand is true for a command that takes its standard input as text it cannot run: a filter of
+// textFilters, jq, sed and awk with a program that runs nothing, sort with plain flags, and the builtins
+// read, mapfile and readarray without a callback.
+func filterCommand(command []string) bool {
+	if len(command) == 0 || hasDyn(command[0]) || !plainProgram(command[0]) {
+		return false
+	}
+	switch name := baseName(command[0]); {
+	case name == "read":
+		return true
+	case name == "mapfile" || name == "readarray":
+		for _, w := range command[1:] {
+			if w == "--callback" || (strings.HasPrefix(w, "-") && !strings.HasPrefix(w, "--") && strings.Contains(w, "C")) {
+				return false
+			}
+		}
+		return true
+	case name == "sort":
+		for _, w := range command[1:] {
+			if !sortFlags.MatchString(w) {
+				return false
+			}
+		}
+		return true
+	case textFilters[name]:
+		return true
+	}
+	return filterReadsData(command)
+}
+
+// readsAsFilterInput is true when the here-documents and here-strings of s are the standard input of a text
+// filter (filterCommand) or of a `while read` loop, and what it prints reaches no shell and no file: the
+// text is neither a program nor a file that is run later, so a command word or a declaration in it is only
+// text. A loop is judged by its condition, one `read`, and its body, which holds only readers, plain
+// builtins, git and gh.
+func (k *walker) readsAsFilterInput(s *syntax.Stmt, st *state) bool {
+	if k.a.shadowed || (st != nil && (st.gitAlias || st.gitCfg)) {
+		return false
+	}
+	files, ok := k.writtenFiles(s)
+	if !ok || len(files) > 0 || !k.outputStays(s) {
+		return false
+	}
+	switch c := s.Cmd.(type) {
+	case *syntax.CallExpr:
+		for _, assign := range c.Assigns {
+			if assign.Name == nil || (assign.Name.Value != "IFS" && !dataEnvName.MatchString(assign.Name.Value)) {
+				return false
+			}
+		}
+		if len(c.Args) == 0 {
+			return false
+		}
+		words := k.staticWords(c.Args)
+		return filterCommand(words[wrapperLength(words):])
+	case *syntax.WhileClause:
+		if len(c.Cond) != 1 {
+			return false
+		}
+		cond, isCall := c.Cond[0].Cmd.(*syntax.CallExpr)
+		if !isCall || len(cond.Args) == 0 || len(c.Cond[0].Redirs) > 0 {
+			return false
+		}
+		for _, assign := range cond.Assigns {
+			if assign.Name == nil || assign.Name.Value != "IFS" {
+				return false
+			}
+		}
+		if words := k.staticWords(cond.Args); hasDyn(words[0]) || words[0] != "read" {
+			return false
+		}
+		plain := true
+		syntax.Walk(&syntax.File{Stmts: c.Do}, func(n syntax.Node) bool {
+			if call, isCall := n.(*syntax.CallExpr); isCall && len(call.Args) > 0 {
+				name := k.staticWords(call.Args)[0]
+				plain = plain && !hasDyn(name) && plainProgram(name) && (readers[baseName(name)] || plainBuiltins[name] || baseName(name) == "git" || baseName(name) == "gh")
+			}
+			return plain
+		})
+		return plain
+	}
+	return false
+}

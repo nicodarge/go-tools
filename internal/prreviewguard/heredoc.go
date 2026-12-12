@@ -398,6 +398,9 @@ func (k *walker) census() *census {
 			if x.Hdoc != nil {
 				judged[x.Hdoc] = true
 			}
+			if x.Op == syntax.WordHdoc && x.Word != nil {
+				judged[x.Word] = true
+			}
 			c.rewired = c.rewired || !k.keepsToStdDescriptors(x)
 		case *syntax.DeclClause:
 			if len(x.Assigns) > 0 {
@@ -549,6 +552,7 @@ func (k *walker) stdinBodies(s *syntax.Stmt, st *state) {
 	}
 	reading := bodyReading{data: k.readsAsData(s, st), messages: k.takesMessages(s)}
 	reading.program = !reading.data && k.readsAsProgram(s, st)
+	reading.filter = !reading.data && k.readsAsFilterInput(s, st)
 	for _, r := range bodies {
 		k.readAsShell(r, st, reading)
 	}
@@ -557,7 +561,7 @@ func (k *walker) stdinBodies(s *syntax.Stmt, st *state) {
 // bodyReading is what the command that gets a here-document makes of its text: data (the program around
 // it is closed), the program of an interpreter of another language than shell, or what it may be, shell;
 // and whether the command is one a message file can replace the here-document for.
-type bodyReading struct{ data, program, messages bool }
+type bodyReading struct{ data, program, messages, filter bool }
 
 // cannotRead is the refusal for a text that does not parse: a command that takes messages is told to
 // use a file for it, any other to keep the here-document out of a call that mentions a pull request or a
@@ -624,7 +628,7 @@ func (k *walker) readAsShell(r *syntax.Redirect, st *state, reading bodyReading)
 	k.a.prose++
 	defer func() { k.a.prose-- }()
 	wasData, wasOpening := k.a.dataBody, k.a.prCreateMentioned
-	k.a.dataBody, k.a.prCreateMentioned = reading.data, mentionsOpening(hintText(raw))
+	k.a.dataBody, k.a.prCreateMentioned = reading.data || reading.filter, mentionsOpening(hintText(raw))
 	defer func() { k.a.dataBody, k.a.prCreateMentioned = wasData, wasOpening }()
 	k.nested(raw).stmtList(file.Stmts, &inner)
 	for _, e := range k.a.entries {

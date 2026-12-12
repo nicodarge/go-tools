@@ -1418,3 +1418,50 @@ func TestAGateBesideAPullRequestOutsideAHereDocumentBodyAlsoReadsTheBody(t *test
 		"a GIT_CONFIG_ name built by an expansion":         "export GIT_CONFIG_$X=1; gh pr create --fill",
 	}, "@reviewed@", allowed, "")
 }
+
+// TestAHereDocumentBodyTheShellDoesNotRunIsTextBesideAPullRequest pins the everyday commands whose body holds
+// a variable or a declaration-shaped line for a text filter or a data file beside a pull request, and the
+// receivers that may run the body, which the mention of the whole command still judges.
+func TestAHereDocumentBodyTheShellDoesNotRunIsTextBesideAPullRequest(t *testing.T) {
+	fx := bypassFixture(t)
+	everyday := map[string]string{
+		"grep":                          "grep foo <<< \"$Y\"; gh pr create --fill",
+		"grep in a condition":           "if grep -q x <<< \"$OUT\"; then gh pr create --fill; fi",
+		"jq":                            "jq . <<< \"$J\"; gh pr create --fill",
+		"tr":                            "tr a b <<< \"$Y\"; gh pr create --fill",
+		"sed":                           "sed s/a/b/ <<< \"$Y\"; gh pr create --fill",
+		"cat to a file":                 "cat <<< \"$Y\" > f; gh pr create --body-file f",
+		"cat to a file, redirect first": "cat > body.md <<< \"$Y\"; gh pr create --body-file body.md",
+		"read":                          "read -r x <<< \"$Y\"; gh pr create --fill",
+		"read -ra":                      "read -ra x <<< \"$Y\"; gh pr create --fill",
+		"read with IFS":                 "IFS=, read -r a b <<< \"$Y\"; gh pr create --fill",
+		"mapfile":                       "mapfile -t a <<< \"$Y\"; gh pr create --fill",
+		"a while read loop":             "while read -r l; do echo \"$l\"; done <<< \"$LIST\"; gh pr create --fill",
+		"read from a here-document":     "read -r x <<EOF\n$Y\nEOF\ngh pr create --fill",
+		"sort from a here-document":     "sort <<'EOF'\n$CMD x\nEOF\ngh pr create --fill",
+		"cat of a declaration line":     "cat <<'EOF'\nexport $VARS\nEOF\ngh pr create --fill",
+		"a fenced export":               "cat > body.md <<'EOF'\n```\nexport $(cat .env | xargs)\n```\nEOF\ngh pr create --body-file body.md",
+		"a fenced printf":               "cat > body.md <<'EOF'\n```\nprintf $f\n```\nEOF\ngh pr create --body-file body.md",
+		"a fenced read":                 "cat > body.md <<'EOF'\n```\nread $n\n```\nEOF\ngh pr create --body-file body.md",
+		"gh api with the body":          "gh api repos/nicodarge/x/issues -F body=@- <<'EOF'\nexport $VARS\nEOF",
+	}
+	runCases(t, fx, everyday, "@reviewed@", allowed, "")
+	runCases(t, fx, everyday, "@plain@", allowed, "")
+	runCases(t, fx, map[string]string{
+		"bash, a here-string":              "bash <<< \"$Y\"; gh pr create --fill",
+		"sh, a here-string":                "sh <<< \"$Y\"; gh pr create --fill",
+		"source, a here-string":            "source /dev/stdin <<< \"$Y\"; gh pr create --fill",
+		"a dot, a here-string":             ". /dev/stdin <<< \"$Y\"; gh pr create --fill",
+		"eval, a here-string":              "eval <<< \"$Y\"; gh pr create --fill",
+		"a command word built at run time": "$CMD <<< \"$Y\"; gh pr create --fill",
+		"a pipe into bash":                 "cat <<< \"$Y\" | bash; gh pr create --fill",
+		"cat to a file that bash runs":     "cat <<< \"$Y\" > f; bash f; gh pr create --fill",
+		"bash -c of a substituted body":    "bash -c \"$(cat <<EOF\n$Y\nEOF\n)\"; gh pr create --fill",
+		"source of a substituted body":     "source <(cat <<EOF\n$Y\nEOF\n); gh pr create --fill",
+		"a declaration line for bash":      "bash <<'EOF'\nexport $VARS\nEOF\ngh pr create --fill",
+		"a while read loop that runs bash": "while read -r l; do bash; done <<< \"$LIST\"; gh pr create --fill",
+		"mapfile with a callback":          "mapfile -t -C \"$CB\" -c 1 a <<< \"$Y\"; gh pr create --fill",
+		"sort with a compress program":     "sort --compress-program=sh <<< \"$Y\"; gh pr create --fill",
+		"grep piped into bash":             "grep foo <<< \"$Y\" | bash; gh pr create --fill",
+	}, "@reviewed@", refused, "")
+}

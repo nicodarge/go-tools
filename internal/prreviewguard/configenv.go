@@ -351,7 +351,7 @@ func (k *walker) configNamed(name string, st *state, env *envFx) {
 }
 
 func (k *walker) mentionsPushOrPR() bool {
-	return k.a.pushMentioned || k.a.prCreateMentioned || k.a.openingMentioned
+	return k.a.pushMentioned || k.a.prCreateMentioned || (k.a.openingMentioned && !k.a.dataBody)
 }
 
 // dynDeclaredName is true for a declaration operand that may name any variable: a word built at run time
