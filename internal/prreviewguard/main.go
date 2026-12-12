@@ -125,7 +125,7 @@ func Run(stdin io.Reader, stdout, stderr io.Writer, env []string, cwd string) (c
 		return refuse(stderr, "the call carries no command.")
 	}
 	if len(command) > maxCommandBytes {
-		return refuse(stderr, fmt.Sprintf("the command is %d bytes, which exceeds the %d the guard reads; split it into smaller commands or write its text to a file.", len(command), maxCommandBytes))
+		return refuse(stderr, fmt.Sprintf("the command is %d bytes, which exceeds the %d bytes the guard reads; split it into smaller commands or write its text to a file.", len(command), maxCommandBytes))
 	}
 	if !mentions(command) {
 		return exitAllowed

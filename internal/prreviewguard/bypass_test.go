@@ -590,7 +590,7 @@ func TestAPrivateUseRuneIsRefusedWhereTheGuardWouldReadIt(t *testing.T) {
 func TestMoreWordsBuiltAtRunTimeThanTheTableHoldsAreRefused(t *testing.T) {
 	fx := bypassFixture(t)
 	limit := dynLimit - 1
-	words := func(count int) string { return strings.Repeat("$'\\x41' ", count) }
+	words := func(count int) string { return strings.Repeat("$'\\t' ", count) }
 	over, under := map[string]string{}, map[string]string{}
 	for name, tail := range map[string]string{
 		"bash -c":               "bash -c $'git push\\x20--no-verify'",
