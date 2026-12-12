@@ -2,7 +2,6 @@ package prreviewguard
 
 import (
 	"fmt"
-	"runtime"
 	"strings"
 	"time"
 
@@ -13,7 +12,6 @@ const (
 	maxSteps   = 400000
 	maxDepth   = 64
 	maxEntries = 128
-	maxHeap    = 1 << 30
 )
 
 // unreadable is the panic value of a command the guard cannot resolve: a refusal, not a crash.
@@ -287,13 +285,6 @@ func (k *walker) tick() {
 	}
 	if k.a.steps%256 == 0 && time.Now().After(k.a.deadline) {
 		giveUp("%s", errDeadline)
-	}
-	if k.a.steps%4096 == 0 {
-		var memory runtime.MemStats
-		runtime.ReadMemStats(&memory)
-		if memory.HeapAlloc > maxHeap {
-			giveUp("the command takes too much memory to read")
-		}
 	}
 }
 

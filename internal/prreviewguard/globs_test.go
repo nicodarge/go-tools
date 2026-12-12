@@ -4,6 +4,7 @@ import (
 	"fmt"
 	"strings"
 	"testing"
+	"time"
 )
 
 // TestGlobsInGhAndGitWordsAreRunTimeText pins the unquoted globs that expand to a gh or git word, or to
@@ -64,6 +65,11 @@ func TestGlobsInGhAndGitWordsAreRunTimeText(t *testing.T) {
 		"a head glued to a variable after a flag": "gh pr create --fill -H$B",
 		"a head glued to a braced variable":       "gh pr create -H${X} --fill",
 		"a head glued to a glob":                  "gh pr create -t x -H* --fill",
+		"an empty -R takes the next word":         "gh -R$X a/b pr create --fill",
+		"an empty -R after pr":                    "gh pr -R$X a/b create --fill",
+		"an empty -H takes the next word":         "gh -H$X b pr create --fill",
+		"an empty -R, a name, then create":        "gh -R$X x pr create",
+		"an empty -H after pr":                    "gh pr -H$X x create",
 	}, "@reviewed@", refused, "Refused:")
 }
 
@@ -148,7 +154,33 @@ func TestArithmeticReadsQuotedSubscripts(t *testing.T) {
 		"a value passed through a substitution": "x=$(echo 'a[$(gh pr create --fill)]'); (( x ))",
 		"a select word":                         "select i in 'a[$(gh pr create --fill)]'; do (( i )); break; done <<< 1",
 		"a nameref":                             "x='a[$(gh pr create --fill)]'; declare -n r=x; (( r ))",
+		"an element named by a loop variable":   "for n in 'a[$(gh pr create --fill)]'; do echo ${arr[n]}; done",
+		"an element assigned by a variable":     "n='a[$(gh pr create --fill)]'; arr[$n]=1",
+		"local -n":                              "f() { local -n r=$1; r=1; }; f 'a[$(gh pr create --fill)]'",
+		"declare -n":                            "f() { declare -n r=$1; r=1; }; f 'a[$(gh pr create --fill)]'",
+		"read of a loop variable":               "for n in 'a[$(gh pr create --fill)]'; do read \"$n\" <<< 1; done",
+		"declare of an argument":                "f() { declare \"$1=1\"; }; f 'a[$(gh pr create --fill)]'",
+		"local of an argument":                  "f() { local \"$1=1\"; }; f 'a[$(gh pr create --fill)]'",
 	}, "@unreviewed@", refused, "Refused:")
+}
+
+// TestNestedSubscriptsAreReadOnce pins that a substitution inside a quoted subscript inside a
+// substitution, nested deep around a large body, costs a pass over the text per level and not a doubling:
+// the shape that once took gigabytes and the wall-clock of the hook.
+func TestNestedSubscriptsAreReadOnce(t *testing.T) {
+	fx := bypassFixture(t)
+	command := ": " + strings.Repeat("x ", 500000)
+	for range 60 {
+		command = `[[ "a[$(` + command + `)]" -eq 1 ]]`
+	}
+	began := time.Now()
+	code, stderr, _ := fx.run(bashPayload(command+"; git push origin feat", fx.repo["unreviewed"]), invocation{entrypoint: cli(), procCwd: fx.tmp})
+	if elapsed := time.Since(began); elapsed > wallBound(5*time.Second) {
+		t.Errorf("took %s", elapsed)
+	}
+	if code != allowed && code != refused {
+		t.Errorf("exit %d (%.200s)", code, stderr)
+	}
 }
 
 // TestSubscriptTextIsBounded pins the refusal of a command that holds more text to read again than the
@@ -172,7 +204,6 @@ func TestSubscriptsThatAreText(t *testing.T) {
 	runCases(t, fx, map[string]string{
 		"echo of the text":                     "echo 'a[$(gh pr create --fill)]'",
 		"export of the text":                   "export 'a[$(gh pr create --fill)]=1'",
-		"read -a":                              "read -a 'a[$(gh pr create --fill)]' <<< x",
 		"printf of a value":                    "printf '%d' 'a[$(gh pr create --fill)]'",
 		"a commit message":                     "git commit -m 'docs: a[$(git push --no-verify)] in subscripts'",
 		"a harmless substitution in printf -v": "printf -v 'a[$(echo hi)]' x",

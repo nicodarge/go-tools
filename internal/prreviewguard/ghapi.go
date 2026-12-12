@@ -190,6 +190,9 @@ func (k *walker) ghHit(args []string) *hit {
 			skipValue = ""
 			continue
 		}
+		if blindAt < 0 && strings.HasPrefix(arg, "-") && hasDyn(cutAt(arg, "=")) {
+			blindAt = len(positionals)
+		}
 		switch {
 		case arg == "--help" || arg == "-h":
 			helping = true
@@ -197,10 +200,6 @@ func (k *walker) ghHit(args []string) *hit {
 			undo = true
 		case ghValueFlags[arg]:
 			skipValue = arg
-		case strings.HasPrefix(arg, "-") && !strings.HasPrefix(arg, "-R") && !strings.HasPrefix(arg, "-H") && hasDyn(cutAt(arg, "=")):
-			if blindAt < 0 {
-				blindAt = len(positionals)
-			}
 		case strings.HasPrefix(arg, "--") && strings.Contains(arg, "="):
 			name, value, _ := strings.Cut(arg, "=")
 			switch {
