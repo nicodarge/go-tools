@@ -149,6 +149,7 @@ type analysis struct {
 	depth             int
 	prose             int
 	dataBody          bool
+	storedBody        bool
 	shadowed          bool
 	shadowedNames     bool
 	shadowNames       map[string]bool
@@ -968,9 +969,10 @@ func (k *walker) decl(c *syntax.DeclClause, st *state) {
 
 // markdownBullet is true for a line of the here-document body of a command that takes it as data that
 // starts with a lone `*` and goes on: a list item, read like a `-` item, not a command name made of the
-// files the glob expands to. In a body a shell may run, `*` stays a glob.
+// files the glob expands to. In a body a shell may run, or one a text filter such as cat prints, `*`
+// stays a glob.
 func (k *walker) markdownBullet(args []*syntax.Word) bool {
-	if k.a.prose == 0 || !k.a.dataBody || len(args) < 2 || len(args[0].Parts) != 1 {
+	if k.a.prose == 0 || !k.a.storedBody || len(args) < 2 || len(args[0].Parts) != 1 {
 		return false
 	}
 	lit, ok := args[0].Parts[0].(*syntax.Lit)

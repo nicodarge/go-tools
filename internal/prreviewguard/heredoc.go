@@ -704,9 +704,9 @@ func (k *walker) readAsShell(r *syntax.Redirect, st *state, reading bodyReading)
 	inner.piped = false
 	k.a.prose++
 	defer func() { k.a.prose-- }()
-	wasData, wasOpening := k.a.dataBody, k.a.prCreateMentioned
-	k.a.dataBody, k.a.prCreateMentioned = reading.data || reading.filter, mentionsOpening(hintText(raw))
-	defer func() { k.a.dataBody, k.a.prCreateMentioned = wasData, wasOpening }()
+	wasData, wasStored, wasOpening := k.a.dataBody, k.a.storedBody, k.a.prCreateMentioned
+	k.a.dataBody, k.a.storedBody, k.a.prCreateMentioned = reading.data || reading.filter, reading.data, mentionsOpening(hintText(raw))
+	defer func() { k.a.dataBody, k.a.storedBody, k.a.prCreateMentioned = wasData, wasStored, wasOpening }()
 	k.nested(raw).stmtList(file.Stmts, &inner)
 	for _, e := range k.a.entries {
 		if !keys[entryKey(e.hit, e.cwd, e.cwdKnown)] {
