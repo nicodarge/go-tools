@@ -261,9 +261,12 @@ func (r *runner) analyze(command, sessionCwd string) (entries []entry, reason st
 	a.constVars = root.constants(file)
 	masked := hintText(root.heredocMasked(command, file))
 	a.evaluator = evaluators.MatchString(command)
-	a.pushMentioned = pushHint(masked) || globSpelledAmong(masked, pushWords, true)
+	a.prompted = promptTransform.MatchString(command)
+	a.nullglob = wordNullglob.MatchString(command)
+	extGlob := extGlobSpelling.MatchString(command)
+	a.pushMentioned = pushHint(masked) || globSpelledAmong(masked, pushWords, true) || extGlob
 	a.prCreateMentioned = mentionsOpening(masked) || globSpelledAmong(masked, openingWords, true) ||
-		(wordPullReq.MatchString(masked) && globSpelledNarrow(masked))
+		(wordPullReq.MatchString(masked) && globSpelledNarrow(masked)) || extGlob
 	st := state{cwd: sessionCwd, cwdKnown: true}
 	root.stmtList(file.Stmts, &st)
 	return a.entries, "", false

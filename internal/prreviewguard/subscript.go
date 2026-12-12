@@ -12,6 +12,10 @@ import (
 // it even when the text came from a single-quoted word.
 var substitutedSubscript = regexp.MustCompile("(?s)\\[.*(?:\\$\\(|`)")
 
+// promptTransform is the `@P` transformation, which expands the prompt escapes and the substitutions of
+// the value it is applied to.
+var promptTransform = regexp.MustCompile(`\$\{[^}]*@P\}`)
+
 // maxSubscriptBytes bounds the text of subscripts one command has read again.
 const maxSubscriptBytes = 256 << 10
 
@@ -25,8 +29,10 @@ type subscriptKey struct {
 // runs the substitution a variable, an argument or a quoted word carries into it: an arithmetic command or
 // expansion, `let`, a comparison, `-v`, a slice, an array element named by a variable (`${arr[n]}`,
 // `arr[$n]=1`), `read` and a declaration that takes its name from an argument (`declare "$1=1"`,
-// `local -n`, `export "$n=1"`).
-var evaluators = regexp.MustCompile(`\(\(|\$\[|\blet\b|\s-(?:eq|ne|lt|le|gt|ge)\b|\s-v\b|\$\{[^}]*:[^-=?+}]|\$\{[!#]?\w+\[|(?:^|[\s;&|(])\w+\[[^\]\n]*\]\+?=|\bread\b|\b(?:declare|local|typeset)\s+-\w*n|\b(?:declare|local|typeset|export)\s+(?:-\S+\s+)*"?\$`)
+// `local -n`, `export "$n=1"`), an integer variable (`declare -i x; x=$v`), an indirect expansion
+// (`${!v}`) and the `@P` transformation, which runs the substitutions in the text of any word, with or
+// without a subscript (promptTransform).
+var evaluators = regexp.MustCompile(`\(\(|\$\[|\blet\b|\s-(?:eq|ne|lt|le|gt|ge)\b|\s-v\b|\$\{[^}]*:[^-=?+}]|\$\{[!#]?\w+\[|(?:^|[\s;&|(])\w+\[[^\]\n]*\]\+?=|\bread\b|\b(?:declare|local|typeset)\s+(?:-\S+\s+)*-\w*[in]|\$\{![^}*@]*\}|\$\{[^}]*@P\}|\b(?:declare|local|typeset|export)\s+(?:-\S+\s+)*"?\$`)
 
 // subscript reads text that bash evaluates as an arithmetic expression when it is a name with a
 // subscript (`a[$(cmd)]`): the substitutions in it run in a subshell started from st. named is true
@@ -136,7 +142,13 @@ func (k *walker) subscriptWord(w *syntax.Word, st *state) {
 		return
 	}
 	source := k.slice(w)
-	if strings.Contains(source, "[") && (strings.Contains(source, "$(") || strings.ContainsAny(source, "`\\") || strings.Contains(source, "$'")) {
+	if !strings.Contains(source, "$(") && !strings.ContainsAny(source, "`\\") && !strings.Contains(source, "$'") {
+		return
+	}
+	switch {
+	case k.a.prompted:
+		k.subscript(k.a.opaque(k.word(w)), true, st)
+	case strings.Contains(source, "["):
 		k.subscript(k.a.opaque(k.word(w)), false, st)
 	}
 }

@@ -176,6 +176,9 @@ func mentions(command string) bool {
 	if globSpelledNarrow(flat) {
 		return true
 	}
+	if extGlobSpelling.MatchString(command) && (wordGit.MatchString(flat) || wordGH.MatchString(flat) || wordHub.MatchString(flat)) {
+		return true
+	}
 	if !pushHint(flat) {
 		return false
 	}
@@ -312,6 +315,12 @@ func globSpelled(flat string) bool {
 func globSpelledNarrow(flat string) bool {
 	return globSpelledAmong(flat, triggerWords, true)
 }
+
+// extGlobSpelling is the start of an extended pattern (`!(x)`, `@(x|y)`), which may match any word.
+var extGlobSpelling = regexp.MustCompile(`[?*+@!]\(`)
+
+// wordNullglob is the option that makes a glob with no match vanish from the arguments.
+var wordNullglob = regexp.MustCompile(`\bnullglob\b`)
 
 // pushWords and openingWords are the triggerWords a push around the hooks and a pull request spell.
 var (

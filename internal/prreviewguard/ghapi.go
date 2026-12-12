@@ -224,7 +224,8 @@ func (k *walker) ghHit(args []string) *hit {
 		giveUp("a flag at the end of the command is missing its value")
 	}
 	if blindAt >= 0 && slices.ContainsFunc(positionals[blindAt:], func(word string) bool { return ghSubcommands[word] }) {
-		giveUp("a gh option built at run time may take the next word as its value, which hides the subcommand")
+		panic(unreadable{reason: "a gh option built at run time may take the next word as its value, which hides the subcommand; " +
+			"quote the value (`-R \"$repo\"`) so it stays one word.", heredoc: true})
 	}
 	if len(positionals) == 0 {
 		return nil

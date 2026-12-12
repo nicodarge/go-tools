@@ -77,7 +77,29 @@ func TestGlobsInGhAndGitWordsAreRunTimeText(t *testing.T) {
 		"an empty -C value in a push":             "git -C $E /x push --no-verify origin feat",
 		"an empty --git-dir value in a push":      "git --git-dir $E /x push --no-verify origin feat",
 		"an empty -c value in a push":             "git -c $E x push --no-verify",
+		"an empty -R value from a quoted $@":      `gh -R "$@" a/b pr create --fill`,
+		"an empty -R value from a quoted array":   `gh -R "${E[@]}" a/b pr create --fill`,
+		"an empty -R value from a quoted slice":   `gh -R "${@:2}" a/b pr create --fill`,
+		"an empty -R value from an array slice":   `gh -R "${E[@]:1}" a/b pr create --fill`,
+		"an empty -R value after pr, quoted $@":   `gh pr -R "$@" a/b create --fill`,
+		"an empty -C value from a quoted $@":      `git -C "$@" /x push --no-verify origin feat`,
+		"an empty -C value from a quoted array":   `git -C "${E[@]}" /x push --no-verify origin feat`,
+		"an empty -C value from the array keys":   `git -C "${!E[@]}" /x push --no-verify origin feat`,
+		"an empty -C value from the names":        `git -C "${!P@}" /x push --no-verify origin feat`,
+		"an empty -c value from a quoted $@":      `git -c "$@" x push --no-verify origin feat`,
+		"an extended pattern as the pr verb":      "shopt -s extglob\ngh pr !(zzz) --fill",
+		"an extended pattern as the subcommand":   "shopt -s extglob\ngh !(zzz) create --fill",
+		"an extended pattern naming create":       "shopt -s extglob\ngh pr @(create|zzz) --fill",
+		"an extended pattern as a push argument":  "shopt -s extglob\ngit push --no-verify !(zzz) feat",
+		"an extended pattern as the git command":  "shopt -s extglob\ngit !(zzz) --no-verify origin feat",
+		"an extended pattern after -C":            "shopt -s extglob\ngit -C /x !(zzz) origin feat",
+		"a -C glob that vanishes under nullglob":  "shopt -s nullglob\ngit -C /x/*zz a/b push --no-verify origin feat",
+		"a -R glob that vanishes under nullglob":  "shopt -s nullglob\ngh -R *zz a/b pr create --fill",
 	}, "@reviewed@", refused, "Refused:")
+	runCases(t, fx, map[string]string{
+		"a blind gh option names the quoting":  "gh -R $X a/b pr list",
+		"a blind git option names the quoting": "git -C $X /x push origin feat",
+	}, "@reviewed@", refused, "quote the value")
 }
 
 // TestEverydayGlobsStayAllowed pins the globs that cannot spell a gh or git word, or that follow a
@@ -103,6 +125,20 @@ func TestEverydayGlobsStayAllowed(t *testing.T) {
 		"two globs after make":                 "make *est *est",
 		"two prefixes after cp":                "cp pu* ne* /tmp/d",
 		"git with an option built at run time": "git -$X status",
+		"a quoted $* is one word":              `gh -R "$*" pr list`,
+		"a quoted array joined is one word":    `git -C "${E[*]}" /x log`,
+		"a quoted length is one word":          `git -C "${#E[@]}" /x log`,
+		"a quoted $@ glued to text":            `git -C ".$@" /x log`,
+		"an integer variable":                  "declare -i n=3; git log -n $n",
+		"an integer variable with flags":       "declare -ir n=3; git log -n $n",
+		"the names with a prefix":              "echo ${!prefix*}; git log",
+		"the keys of an array":                 `echo "${!arr[@]}"; git log`,
+		"an extended pattern in ls":            "shopt -s extglob\nls !(zzz)",
+		"an extended pattern in rm":            "shopt -s extglob\nrm -f !(keep)",
+		"an extended pattern in git add":       "shopt -s extglob\ngit add !(zzz)",
+		"a glob in ls under nullglob":          "shopt -s nullglob\nls *.zzz",
+		"a glob in git add under nullglob":     "shopt -s nullglob\ngit add *.zzz",
+		"a glob -C value without nullglob":     "git -C /x/*zz a/b log",
 	}, "@unreviewed@", allowed, "")
 }
 
@@ -174,6 +210,18 @@ func TestArithmeticReadsQuotedSubscripts(t *testing.T) {
 		"an element named by all arguments":              "f() { echo ${arr[$*]}; }; f 'a[$(gh pr create --fill)]'",
 		"an element named by a sum":                      "for n in 'a[$(gh pr create --fill)]'; do echo ${arr[n+0]}; done",
 		"an element assigned by a sum":                   "for n in 'a[$(gh pr create --fill)]'; do arr[n+0]=1; done",
+		"an integer variable assigned a variable":        "declare -i x; v='a[$(gh pr create --fill)]'; x=$v",
+		"an integer variable, typeset, quoted":           "typeset -i y; v='a[$(gh pr create --fill)]'; y=\"$v\"",
+		"an integer variable with a value":               "v='a[$(gh pr create --fill)]'; declare -i x=$v",
+		"an integer variable appended to":                "v='a[$(gh pr create --fill)]'; declare -i y=1; y+=$v",
+		"an integer variable assigned a braced variable": "declare -i y; v='a[$(gh pr create --fill)]'; y=${v}",
+		"an integer variable with another flag first":    "declare -x -i y; v='a[$(gh pr create --fill)]'; y=$v",
+		"an integer variable local to a function":        "f() { local -i y; y=$1; }; f 'a[$(gh pr create --fill)]'",
+		"an integer variable and an eval":                "declare -i y; v='a[$(gh pr create --fill)]'; eval y=$v",
+		"an indirect expansion":                          "v='a[$(gh pr create --fill)]'; echo ${!v}",
+		"an indirect expansion, quoted":                  "v='a[$(gh pr create --fill)]'; echo \"${!v}\"",
+		"the @P transformation":                          "v='$(gh pr create --fill)'; echo ${v@P}",
+		"the @P transformation, quoted":                  "v='$(gh pr create --fill)'; echo \"${v@P}\"",
 	}, "@unreviewed@", refused, "Refused:")
 }
 

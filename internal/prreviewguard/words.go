@@ -71,8 +71,27 @@ func (a *analysis) addDyn(raw string) string {
 	return string(dynRune(index))
 }
 
+// spreadsAtEmpty is true for an expansion that becomes one word per element even inside double quotes
+// (`"$@"`, `"${arr[@]}"`, `"${@:2}"`, `"${!arr[@]}"`, `"${!prefix@}"`), so none when there is no element.
+// `"$*"` and `"${arr[*]}"` stay one word.
+func spreadsAtEmpty(p *syntax.ParamExp) bool {
+	if p.Length {
+		return false
+	}
+	if p.Names == syntax.NamesPrefixWords || (p.Param != nil && p.Param.Value == "@") {
+		return true
+	}
+	index, ok := p.Index.(*syntax.Word)
+	if !ok || len(index.Parts) != 1 {
+		return false
+	}
+	lit, ok := index.Parts[0].(*syntax.Lit)
+	return ok && lit.Value == "@"
+}
+
 // addVanishing is addDyn for a parameter or a command substitution; one outside quotes expands to
-// no word at all when it is empty, which moves the next word up (see mayVanish).
+// no word at all when it is empty, and so does `"$@"` with no argument, which moves the next word up
+// (see mayVanish).
 func (a *analysis) addVanishing(raw string, quoted bool) string {
 	marker := a.addDyn(raw)
 	if !quoted {
@@ -87,10 +106,14 @@ func (a *analysis) addVanishing(raw string, quoted bool) string {
 }
 
 // mayVanish is true for a word made only of expansions outside quotes: it is no word when they are all
-// empty, so the word after it takes its place, as the value of an option before it.
+// empty, so the word after it takes its place, as the value of an option before it. With nullglob, a word
+// with a glob in it is no word either when nothing matches.
 func (a *analysis) mayVanish(word string) bool {
 	if word == "" {
 		return false
+	}
+	if a.nullglob && strings.IndexFunc(word, func(r rune) bool { return a.globRunes[r] }) >= 0 {
+		return true
 	}
 	for _, r := range word {
 		if !a.vanishing[r] {
@@ -375,7 +398,7 @@ func (k *walker) writeParts(sb *strings.Builder, parts []syntax.WordPart, quoted
 			if value, ok := k.knownValue(p); ok {
 				sb.WriteString(value)
 			} else {
-				sb.WriteString(k.a.addVanishing(k.slice(part), quoted))
+				sb.WriteString(k.a.addVanishing(k.slice(part), quoted && !spreadsAtEmpty(p)))
 			}
 		case *syntax.CmdSubst:
 			sb.WriteString(k.a.addVanishing(k.slice(part), quoted))
@@ -385,7 +408,7 @@ func (k *walker) writeParts(sb *strings.Builder, parts []syntax.WordPart, quoted
 	}
 }
 
-// globbed reports an unquoted `*`, `?` or `[` in the word: the file names it expands to are unknown.
+// globbed reports an unquoted `*`, `?` or `[`, or an extended pattern (`!(x)`, `@(x|y)`), in the word: the file names it expands to are unknown.
 // A lone `[` is the test command, not a bracket expression.
 func globbed(w *syntax.Word) bool {
 	if len(w.Parts) == 1 {
@@ -394,7 +417,12 @@ func globbed(w *syntax.Word) bool {
 		}
 	}
 	for _, part := range w.Parts {
-		if lit, ok := part.(*syntax.Lit); ok && strings.ContainsAny(lit.Value, "*?[") {
+		switch p := part.(type) {
+		case *syntax.Lit:
+			if strings.ContainsAny(p.Value, "*?[") {
+				return true
+			}
+		case *syntax.ExtGlob:
 			return true
 		}
 	}

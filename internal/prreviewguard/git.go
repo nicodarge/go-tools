@@ -189,7 +189,8 @@ func (k *walker) gitHit(args []string, st *state, env *envFx) (h *hit, cwd strin
 	if blindAt >= 0 && slices.ContainsFunc(args[blindAt+1:], func(word string) bool {
 		return word == "push" || word == "send-pack" || word == "config" || hasDyn(word)
 	}) {
-		reasons = append(reasons, "a git option built at run time may take the next word as its value, which hides a push")
+		reasons = append(reasons, "a git option built at run time may take the next word as its value, which hides a push; "+
+			"quote the value (`-C \"$dir\"`) so it stays one word")
 	}
 	if redirected || env.gitDir || st.gitDir {
 		cwd, cwdKnown = "", false

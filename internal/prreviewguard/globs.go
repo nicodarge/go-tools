@@ -136,6 +136,10 @@ func (k *walker) globWord(w *syntax.Word) string {
 		}
 	}
 	for index, part := range w.Parts {
+		if _, ok := part.(*syntax.ExtGlob); ok {
+			run.WriteString(k.slice(part))
+			continue
+		}
 		lit, ok := part.(*syntax.Lit)
 		if !ok || braceExpansion.MatchString(lit.Value) {
 			flushRun()
@@ -164,7 +168,9 @@ func (k *walker) globWord(w *syntax.Word) string {
 // markGlobs rewrites the words of a call that carry an unquoted glob the shell may expand to something
 // the guard decides on, so each reads as built at run time. A glob that cannot spell any of them
 // (`*.go`, `src/*`) is left as written, and so is one after a command whose arguments are text
-// (`sudo rm *`) when no gh or git comes first. It reports whether it marked a word.
+// (`sudo rm *`) when no gh or git comes first. With nullglob set in the command, every glob in a call
+// that has gh or git is marked: one with no match is no word, and the next word moves up. It reports
+// whether it marked a word.
 func (k *walker) markGlobs(args []*syntax.Word, words []string) (marked bool) {
 	isGit := func(word string) bool {
 		name := baseName(word)
@@ -187,7 +193,7 @@ func (k *walker) markGlobs(args []*syntax.Word, words []string) (marked bool) {
 		}
 	}
 	for index := 1; index < stop; index++ {
-		if !globbed(args[index]) || !globSpells(args[index], ghCall) {
+		if !globbed(args[index]) || !(globSpells(args[index], ghCall) || (k.a.nullglob && gitLike)) {
 			continue
 		}
 		if !gitLike && strings.Trim(globPattern(args[index]), "*?[]!^") == "" {

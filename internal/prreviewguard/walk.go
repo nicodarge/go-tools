@@ -15,7 +15,8 @@ const (
 )
 
 // unreadable is the panic value of a command the guard cannot resolve: a refusal, not a crash.
-// heredoc marks a reason that is a whole refusal about a here-document, to be told as it is.
+// heredoc marks a reason that is a whole refusal (about a here-document, or a gh option that may hide its
+// subcommand), to be told as it is.
 type unreadable struct {
 	reason  string
 	heredoc bool
@@ -106,6 +107,8 @@ type analysis struct {
 	subscripted       map[subscriptKey]bool
 	subscriptBytes    int
 	evaluator         bool
+	prompted          bool
+	nullglob          bool
 	globRunes         map[rune]bool
 	vanishing         map[rune]bool
 }
