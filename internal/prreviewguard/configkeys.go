@@ -553,30 +553,50 @@ func writesHome(text string) bool {
 	if homePreStep.MatchString(text) {
 		return true
 	}
-	for _, loc := range homeName.FindAllStringIndex(text, -1) {
+	names := homeName.FindAllStringIndex(text, -1)
+	if len(names) == 0 {
+		return false
+	}
+	var closes []int32
+	for _, loc := range names {
 		rest := text[loc[1]:]
 		if strings.HasPrefix(rest, "[") {
-			depth, closed := 0, false
-			for position := 0; position < len(rest) && !closed; position++ {
-				switch rest[position] {
-				case '[':
-					depth++
-				case ']':
-					depth--
-					if depth == 0 {
-						rest, closed = rest[position+1:], true
-					}
-				}
+			if closes == nil {
+				closes = matchBrackets(text)
 			}
-			if !closed {
+			close := closes[loc[1]]
+			if close < 0 {
 				return true
 			}
+			rest = text[close+1:]
 		}
 		if assignmentOp.MatchString(rest) {
 			return true
 		}
 	}
 	return false
+}
+
+// matchBrackets gives, for each `[` of the text, the position of the `]` that closes it, or -1, in one
+// pass; the other positions hold -1.
+func matchBrackets(text string) []int32 {
+	closes := make([]int32, len(text))
+	for position := range closes {
+		closes[position] = -1
+	}
+	var open []int32
+	for position := 0; position < len(text); position++ {
+		switch text[position] {
+		case '[':
+			open = append(open, int32(position))
+		case ']':
+			if len(open) > 0 {
+				closes[open[len(open)-1]] = int32(position)
+				open = open[:len(open)-1]
+			}
+		}
+	}
+	return closes
 }
 
 // skipWrapperOptions is the index after the options `--` and `-p` (repeated, `-pp`) that `builtin` and

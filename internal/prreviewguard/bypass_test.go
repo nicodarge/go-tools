@@ -1343,6 +1343,7 @@ func TestATrapIsReadThroughAnyChainOfBuiltinAndCommand(t *testing.T) {
 		"a sourced script":        "printf \"trap '%s' EXIT\\n\" 'git push origin feat' > t.sh; . ./t.sh; HOME=@tmp@",
 		"a sourced script, spelt": "printf \"trap '%s' EXIT\\n\" 'git push origin feat' > t.sh; source ./t.sh; HOME=@tmp@",
 		"a shell run on a file":   "printf \"trap '%s' EXIT\\n\" 'git push origin feat' > t.sh; bash t.sh; HOME=@tmp@",
+		"a path behind env":       "printf \"trap '%s' EXIT\\n\" 'git push origin feat' > t.sh; env ./t.sh; HOME=@tmp@",
 	}, "@plain@", refused, "cannot determine")
 	runCases(t, fx, map[string]string{
 		"a command of another":    "command ls; HOME=@tmp@ git status; git push origin feat",
@@ -1568,6 +1569,17 @@ func TestAWriteOfTheHomeIsReadAcrossLinesInAnyWrapperAndInAnyShell(t *testing.T)
 		"a shell behind nice":             "printf 'unset HOME\\n' > f; nice bash f; git push origin feat",
 		"a shell behind setsid":           "printf 'unset HOME\\n' > f; setsid -w bash f; git push origin feat",
 		"a shell behind exec":             "printf 'unset HOME\\n' > f; exec sh f; git push origin feat",
+		"a path behind env":               "printf 'unset HOME\\n' > f; chmod +x f; env ./f; git push origin feat",
+		"a path behind command":           "printf 'unset HOME\\n' > f; chmod +x f; command ./f; git push origin feat",
+		"a path behind -p":                "printf 'unset HOME\\n' > f; chmod +x f; command -p ./f; git push origin feat",
+		"a path behind a chain":           "printf 'unset HOME\\n' > f; chmod +x f; builtin command ./f; git push origin feat",
+		"a path behind nohup":             "printf 'unset HOME\\n' > t.sh; chmod +x t.sh; nohup ./t.sh; git push origin feat",
+		"a path behind timeout":           "printf 'unset HOME\\n' > t.sh; chmod +x t.sh; timeout 9 ./t.sh; git push origin feat",
+		"a path behind nice":              "printf 'unset HOME\\n' > t.sh; chmod +x t.sh; nice ./t.sh; git push origin feat",
+		"a path behind setsid":            "printf 'unset HOME\\n' > t.sh; chmod +x t.sh; setsid -w ./t.sh; git push origin feat",
+		"a path behind exec":              "printf 'unset HOME\\n' > t.sh; chmod +x t.sh; exec ./t.sh; git push origin feat",
+		"a path behind sudo":              "printf 'unset HOME\\n' > t.sh; chmod +x t.sh; sudo -n ./t.sh; git push origin feat",
+		"a path behind xargs":             "printf 'unset HOME\\n' > t.sh; chmod +x t.sh; xargs ./t.sh < /dev/null; git push origin feat",
 		"a shell behind xargs":            "printf 'unset HOME\\n' > f; xargs -a f -0 sh -c; git push origin feat",
 	}, "@unreviewed@", refused, "")
 	runCases(t, fx, map[string]string{
@@ -1577,6 +1589,7 @@ func TestAWriteOfTheHomeIsReadAcrossLinesInAnyWrapperAndInAnyShell(t *testing.T)
 		"a script, no HOME":            "bash build.sh; git push origin feat",
 		"a program by its path":        "./scripts/test.sh; git push origin feat",
 		"a sourced script":             "source venv/bin/activate; git push origin feat",
+		"a path behind env, no HOME":   "env ./build.sh; git push origin feat",
 		"a shell behind env, no HOME":  "env bash build.sh; git push origin feat",
 	}, "@unreviewed@", allowed, "")
 }

@@ -438,6 +438,7 @@ func (k *walker) wrapper(words []string, env *envFx, st *state) {
 	resets, preserves, viaXargs := resetters[first], false, first == "xargs"
 	chdir, skip := false, false
 	shellAt := -1
+	wrapsFile := false
 	reset := func() {
 		if resets && !preserves {
 			env.clear = true
@@ -474,6 +475,9 @@ func (k *walker) wrapper(words []string, env *envFx, st *state) {
 		}
 		if shells[tool] && shellAt < 0 {
 			shellAt = position
+		}
+		if !hasDyn(word) && runsFile(word) {
+			wrapsFile = true
 		}
 		if resetters[tool] {
 			resets = true
@@ -538,7 +542,7 @@ func (k *walker) wrapper(words []string, env *envFx, st *state) {
 			k.script(text, inherit(st, env, chdir))
 		}
 	}
-	if shellAt >= 0 {
+	if shellAt >= 0 || wrapsFile {
 		k.unreadScript(st, env)
 		k.hiddenCall(st, env)
 	}
