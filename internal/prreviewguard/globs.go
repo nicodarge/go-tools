@@ -1,6 +1,7 @@
 package prreviewguard
 
 import (
+	"iter"
 	"slices"
 	"strings"
 
@@ -211,15 +212,25 @@ func (k *walker) markGlobs(args []*syntax.Word, words []string) (marked bool) {
 	return marked
 }
 
-// globOpens is true when a word with a marked glob may expand to words that start with a gh subcommand:
-// the text before its first part built at run time is the start of one, or is empty.
-func globOpens(word string) bool {
+// globOpens is true when a word with a marked glob, as the value of an option, may expand to words that
+// shift the subcommand of the call: all of them start with the text before the first part built at run
+// time, so that text is empty, starts with a dash (a file named `--repo` or `-R` is an option that takes
+// a word of the call as its value), or is the start of one of names, the words the guard decides on.
+// A slash before the first glob is in every word, and no option or subcommand has one.
+func (a *analysis) globOpens(word string, names iter.Seq[string]) bool {
+	if at := strings.IndexFunc(word, func(r rune) bool { return a.globRunes[r] }); at >= 0 && strings.Contains(word[:at], "/") {
+		return false
+	}
 	prefix := word
 	if at := strings.IndexFunc(word, isDynRune); at >= 0 {
 		prefix = word[:at]
 	}
-	for name := range ghSpellings {
-		if strings.HasPrefix(name, prefix) {
+	if prefix == "" || prefix[0] == '-' {
+		return true
+	}
+	prefix = strings.ToLower(prefix)
+	for name := range names {
+		if strings.HasPrefix(strings.ToLower(name), prefix) {
 			return true
 		}
 	}
