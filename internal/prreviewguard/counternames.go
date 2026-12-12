@@ -23,8 +23,9 @@ var (
 	// nameWords are the words that make a string worth parsing; looseNames is what a string that does not
 	// parse is searched for: a builtin that takes names, then anything up to the end of the line or a
 	// `;`, then a `$`, a backquote or a glob.
-	nameWords  = regexp.MustCompile(`\b(?:unset|declare|typeset|local|export|readonly|read|mapfile|readarray|getopts|compgen|printf|eval|alias|BASH_ALIASES)\b`)
-	looseNames = regexp.MustCompile(`\b(?:unset|declare|typeset|local|export|readonly|read|mapfile|readarray|getopts|compgen|printf|eval)\b[^\n;]*(?:[$\x60*?\[]|[@+!]\()|\b(?:alias|BASH_ALIASES)\b`)
+	quoteRemover = strings.NewReplacer(`\`, "", `'`, "", `"`, "", "$", "")
+	nameWords    = regexp.MustCompile(`\b(?:unset|declare|typeset|local|export|readonly|read|mapfile|readarray|getopts|compgen|printf|eval|alias|BASH_ALIASES)\b`)
+	looseNames   = regexp.MustCompile(`\b(?:unset|declare|typeset|local|export|readonly|read|mapfile|readarray|getopts|compgen|printf|eval)\b[^\n;]*(?:[$\x60*?\[]|[@+!]\()|\b(?:alias|BASH_ALIASES)\b`)
 )
 
 // opensCounters reports a call, in the program or in a literal string of it that parses as a program (a
@@ -40,7 +41,8 @@ func (a *analysis) opensCounters(file *syntax.File, src string) bool {
 	var scan func(file *syntax.File, src string, depth int) bool
 	var text func(text string, depth int) bool
 	text = func(body string, depth int) bool {
-		if !nameWords.MatchString(body) {
+		plain := quoteRemover.Replace(body)
+		if !nameWords.MatchString(body) && !nameWords.MatchString(plain) {
 			return false
 		}
 		if depth >= maxNameDepth || scripts >= maxNameScripts {
@@ -49,7 +51,7 @@ func (a *analysis) opensCounters(file *syntax.File, src string) bool {
 		scripts++
 		inner, err := parseShell(body, a.deadline)
 		if err != nil {
-			return looseNames.MatchString(body)
+			return looseNames.MatchString(body) || looseNames.MatchString(plain)
 		}
 		return scan(inner, body, depth+1)
 	}
@@ -69,8 +71,16 @@ func (a *analysis) opensCounters(file *syntax.File, src string) bool {
 				for _, str := range strs {
 					open = open || text(str, depth)
 				}
+				// a word of several parts is one string (`'un'"set ..."`), whose parts no node reads whole
+				for _, arg := range node.Args {
+					if joined, literal := literalWord(arg); !open && literal && len(arg.Parts) > 1 {
+						open = text(joined, depth)
+					}
+				}
 			case *syntax.SglQuoted:
-				if !node.Dollar {
+				if node.Dollar {
+					open = text(ansiFull(node.Value), depth)
+				} else {
 					open = text(node.Value, depth)
 				}
 			case *syntax.DblQuoted:
@@ -251,9 +261,10 @@ func literalWord(word *syntax.Word) (string, bool) {
 			sb.WriteString(unescapeLit(part.Value))
 		case *syntax.SglQuoted:
 			if part.Dollar {
-				return "", false
+				sb.WriteString(ansiFull(part.Value))
+			} else {
+				sb.WriteString(part.Value)
 			}
-			sb.WriteString(part.Value)
 		case *syntax.DblQuoted:
 			for _, inner := range part.Parts {
 				lit, ok := inner.(*syntax.Lit)

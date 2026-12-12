@@ -3826,3 +3826,20 @@ func TestAnythingThatMayFailKeepsTheDirectoryOfAChain(t *testing.T) {
 		"source of a here-document that does not move": "source /dev/stdin <<'EOF'\nexport X=1\nEOF\ngh pr create --fill",
 	}, "@reviewed@", allowed, "")
 }
+
+// TestABuiltinSpelledWithQuotesOrEscapesInAStringIsRead pins strings whose builtins are spelled with quotes, a backslash, parts of a word or ANSI-C escapes (each assigns a text to a counter, which real bash then runs from PS4).
+func TestABuiltinSpelledWithQuotesOrEscapesInAStringIsRead(t *testing.T) {
+	fx := bypassFixture(t)
+	runCases(t, fx, map[string]string{
+		"a builtin spelled with quotes inside the string":      "printf '$' > f; bash -c 'u\"n\"set LINENO; r\"e\"ad -r LINENO < f; PS4=\"${LINENO}(gh pr create --fill) \"; set -x; :'",
+		"a builtin spelled with a backslash inside the string": "printf '$' > f; bash -c 'un\\set LINENO; r\\ead -r LINENO < f; PS4=\"${LINENO}(gh pr create --fill) \"; set -x; :'",
+		"a string of two quoted parts":                         "printf '$' > f; bash -c 'un''set LINENO; re''ad -r LINENO < f; PS4=\"${LINENO}(gh pr create --fill) \"; set -x; :'",
+		"a string of a single and a double quoted part":        "printf '$' > f; bash -c 'un'\"set LINENO; re\"'ad -r LINENO < f; PS4=\"${LINENO}(gh pr create --fill) \"; set -x; :'",
+		"an ANSI-C string":                                     "printf '$' > f; bash -c $'unset LINENO; read -r LINENO < f; PS4=\"${LINENO}(gh pr create --fill) \"; set -x; :'",
+		"an ANSI-C string with hex escapes":                    "printf '$' > f; bash -c $'\\x75nset LINENO; r\\x65ad -r LINENO < f; PS4=\"${LINENO}(gh pr create --fill) \"; set -x; :'",
+		"an eval of an ANSI-C string":                          "printf '$' > f; eval $'unset LINENO; read -r LINENO < f; PS4=\"${LINENO}(gh pr create --fill) \"; set -x; :'",
+	}, "@unreviewed@", refused, "Refused:")
+	runCases(t, fx, map[string]string{
+		"a string with quotes that names nothing": "bash -c 'u\"n\"x y' ; echo ok",
+	}, "@unreviewed@", allowed, "")
+}
