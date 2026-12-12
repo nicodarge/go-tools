@@ -575,7 +575,8 @@ func (b bodyReading) refusesUnparsed(heredoc bool, raw string) bool {
 	if b.program {
 		return mentionsProgram(raw)
 	}
-	return heredoc || mentions(raw) || pushHint(hintText(raw))
+	flat := hintText(raw)
+	return heredoc || mentionsCall(flat, raw) || pushHint(flat)
 }
 
 // readAsShell reads the text of one here-document or here-string as the shell script it may be: any

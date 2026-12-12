@@ -1593,3 +1593,31 @@ func TestAWriteOfTheHomeIsReadAcrossLinesInAnyWrapperAndInAnyShell(t *testing.T)
 		"a shell behind env, no HOME":  "env bash build.sh; git push origin feat",
 	}, "@unreviewed@", allowed, "")
 }
+
+// TestAScriptRunByAnyPathIsReadAndAnOrdinaryCommandStaysAllowedAwayFromOurClones pins a script run by an
+// absolute path or a path without `./`, and the commands that only trip the first look.
+func TestAScriptRunByAnyPathIsReadAndAnOrdinaryCommandStaysAllowedAwayFromOurClones(t *testing.T) {
+	fx := bypassFixture(t)
+	runCases(t, fx, map[string]string{
+		"an absolute path":                 "printf 'unset HOME\\n' > @tmp@/f; chmod +x @tmp@/f; @tmp@/f; git push origin feat",
+		"an absolute path behind env":      "printf 'unset HOME\\n' > @tmp@/f; chmod +x @tmp@/f; env @tmp@/f; git push origin feat",
+		"an absolute path behind timeout":  "printf 'unset HOME\\n' > @tmp@/f; chmod +x @tmp@/f; timeout 9 @tmp@/f; git push origin feat",
+		"a path in a directory":            "mkdir d; printf 'unset HOME\\n' > d/f; chmod +x d/f; d/f; git push origin feat",
+		"a path in a directory behind env": "mkdir d; printf 'unset HOME\\n' > d/f; chmod +x d/f; env d/f; git push origin feat",
+		"a path in a directory, timeout":   "mkdir d; printf 'unset HOME\\n' > d/f; chmod +x d/f; timeout 9 d/f; git push origin feat",
+		"a path behind sudo":               "mkdir d; printf 'unset HOME\\n' > d/f; chmod +x d/f; sudo -n d/f; git push origin feat",
+		"a data path behind a wrapper":     "timeout 30 curl -o ./out.json http://x; git commit -m \"docs: HOME\" && git push origin feat",
+		"a home path behind a wrapper":     "timeout 30 ~/bin/check; git commit -m \"fix HOME detection\" && git push origin feat",
+	}, "@unreviewed@", refused, "")
+	for _, cwd := range []string{"@plain@", "@foreign@"} {
+		runCases(t, fx, map[string]string{
+			"a commit message with a heredoc":      "git commit -m \"$(cat <<'EOF'\nfix: set HOME=/x for tests; let n=1\nEOF\n)\" && git push origin feat",
+			"a commit message read from stdin":     "git commit -F - <<'EOF'\nfix: set HOME=/x for tests; let n=1\nEOF\ngit push origin feat",
+			"a self-reference and a SQL argument":  "export EDITOR=vim; echo \"editor is $EDITOR\"; timeout 5 psql -c 'select now()'",
+			"a self-reference and a SQL via sudo":  "PAGER=less; echo $PAGER; sudo -u postgres psql -c 'select 1'",
+			"an appended variable and a SQL query": "PAGER+=' -R'; sudo -u postgres psql -c 'select 1'",
+			"a here-string that is a path":         "read HOME <<< /x; git push origin feat",
+			"a script by a path, a push":           "printf 'unset HOME\\n' > @tmp@/f; chmod +x @tmp@/f; env @tmp@/f; git push origin feat",
+		}, cwd, allowed, "")
+	}
+}

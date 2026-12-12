@@ -101,6 +101,8 @@ type analysis struct {
 	homeWriteText     bool
 	homeBare          bool
 	textRule          string
+	command           string
+	noCall            int8
 	arithmeticText    bool
 	trapText          bool
 	integerMentioned  bool
@@ -263,9 +265,25 @@ func parseShell(text string, deadline time.Time) (*syntax.File, error) {
 	return nil, nil
 }
 
+// spellsNoCall is true when the whole command spells no pull request and no push, so that a script string
+// of it that does not parse can run nothing the guard looks for.
+func (a *analysis) spellsNoCall() bool {
+	if a.noCall == 0 {
+		flat := hintText(a.command)
+		a.noCall = 2
+		if !wordPush.MatchString(flat) && !pushHint(flat) && !mentionsOpening(flat) && !mentionsCall(flat, a.command) {
+			a.noCall = 1
+		}
+	}
+	return a.noCall == 1
+}
+
 func (a *analysis) parse(text string) *syntax.File {
 	file, err := parseShell(text, a.deadline)
 	if err != nil {
+		if a.spellsNoCall() {
+			return &syntax.File{}
+		}
 		giveUp("the command does not parse (%v)", err)
 	}
 	return file

@@ -146,6 +146,13 @@ func mentions(command string) bool {
 	if appendedCommandVar.MatchString(flat) || selfReferencing(flat) || selfReferencing(command) || configHomeTouched(flat, command) {
 		return true
 	}
+	return mentionsCall(flat, command)
+}
+
+// mentionsCall is the part of the first look that spells a pull request, a push or a git or gh call the
+// guard reads: a command that only trips the rest (a command variable appended to or self-referencing, a
+// moved home) is read, but a part of it that does not parse is no reason to refuse it.
+func mentionsCall(flat, command string) bool {
 	if mentionsPullRequest(flat) || wordSendPack.MatchString(flat) || (wordHub.MatchString(flat) && wordPullReq.MatchString(flat)) {
 		return true
 	}

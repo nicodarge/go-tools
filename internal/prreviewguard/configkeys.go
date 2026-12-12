@@ -166,7 +166,7 @@ func (k *walker) hiddenCall(st *state, env *envFx) {
 		reason = st.hidden
 	}
 	if reason == "" {
-		reason = k.a.textRule
+		reason = k.a.textFallback()
 	}
 	if reason != "" {
 		k.a.add(&hit{action: actionBypass, argv: []string{"hidden"}, ours: k.a.ourMentioned, reason: reason}, st.cwd, st.cwdKnown && !st.gitDir && !env.gitDir)
@@ -353,7 +353,7 @@ var arithmeticContext = regexp.MustCompile(`\(\(|\(\s*\[|\$\[|\blet\b|\s-(?:eq|n
 // unreadScript notes a script the walk cannot read (a file sourced or run by a shell, an eval of a
 // run-time word): it may set a trap, and, in a command that spells a push or a pull request open and a
 // write of HOME in its text, it may be the file that writes it.
-func (k *walker) unreadScript(st *state, env *envFx) {
+func (k *walker) unreadScript(st *state) {
 	k.a.trapUnread = true
 	if k.a.homeWriteText || k.a.homeBare {
 		k.textWritesHome(st, nil)
@@ -366,6 +366,15 @@ func (k *walker) textWritesHome(st *state, env *envFx) {
 	if k.a.callMentioned {
 		k.hide(textReason, st, env)
 	}
+}
+
+// textFallback is the reason the text of the command gives when nothing else hides the state: the body
+// of a here-document is read for what it runs, and what it says is no reason of its own.
+func (a *analysis) textFallback() string {
+	if a.prose > 0 {
+		return ""
+	}
+	return a.textRule
 }
 
 const textReason = "the text of the command spells HOME or XDG_CONFIG_HOME (an assignment such as `HOME=` beside an arithmetic token, or the bare name beside a script this hook cannot read), which something it runs may evaluate or write, and that hides the global git configuration (and the hooks it sets) of the push; do not spell it in this command"
@@ -409,7 +418,7 @@ func (k *walker) testedOperands(words []string, st *state) {
 func (k *walker) trapped() {
 	reason := k.a.hiddenReason
 	if reason == "" {
-		reason = k.a.textRule
+		reason = k.a.textFallback()
 	}
 	if (k.a.trapMentioned || (k.a.trapUnread && k.a.trapText)) && reason != "" {
 		k.a.add(&hit{action: actionBypass, argv: []string{"hidden", "trap"}, ours: k.a.ourMentioned, reason: reason}, "", false)
@@ -564,11 +573,11 @@ func writesHome(text string) bool {
 			if closes == nil {
 				closes = matchBrackets(text)
 			}
-			close := closes[loc[1]]
-			if close < 0 {
+			end := closes[loc[1]]
+			if end < 0 {
 				return true
 			}
-			rest = text[close+1:]
+			rest = text[end+1:]
 		}
 		if assignmentOp.MatchString(rest) {
 			return true

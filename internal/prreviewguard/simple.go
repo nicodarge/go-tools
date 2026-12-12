@@ -82,14 +82,14 @@ func (k *walker) simple(words []string, env *envFx, st *state, s *syntax.Stmt) b
 	case "eval":
 		for _, w := range words[1:] {
 			if hasDyn(w) {
-				k.unreadScript(st, env)
+				k.unreadScript(st)
 			}
 		}
 		k.hiddenCall(st, env)
 		k.eval(words, env, st)
 		return false
 	case "source", ".":
-		k.unreadScript(st, env)
+		k.unreadScript(st)
 		k.hiddenCall(st, env)
 		if len(words) > 1 && (k.procSubstitution(words[1]) || (stdinLike(words[1]) && st.piped && !hasStdinRedirect(s))) {
 			giveUp("source of a script it reads from a pipe or a process substitution")
@@ -105,8 +105,8 @@ func (k *walker) simple(words []string, env *envFx, st *state, s *syntax.Stmt) b
 	if first != "git" {
 		k.hiddenCall(st, env)
 	}
-	if first != "git" && first != "gh" && !hasDyn(words[0]) && runsFile(words[0]) {
-		k.unreadScript(st, env)
+	if first != "git" && first != "gh" && !hasDyn(words[0]) && k.runsFile(words[0]) {
+		k.unreadScript(st)
 		k.hiddenCall(st, env)
 	}
 	switch {
@@ -404,7 +404,7 @@ func (k *walker) shell(words []string, env *envFx, st *state, s *syntax.Stmt) {
 		}
 	}
 	if _, found := shellScript(words); found || hasStdinRedirect(s) {
-		k.unreadScript(st, env)
+		k.unreadScript(st)
 		k.hiddenCall(st, env)
 	}
 	if script, found := shellScript(words); found && k.procSubstitution(script) {
@@ -476,7 +476,7 @@ func (k *walker) wrapper(words []string, env *envFx, st *state) {
 		if shells[tool] && shellAt < 0 {
 			shellAt = position
 		}
-		if !hasDyn(word) && runsFile(word) {
+		if !hasDyn(word) && k.runsFile(word) {
 			wrapsFile = true
 		}
 		if resetters[tool] {
@@ -543,7 +543,7 @@ func (k *walker) wrapper(words []string, env *envFx, st *state) {
 		}
 	}
 	if shellAt >= 0 || wrapsFile {
-		k.unreadScript(st, env)
+		k.unreadScript(st)
 		k.hiddenCall(st, env)
 	}
 	if shellAt >= 0 && st.piped && (viaXargs || readsPipedScript(words[shellAt:], st, nil)) {
@@ -662,8 +662,27 @@ func (k *walker) emit(args []string, st *state, env *envFx, tool string) {
 	}
 }
 
-// runsFile is true for a command word that names a script by a relative or home path, or by a `.sh` name:
-// a file the command may have written and runs.
-func runsFile(word string) bool {
-	return strings.HasPrefix(word, "./") || strings.HasPrefix(word, "../") || strings.HasPrefix(word, "~/") || strings.HasSuffix(word, ".sh")
+// runsFile is true for a command word that names a script by a path or by a `.sh` name: a file the
+// command may have written and runs. A path into a system directory is a program the command did not write.
+// In the body of a here-document or here-string, which may be data (`read HOME <<< /x`), only a relative
+// or home path and a `.sh` name count.
+func (k *walker) runsFile(word string) bool {
+	if strings.HasSuffix(word, ".sh") {
+		return true
+	}
+	if assignment.MatchString(word) {
+		return false
+	}
+	if k.a.prose > 0 {
+		return strings.HasPrefix(word, "./") || strings.HasPrefix(word, "../") || strings.HasPrefix(word, "~/")
+	}
+	if !strings.Contains(word, "/") {
+		return false
+	}
+	for _, dir := range []string{"/usr/bin/", "/usr/sbin/", "/bin/", "/sbin/"} {
+		if strings.HasPrefix(word, dir) {
+			return false
+		}
+	}
+	return true
 }
