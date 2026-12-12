@@ -208,8 +208,9 @@ const (
 )
 
 // shielding is what the text of a node is, to a shell: how far quotes protect it, whether it is read as
-// arithmetic, whether it is the word of an expansion inside double quotes, which a shell reads again, and
-// whether that word is one where `$'` is not a quote (the word of `${v:?word}` in double quotes).
+// arithmetic, whether it is the word of an expansion inside double quotes or arithmetic text or a subscript,
+// which a shell reads again, and whether that word is one where `$'` is not a quote (the word of
+// `${v:?word}` in double quotes).
 type shielding struct {
 	level  int
 	arith  bool
@@ -263,6 +264,7 @@ func unreadProcessSubstitution(root syntax.Node) error {
 		if subscript[n] {
 			current.arith = true
 			current.reread = true
+			current.level = shieldOpen
 		}
 		for _, e := range subscripts(n) {
 			subscript[e] = true
