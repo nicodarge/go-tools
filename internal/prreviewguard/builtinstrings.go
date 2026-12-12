@@ -106,149 +106,27 @@ var counterPatterns = func() map[string][2]*regexp.Regexp {
 	return patterns
 }()
 
+// runTimeNames matches, in the text of a command, a builtin that takes variable names given one with a
+// part built at run time (`unset ${n}ENO`, `local ${n}ENO=x`, `printf -v ${n}ENO`, `getopts o $n$m`), an
+// `eval` given a word built at run time, and a `declare`, `typeset` or `local` with `n` in an option
+// bundle (a nameref, which can name a variable built from pieces): the variable such a command sets is not
+// known. The text is hintText, which has the quotes, backslashes, braces and `$'...'` of a spelling
+// resolved, and holds the strings of an `eval` or `bash -c` as well.
+var runTimeNames = regexp.MustCompile(`\b(?:unset|declare|typeset|local|export|readonly|read|mapfile|readarray|getopts)\b(?:[ \t]+[^\s=;&|<>$\x60]+)*[ \t]+[^\s=;&|<>]*[$\x60]` +
+	`|\bprintf\b[ \t]+(?:--[ \t]+)?-v[ \t]*[^\s=;&|<>]*[$\x60]` +
+	`|\beval\b[^;&|\n]*[$\x60]` +
+	`|\b(?:declare|typeset|local)\b[^;&|\n]*[ \t]-[A-Za-z]*n`)
+
 // unassignedCounters are the counterNames the text names only as `$NAME`, `${NAME}` and `${NAME[i]}`
 // (`i` a number, `@` or `*`): a name that appears any other way (`unset`, an assignment, `read`,
-// `printf -v`, `declare`) may hold text. When the command gives a builtin that takes variable names one
-// built at run time (`unset ${n}ENO`), no name is safe.
-func unassignedCounters(text string, file *syntax.File) map[string]bool {
-	open := file != nil && runTimeNames(file)
+// `printf -v`, `declare`) may hold text. When the text matches runTimeNames, no name is safe.
+func unassignedCounters(text string) map[string]bool {
+	open := runTimeNames.MatchString(text)
 	safe := map[string]bool{}
 	for name, patterns := range counterPatterns {
 		safe[name] = !open && len(patterns[0].FindAllStringIndex(text, -1)) == len(patterns[1].FindAllStringIndex(text, -1))
 	}
 	return safe
-}
-
-// nameBuiltins are the builtins whose arguments are variable names or assignments.
-var nameBuiltins = setOf("unset", "declare", "typeset", "local", "export", "readonly", "read", "mapfile", "readarray", "eval")
-
-// runTimeNames is true when a declaration or one of nameBuiltins is given a variable name with a part
-// built at run time, or `printf -v` one, or when `declare`, `typeset` or `local` makes a nameref, so the
-// variable an assignment sets is not known.
-func runTimeNames(file *syntax.File) bool {
-	found := false
-	syntax.Walk(file, func(node syntax.Node) bool {
-		switch n := node.(type) {
-		case *syntax.DeclClause:
-			for _, arg := range n.Args {
-				if arg.Name == nil && arg.Value != nil && (builtName(arg.Value) || (n.Variant.Value != "export" && n.Variant.Value != "readonly" && namerefOption(arg.Value))) {
-					found = true
-				}
-			}
-		case *syntax.CallExpr:
-			found = found || namesBuilt(n.Args)
-		}
-		return !found
-	})
-	return found
-}
-
-func literalWord(word *syntax.Word) string {
-	var sb strings.Builder
-	for _, part := range word.Parts {
-		switch part := part.(type) {
-		case *syntax.Lit:
-			sb.WriteString(part.Value)
-		case *syntax.SglQuoted:
-			sb.WriteString(part.Value)
-		default:
-			return "\x00"
-		}
-	}
-	return sb.String()
-}
-
-// namesBuilt is true for a call to a builtin that takes variable names, one of which has a part built at
-// run time.
-func namesBuilt(args []*syntax.Word) bool {
-	for len(args) > 0 {
-		head := literalWord(args[0])
-		if head != "builtin" && head != "command" {
-			break
-		}
-		args = args[1:]
-		for len(args) > 0 && (literalWord(args[0]) == "-p" || literalWord(args[0]) == "--") {
-			args = args[1:]
-		}
-	}
-	if len(args) == 0 {
-		return false
-	}
-	head := literalWord(args[0])
-	switch {
-	case head == "eval":
-		for _, word := range args[1:] {
-			if strings.Contains(literalWord(word), "\x00") {
-				return true
-			}
-		}
-	case nameBuiltins[head]:
-		for _, word := range args[1:] {
-			if builtName(word) || (declaresNames[head] && namerefOption(word)) {
-				return true
-			}
-		}
-	case head == "printf":
-		for index := 1; index < len(args); index++ {
-			option := literalWord(args[index])
-			if strings.HasPrefix(option, "-v") {
-				if option == "-v" && index+1 < len(args) {
-					return builtName(args[index+1])
-				}
-				return strings.Contains(option, "\x00")
-			}
-			if !strings.HasPrefix(option, "-") {
-				break
-			}
-		}
-	}
-	return false
-}
-
-// declaresNames are the builtins whose `-n` option makes a variable a nameref.
-var declaresNames = setOf("declare", "typeset", "local")
-
-// namerefOption is true for an option word with `n` in its bundle (`-n`, `-gn`, `-nx`): the variable it
-// declares names another one, so an assignment to it may assign any variable.
-func namerefOption(word *syntax.Word) bool {
-	option := literalWord(word)
-	if len(option) < 2 || option[0] != '-' || option[1] == '-' {
-		return false
-	}
-	for _, letter := range option[1:] {
-		if (letter < 'a' || letter > 'z') && (letter < 'A' || letter > 'Z') {
-			return false
-		}
-	}
-	return strings.Contains(option, "n")
-}
-
-// builtName is true for a word with a part built at run time before its first `=`: the name it assigns.
-func builtName(word *syntax.Word) bool {
-	built, _ := builtBefore(word.Parts)
-	return built
-}
-
-func builtBefore(parts []syntax.WordPart) (built, ended bool) {
-	for _, part := range parts {
-		switch part := part.(type) {
-		case *syntax.Lit:
-			if strings.Contains(part.Value, "=") {
-				return false, true
-			}
-		case *syntax.SglQuoted:
-			if strings.Contains(part.Value, "=") {
-				return false, true
-			}
-		case *syntax.DblQuoted:
-			if inner, done := builtBefore(part.Parts); inner || done {
-				return inner, done
-			}
-		default:
-			return true, false
-		}
-	}
-	return false, false
 }
 
 // safeRunTime is true for an expansion that is a number or a counter the shell sets and nothing in the
@@ -437,16 +315,20 @@ func (k *walker) rcFile(words []string) {
 	}
 }
 
-// bareBuiltin is words without the `builtin` and `command` (and `command -p`, `--`) in front of the
+// commandOption matches the options of `command` and `builtin` that run nothing special: `-p` and `-v`
+// and `-V`, alone or in a bundle (`-pp`, `-pv`).
+var commandOption = regexp.MustCompile(`^-[pvV]+$`)
+
+// bareBuiltin is words without the `builtin` and `command` (and their options and `--`) in front of the
 // builtin, nil when `command` is given `-v` or `-V`, which runs nothing.
 func bareBuiltin(words []string) []string {
 	for len(words) > 0 && !hasDyn(words[0]) && (baseName(words[0]) == "builtin" || baseName(words[0]) == "command") {
 		words = words[1:]
-		for len(words) > 0 && (words[0] == "-p" || words[0] == "--") {
+		for len(words) > 0 && (words[0] == "--" || commandOption.MatchString(words[0])) {
+			if strings.ContainsAny(words[0], "vV") {
+				return nil
+			}
 			words = words[1:]
-		}
-		if len(words) > 0 && (words[0] == "-v" || words[0] == "-V") {
-			return nil
 		}
 	}
 	return words
@@ -586,7 +468,7 @@ func (k *walker) printfVar(words []string, st *state, env *envFx) {
 		}
 	}
 	for _, list := range [][]string{raw, decoded} {
-		if len(list) > 1 {
+		if len(list) > 0 {
 			if built, cut := printfText(list[0], list[1:]); cut {
 				runTime = true
 			} else {
@@ -661,55 +543,98 @@ func (k *walker) markGlobbed(args []*syntax.Word, words []string) {
 	}
 }
 
+// printfSegment is a literal part of a printf format, or a conversion: kind is 's' for one that writes
+// its argument, 'n' for a number, 't' for a `%(...)T` and 'e' for a `%` the format ends on; the last
+// three write a fixed text (`0`, a placeholder, nothing) padded to the width of the conversion.
+type printfSegment struct {
+	text  string
+	kind  byte
+	left  bool
+	width int
+}
+
+// parsePrintf reads a format once: each pass over it is then as long as its conversions.
+func parsePrintf(format string) []printfSegment {
+	var segments []printfSegment
+	var literal strings.Builder
+	flush := func() {
+		if literal.Len() > 0 {
+			segments = append(segments, printfSegment{text: literal.String()})
+			literal.Reset()
+		}
+	}
+	closing := strings.LastIndex(format, ")T")
+	for index := 0; index < len(format); index++ {
+		c := format[index]
+		switch {
+		case c != '%':
+			literal.WriteByte(c)
+		case index+1 < len(format) && format[index+1] == '%':
+			literal.WriteByte('%')
+			index++
+		default:
+			flush()
+			end := index + 1
+			for end < len(format) && strings.IndexByte("-+ #0123456789.*hlLjzt", format[end]) >= 0 {
+				end++
+			}
+			segment := printfSegment{kind: 's'}
+			segment.left, segment.width = padding(format[index+1 : end])
+			switch {
+			case end >= len(format):
+				segment.kind = 'e'
+			case format[end] == '(' && closing >= end:
+				segment.kind = 't'
+				end += strings.Index(format[end:], ")T") + 1
+			case strings.IndexByte("diouxXeEfFgGaA", format[end]) >= 0:
+				segment.kind = 'n'
+			}
+			segments = append(segments, segment)
+			index = end
+		}
+	}
+	flush()
+	return segments
+}
+
 // printfText is the text `printf format args...` writes when each conversion takes the next argument as
 // its text (the format starts over until the arguments are used); it is true when the text is longer than
-// maxPrintfText.
+// maxPrintfText or the passes over the format took more than maxPrintfWork steps.
 func printfText(format string, args []string) (string, bool) {
+	segments := parsePrintf(format)
 	var sb strings.Builder
-	next := 0
+	next, work := 0, 0
 	for {
 		used := false
-		for index := 0; index < len(format); index++ {
-			c := format[index]
-			switch {
-			case c != '%':
-				sb.WriteByte(c)
-			case index+1 < len(format) && format[index+1] == '%':
-				sb.WriteByte('%')
-				index++
-			default:
-				end := index + 1
-				for end < len(format) && strings.IndexByte("-+ #0123456789.*hlLjzt", format[end]) >= 0 {
-					end++
+		for _, segment := range segments {
+			var written string
+			switch segment.kind {
+			case 0:
+				sb.WriteString(segment.text)
+				continue
+			case 's':
+				if next < len(args) {
+					written = args[next]
+					next++
+					used = true
 				}
-				var written string
-				switch {
-				case end >= len(format):
-				case format[end] == '(' && strings.Contains(format[end:], ")T"):
-					written = "\x01"
-					if next < len(args) {
-						next++
-						used = true
-					}
-					end += strings.Index(format[end:], ")T") + 1
-				default:
-					if next < len(args) {
-						written = args[next]
-						next++
-						used = true
-					}
-					if strings.IndexByte("diouxXeEfFgGaA", format[end]) >= 0 {
-						written = "0"
-					}
+			case 'n':
+				written = "0"
+				if next < len(args) {
+					next++
+					used = true
 				}
-				sb.WriteString(padded(written, format[index+1:min(end, len(format))]))
-				index = end
-				if sb.Len() > maxPrintfText {
-					return "", true
+			case 't':
+				written = "\x01"
+				if next < len(args) {
+					next++
+					used = true
 				}
 			}
+			sb.WriteString(pad(written, segment.left, segment.width))
 		}
-		if sb.Len() > maxPrintfText {
+		work += len(segments) + 1
+		if sb.Len() > maxPrintfText || work > maxPrintfWork {
 			return "", true
 		}
 		if next >= len(args) || !used {
@@ -719,22 +644,29 @@ func printfText(format string, args []string) (string, bool) {
 	return sb.String(), false
 }
 
-// maxPrintfText is the most text printfText builds; a value that would be longer is taken for one built
-// at run time.
-const maxPrintfText = 1 << 20
+// maxPrintfText is the most text printfText builds, and maxPrintfWork the most steps it takes over the
+// segments of a format; a value that would take more is taken for one built at run time.
+const (
+	maxPrintfText = 1 << 20
+	maxPrintfWork = 1 << 22
+)
 
-// padded is text padded to the width a conversion spec asks for, on the left unless it has a `-`.
-func padded(text, spec string) string {
-	left, position := false, 0
+// padding is the side and the width a conversion spec asks for.
+func padding(spec string) (left bool, width int) {
+	position := 0
 	for position < len(spec) && strings.IndexByte("-+ #0", spec[position]) >= 0 {
 		left = left || spec[position] == '-'
 		position++
 	}
-	width := 0
 	for position < len(spec) && spec[position] >= '0' && spec[position] <= '9' && width < 64 {
 		width = width*10 + int(spec[position]-'0')
 		position++
 	}
+	return left, width
+}
+
+// pad is text padded to width, on the left unless left is set.
+func pad(text string, left bool, width int) string {
 	if gap := width - len(text); gap > 0 {
 		if left {
 			return text + strings.Repeat(" ", gap)
