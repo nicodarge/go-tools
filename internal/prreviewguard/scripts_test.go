@@ -81,6 +81,58 @@ func TestWrittenScriptsAreRead(t *testing.T) {
 	}, "@reviewed@", refused, "Refused:")
 }
 
+// TestAFileGitApplyWritesIsReadWhereItRuns pins that the files a patch creates are read as the files a
+// redirection writes are: the added lines are the text a later run is judged by, and a patch that is not read
+// (one that changes a file, renames one, comes from a file or sits behind an option of git) may write any file.
+func TestAFileGitApplyWritesIsReadWhereItRuns(t *testing.T) {
+	fx := bypassFixture(t)
+	const push = "git push --no-verify origin feat"
+	create := func(file, added string) string {
+		return "git apply <<'EOF'\n--- /dev/null\n+++ b/" + file + "\n@@ -0,0 +1 @@\n+" + added + "\nEOF\n"
+	}
+	runCases(t, fx, map[string]string{
+		"a created script run by bash":                                 create("x.sh", push) + "bash x.sh",
+		"a created script run as a program":                            create("x.sh", push) + "./x.sh",
+		"a created script sourced":                                     create("x.sh", push) + "source x.sh",
+		"a created script run by a dot":                                create("x.sh", push) + ". x.sh",
+		"a created script run behind env":                              create("x.sh", push) + "env FOO=1 bash x.sh",
+		"a created script, git apply - for stdin":                      "git apply - <<'EOF'\n--- /dev/null\n+++ b/x.sh\n@@ -0,0 +1 @@\n+" + push + "\nEOF\nbash x.sh",
+		"a created script, whitespace fixed":                           "git apply --whitespace=fix <<'EOF'\n--- /dev/null\n+++ b/x.sh\n@@ -0,0 +1 @@\n+" + push + "\nEOF\nbash x.sh",
+		"a created script, a run of another name":                      create("x.sh", push) + "bash y.sh",
+		"a created script in a directory":                              create("d/x.sh", push) + "bash d/x.sh",
+		"a created script with a time stamp":                           "git apply <<'EOF'\n--- /dev/null\t1970-01-01\n+++ b/x.sh\t2026-12-12\n@@ -0,0 +1 @@\n+" + push + "\nEOF\nbash x.sh",
+		"a created script after a removed -- line":                     "git apply <<'EOF'\n--- a/n.txt\n+++ b/n.txt\n@@ -1 +1 @@\n--- a\n+b\n--- /dev/null\n+++ b/x.sh\n@@ -0,0 +1 @@\n+" + push + "\nEOF\nbash x.sh",
+		"a created script in the second of two files":                  "git apply <<'EOF'\n--- /dev/null\n+++ b/a.txt\n@@ -0,0 +1 @@\n+hi\n--- /dev/null\n+++ b/x.sh\n@@ -0,0 +1 @@\n+" + push + "\nEOF\nbash x.sh",
+		"a created script with two hunks":                              "git apply <<'EOF'\n--- /dev/null\n+++ b/x.sh\n@@ -0,0 +1,2 @@\n+echo hi\n+" + push + "\nEOF\nbash x.sh",
+		"a changed script":                                             "git apply <<'EOF'\n--- a/x.sh\n+++ b/x.sh\n@@ -1 +1,2 @@\n echo hi\n+" + push + "\nEOF\nbash x.sh",
+		"a renamed script":                                             "git apply <<'EOF'\ndiff --git a/a.sh b/x.sh\nsimilarity index 90%\nrename from a.sh\nrename to x.sh\n--- a/a.sh\n+++ b/x.sh\n@@ -1 +1,2 @@\n echo hi\n+" + push + "\nEOF\nbash x.sh",
+		"a binary patch":                                               "git apply <<'EOF'\ndiff --git a/x.sh b/x.sh\nnew file mode 100755\nGIT binary patch\nliteral 4\nLcmZQz00000\nEOF\nbash x.sh # " + push,
+		"a script linked by a patch":                                   "git apply <<'EOF'\ndiff --git a/x.sh b/x.sh\nnew file mode 120000\n--- /dev/null\n+++ b/x.sh\n@@ -0,0 +1 @@\n+y.sh\nEOF\nbash x.sh # " + push,
+		"a patch that does not add up":                                 "git apply <<'EOF'\n--- /dev/null\n+++ b/x.sh\n@@ -0,0 +1,3 @@\n+echo hi\nEOF\nbash x.sh # " + push,
+		"a patch with a quoted file name":                              "git apply <<'EOF'\n--- /dev/null\n+++ \"b/x y.sh\"\n@@ -0,0 +1 @@\n+echo hi\nEOF\nbash 'x y.sh' # " + push,
+		"a patch read from a file":                                     "git apply p.patch; bash x.sh # " + push,
+		"a patch that is reversed":                                     "git apply -R <<'EOF'\n--- /dev/null\n+++ b/x.sh\n@@ -0,0 +1 @@\n+echo hi\nEOF\nbash x.sh # " + push,
+		"a patch behind -C":                                            "git -C . apply <<'EOF'\n--- /dev/null\n+++ b/x.sh\n@@ -0,0 +1 @@\n+echo hi\nEOF\nbash x.sh # " + push,
+		"a patch built at run time":                                    "git apply <<EOF\n--- /dev/null\n+++ b/x.sh\n@@ -0,0 +1 @@\n+$LINE\nEOF\nbash x.sh # " + push,
+		"a created script that nothing runs, its header read as a run": create("x.sh", push) + "git status",
+		"a patch from a here-string":                                   "git apply <<< \"$P\"; bash x.sh # " + push,
+	}, "@unreviewed@", refused, "Refused:")
+	runCases(t, fx, map[string]string{
+		"a created script that prints":                   create("x.sh", "echo hi") + "bash x.sh",
+		"a created script that prints, run as a program": create("x.sh", "echo hi") + "./x.sh",
+		"a created script that prints, sourced":          create("x.sh", "echo hi") + "source x.sh",
+		"a created text file":                            create("notes.txt", "run "+push+" later") + "cat notes.txt",
+		"a commit message that says apply":               "git commit -m apply; bash x.sh",
+		"a log that searches for apply":                  "git log --grep apply; bash x.sh",
+	}, "@unreviewed@", allowed, "")
+	runCases(t, fx, map[string]string{
+		"a created script that opens a pull request, in a clone with a clean verdict": create("x.sh", "gh pr create --fill") + "bash x.sh",
+	}, "@reviewed@", allowed, "")
+	runCases(t, fx, map[string]string{
+		"a created script that opens a pull request, in a clone with no verdict": create("x.sh", "gh pr create --fill") + "bash x.sh",
+	}, "@unreviewed@", refused, "no pr-reviewer verdict")
+}
+
 // TestWrittenScriptsAreJudgedWhereTheyRun pins that the calls in a script are judged as the same calls in
 // the command are: in a clone with a clean verdict a script that opens a pull request passes, and outside
 // a nicodarge clone a script that skips the hooks does.

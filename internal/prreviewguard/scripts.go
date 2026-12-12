@@ -814,14 +814,25 @@ func wrappedAt(words []string) int {
 }
 
 // noteCommandWrites notes the files a command other than a redirection writes: tee, cp, mv, install,
-// ln, dd, curl -o, wget -O, sed -i and perl -i.
+// ln, dd, curl -o, wget -O, sed -i, perl -i and git apply.
 func (k *walker) noteCommandWrites(words []string, st *state, s *syntax.Stmt) {
 	index := wrappedAt(words)
-	if index >= len(words) || hasDyn(words[index]) || !writerNames[baseName(words[index])] {
+	if index >= len(words) || hasDyn(words[index]) {
 		return
 	}
 	note := func(path, text string, known bool) {
 		k.a.noteWrite(fileWrite{path: k.expandUser(path), cwd: st.cwd, cwdKnown: st.cwdKnown, text: text, known: known, by: k.a.seq})
+	}
+	if args, plain, ok := gitApplyArguments(words[index:]); ok {
+		if plain {
+			k.noteGitApply(args, s, note)
+		} else {
+			note(anyPath, "", false)
+		}
+		return
+	}
+	if !writerNames[baseName(words[index])] {
+		return
 	}
 	name, args := baseName(words[index]), words[index+1:]
 	var operands []string

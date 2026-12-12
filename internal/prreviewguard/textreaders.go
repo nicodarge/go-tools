@@ -540,7 +540,8 @@ var (
 // happens: gh api and kubectl apply send it to a server. words are the command and its arguments, behind the
 // wrappers that run them as they are. Any other program, or one of these with a flag that is not listed,
 // may run it. A program that writes the files its input describes (git apply, tar, patch, unzip) is not
-// one, since a command after it may run what it wrote.
+// one, since a command after it may run what it wrote: noteCommandWrites notes those files as written, a
+// patch given to git apply by the names and the text it holds, the others as any file with any text.
 func textProgram(words []string) bool {
 	if len(words) == 0 || hasDyn(words[0]) || !plainProgram(words[0]) {
 		return false
