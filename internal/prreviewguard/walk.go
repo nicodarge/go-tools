@@ -90,25 +90,25 @@ type analysis struct {
 	deadline          time.Time
 	pushMentioned     bool
 	prCreateMentioned bool
-	// openingMentioned is the mention of a pull request in the whole command; a here-document body never swaps it.
-	openingMentioned bool
-	ghRepoMentioned  bool
-	cdpath           bool
-	physical         bool
-	home             string
-	steps            int
-	depth            int
-	prose            int
-	dataBody         bool
-	shadowed         bool
-	constVars        map[string]string
-	known            map[string]string
-	parents          map[syntax.Node]syntax.Node
-	census           *census
-	configPairs      map[string]*configPair
-	configExpanded   bool
-	globText         map[string]bool
-	oneWord          map[string]bool
+	openingMentioned  bool // the mention of a pull request in the whole command, dropped for a body no shell runs
+	ghRepoMentioned   bool
+	cdpath            bool
+	physical          bool
+	home              string
+	steps             int
+	depth             int
+	prose             int
+	dataBody          bool
+	shadowed          bool
+	shadowedNames     bool
+	constVars         map[string]string
+	known             map[string]string
+	parents           map[syntax.Node]syntax.Node
+	census            *census
+	configPairs       map[string]*configPair
+	configExpanded    bool
+	globText          map[string]bool
+	oneWord           map[string]bool
 }
 
 func entryKey(h *hit, cwd string, known bool) string {

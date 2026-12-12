@@ -516,92 +516,174 @@ func (k *walker) keepsToStdDescriptors(r *syntax.Redirect) bool {
 	return true
 }
 
-// textFilters are the programs that read their standard input as text to select, count or split and have no
-// way to run it.
-var textFilters = setOf("grep", "egrep", "fgrep", "cut", "tr", "nl", "wc", "head", "tail", "cat")
+// shellNames are the programs that run the text they read as shell script.
+var shellNames = setOf("sh", "bash", "dash", "zsh", "ksh", "mksh", "ash", "csh", "tcsh", "fish", "rbash", "busybox")
 
-var sortFlags = regexp.MustCompile(`^-[nrufbdgiMhRV]+$`)
+// runnerWrappers are the programs that run the command they are given, whose arguments may name a shell.
+var runnerWrappers = setOf("command", "builtin", "env", "sudo", "doas", "nohup", "time", "exec", "nice", "ionice", "xargs",
+	"stdbuf", "setsid", "chroot", "flock", "watch", "script", "strace", "taskset", "unshare", "nsenter", "timeout",
+	"systemd-run", "ssh")
 
-// filterCommand is true for a command that takes its standard input as text it cannot run: a filter of
-// textFilters, jq, sed and awk with a program that runs nothing, sort with plain flags, and the builtins
-// read, mapfile and readarray without a callback.
-func filterCommand(command []string) bool {
-	if len(command) == 0 || hasDyn(command[0]) || !plainProgram(command[0]) {
+// runsText is true for a command that may run the text it reads, or an argument of its own, as shell: a
+// command word built at run time, source, `.`, eval, a shell anywhere in the words (`sudo bash`, `docker
+// run -i x sh`, `sort --compress-program=sh`), a wrapper with a word built at run time or one of
+// source, eval and `.`, and a callback of mapfile or readarray.
+func runsText(words []string) bool {
+	words = words[wrapperLength(words):]
+	if len(words) == 0 {
 		return false
 	}
-	switch name := baseName(command[0]); {
-	case name == "read":
-		return true
-	case name == "mapfile" || name == "readarray":
-		for _, w := range command[1:] {
-			if w == "--callback" || (strings.HasPrefix(w, "-") && !strings.HasPrefix(w, "--") && strings.Contains(w, "C")) {
-				return false
-			}
-		}
-		return true
-	case name == "sort":
-		for _, w := range command[1:] {
-			if !sortFlags.MatchString(w) {
-				return false
-			}
-		}
-		return true
-	case textFilters[name]:
+	if hasDyn(words[0]) {
 		return true
 	}
-	return filterReadsData(command)
+	first := baseName(words[0])
+	switch first {
+	case "source", ".", "eval", "exec":
+		return true
+	case "mapfile", "readarray":
+		for _, w := range words[1:] {
+			if w == "--callback" || (strings.HasPrefix(w, "-") && !strings.HasPrefix(w, "--") && strings.Contains(w, "C")) {
+				return true
+			}
+		}
+	}
+	wrapper := runnerWrappers[first]
+	for _, w := range words {
+		_, tail, _ := strings.Cut(w, "=")
+		if shellNames[baseName(w)] || shellNames[baseName(tail)] || (wrapper && (hasDyn(w) || w == "source" || w == "eval" || w == ".")) {
+			return true
+		}
+	}
+	return false
 }
 
-// readsAsFilterInput is true when the here-documents and here-strings of s are the standard input of a text
-// filter (filterCommand) or of a `while read` loop, and what it prints reaches no shell and no file: the
-// text is neither a program nor a file that is run later, so a command word or a declaration in it is only
-// text. A loop is judged by its condition, one `read`, and its body, which holds only readers, plain
-// builtins, git and gh.
-func (k *walker) readsAsFilterInput(s *syntax.Stmt, st *state) bool {
-	if k.a.shadowed || (st != nil && (st.gitAlias || st.gitCfg)) {
-		return false
-	}
-	files, ok := k.writtenFiles(s)
-	if !ok || len(files) > 0 || !k.outputStays(s) {
-		return false
+// shellMayRun is true when a shell may run the text of the here-documents and here-strings of s: its command
+// is one that runs text (runsText), or a function or alias of the program, or the program may change what a
+// command runs (not counting a function), or a command of a loop or block it feeds runs text, or what it
+// prints reaches a shell: it is piped to a command that runs text, it is a command word or an operand of
+// one that runs text through $(...) or <(...), or a file it writes may be run. A body no shell runs is
+// text, whatever the command that reads it.
+func (k *walker) shellMayRun(s *syntax.Stmt, st *state) bool {
+	if k.a.shadowedNames || k.a.parentOf(s) == nil {
+		return true
 	}
 	switch c := s.Cmd.(type) {
 	case *syntax.CallExpr:
-		for _, assign := range c.Assigns {
-			if assign.Name == nil || (assign.Name.Value != "IFS" && !dataEnvName.MatchString(assign.Name.Value)) {
-				return false
-			}
-		}
 		if len(c.Args) == 0 {
 			return false
 		}
 		words := k.staticWords(c.Args)
-		return filterCommand(words[wrapperLength(words):])
-	case *syntax.WhileClause:
-		if len(c.Cond) != 1 {
-			return false
+		if runsText(words) || k.namesShadowed(words, st) {
+			return true
 		}
-		cond, isCall := c.Cond[0].Cmd.(*syntax.CallExpr)
-		if !isCall || len(cond.Args) == 0 || len(c.Cond[0].Redirs) > 0 {
-			return false
-		}
-		for _, assign := range cond.Assigns {
-			if assign.Name == nil || assign.Name.Value != "IFS" {
-				return false
+	default:
+		runs := false
+		syntax.Walk(s.Cmd, func(n syntax.Node) bool {
+			if call, ok := n.(*syntax.CallExpr); ok && len(call.Args) > 0 {
+				words := k.staticWords(call.Args)
+				runs = runs || runsText(words) || k.namesShadowed(words, st)
 			}
-		}
-		if words := k.staticWords(cond.Args); hasDyn(words[0]) || words[0] != "read" {
-			return false
-		}
-		plain := true
-		syntax.Walk(&syntax.File{Stmts: c.Do}, func(n syntax.Node) bool {
-			if call, isCall := n.(*syntax.CallExpr); isCall && len(call.Args) > 0 {
-				name := k.staticWords(call.Args)[0]
-				plain = plain && !hasDyn(name) && plainProgram(name) && (readers[baseName(name)] || plainBuiltins[name] || baseName(name) == "git" || baseName(name) == "gh")
-			}
-			return plain
+			return !runs
 		})
-		return plain
+		if runs {
+			return true
+		}
+	}
+	return k.outputReachesShell(s, st)
+}
+
+// namesShadowed is true for a command that is a function or an alias of the program, or git and gh when a
+// git alias or configuration may make them run a shell.
+func (k *walker) namesShadowed(words []string, st *state) bool {
+	words = words[wrapperLength(words):]
+	if len(words) == 0 {
+		return false
+	}
+	name := baseName(words[0])
+	if _, ok := k.a.funcs[words[0]]; ok {
+		return true
+	}
+	if _, ok := k.a.aliases[words[0]]; ok {
+		return true
+	}
+	return (name == "git" || name == "gh") && st != nil && (st.gitAlias || st.gitCfg)
+}
+
+// outputReachesShell is true when what s prints, or the file it writes, may reach a shell.
+func (k *walker) outputReachesShell(s *syntax.Stmt, st *state) bool {
+	if k.writesToARunnableFile(s, st) {
+		return true
+	}
+	var child syntax.Node = s
+	for parent := k.a.parentOf(child); parent != nil; child, parent = parent, k.a.parentOf(parent) {
+		switch p := parent.(type) {
+		case *syntax.CoprocClause:
+			return true
+		case *syntax.CmdSubst, *syntax.ProcSubst:
+			if k.substitutionRuns(p) {
+				return true
+			}
+		case *syntax.BinaryCmd:
+			if (p.Op == syntax.Pipe || p.Op == syntax.PipeAll) && child == syntax.Node(p.X) && k.anyRunsText(p.Y, st) {
+				return true
+			}
+		case *syntax.Stmt:
+			if p != s && k.writesToARunnableFile(p, st) {
+				return true
+			}
+		}
+	}
+	return false
+}
+
+// writesToARunnableFile is true for a statement that writes a file the program may run, or that cannot be
+// told apart from one.
+func (k *walker) writesToARunnableFile(s *syntax.Stmt, st *state) bool {
+	files, ok := k.writtenFiles(s)
+	if !ok {
+		return true
+	}
+	if len(files) == 0 {
+		return false
+	}
+	for _, f := range files {
+		if !k.safeTarget(f, st) {
+			return true
+		}
+	}
+	return !k.nothingRuns(s, files...)
+}
+
+// anyRunsText is true when a command of n runs text.
+func (k *walker) anyRunsText(n syntax.Node, st *state) bool {
+	runs := false
+	syntax.Walk(n, func(x syntax.Node) bool {
+		if call, ok := x.(*syntax.CallExpr); ok && len(call.Args) > 0 {
+			words := k.staticWords(call.Args)
+			runs = runs || runsText(words) || k.namesShadowed(words, st)
+		}
+		return !runs
+	})
+	return runs
+}
+
+// substitutionRuns is true for a $(...) or <(...) whose text is a command word, or an operand of a command that
+// runs text (`eval "$(...)"`, `source <(...)`, `bash -c "$(...)"`).
+func (k *walker) substitutionRuns(sub syntax.Node) bool {
+	var child syntax.Node = sub
+	for parent := k.a.parentOf(child); parent != nil; child, parent = parent, k.a.parentOf(parent) {
+		switch p := parent.(type) {
+		case *syntax.CallExpr:
+			for index, w := range p.Args {
+				if syntax.Node(w) != child {
+					continue
+				}
+				return index == 0 || runsText(k.staticWords(p.Args)) || k.namesShadowed(k.staticWords(p.Args), nil)
+			}
+			return false
+		case *syntax.Stmt, *syntax.Assign, *syntax.Redirect, *syntax.ForClause, *syntax.WordIter:
+			return false
+		}
 	}
 	return false
 }

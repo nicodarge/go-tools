@@ -170,7 +170,7 @@ func (s *span) opens(n syntax.Node) bool {
 // function, an alias, a PATH, text it evaluates, a command table or alias table of the shell (BASH_CMDS,
 // BASH_ALIASES and the other BASH_ names, spelled however the program spells them), a nameref, and the
 // builtins that write such a table (hash, enable, printf -v), also behind builtin and command.
-func shadows(file *syntax.File, src string) bool {
+func shadows(file *syntax.File, src string, functions bool) bool {
 	found := false
 	reader := &walker{a: &analysis{}, src: src}
 	bodies := map[*syntax.Word]bool{}
@@ -178,7 +178,7 @@ func shadows(file *syntax.File, src string) bool {
 	syntax.Walk(file, func(n syntax.Node) bool {
 		switch x := n.(type) {
 		case *syntax.FuncDecl:
-			found = true
+			found = found || functions
 		case *syntax.Assign:
 			found = found || (x.Name != nil && (x.Name.Value == "PATH" || strings.HasPrefix(x.Name.Value, "BASH_"))) ||
 				(x.Naked && x.Value != nil && strings.HasPrefix(reader.word(x.Value), "-") && strings.Contains(reader.word(x.Value), "n"))
@@ -552,7 +552,7 @@ func (k *walker) stdinBodies(s *syntax.Stmt, st *state) {
 	}
 	reading := bodyReading{data: k.readsAsData(s, st), messages: k.takesMessages(s)}
 	reading.program = !reading.data && k.readsAsProgram(s, st)
-	reading.filter = !reading.data && k.readsAsFilterInput(s, st)
+	reading.filter = !reading.data && !k.shellMayRun(s, st)
 	for _, r := range bodies {
 		k.readAsShell(r, st, reading)
 	}
