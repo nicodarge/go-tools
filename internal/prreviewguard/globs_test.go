@@ -70,6 +70,13 @@ func TestGlobsInGhAndGitWordsAreRunTimeText(t *testing.T) {
 		"an empty -H takes the next word":         "gh -H$X b pr create --fill",
 		"an empty -R, a name, then create":        "gh -R$X x pr create",
 		"an empty -H after pr":                    "gh pr -H$X x create",
+		"an empty -R value as a separate word":    "gh -R $E a/b pr create --fill",
+		"an empty -H value as a separate word":    "gh -H $E b pr create",
+		"an empty -R value after pr":              "gh pr -R $E a/b create --fill",
+		"an empty -R value before pr ready":       "gh -R $E nicodarge/unrev pr ready 1",
+		"an empty -C value in a push":             "git -C $E /x push --no-verify origin feat",
+		"an empty --git-dir value in a push":      "git --git-dir $E /x push --no-verify origin feat",
+		"an empty -c value in a push":             "git -c $E x push --no-verify",
 	}, "@reviewed@", refused, "Refused:")
 }
 
@@ -140,36 +147,42 @@ func TestSubscriptsAreRunAsShell(t *testing.T) {
 func TestArithmeticReadsQuotedSubscripts(t *testing.T) {
 	fx := bypassFixture(t)
 	runCases(t, fx, map[string]string{
-		"an arithmetic command":                 "(( 'a[$(gh pr create --fill)]' ))",
-		"an assignment in an arithmetic":        "(( x = 'a[$(gh pr create --fill)]' + 1 ))",
-		"an arithmetic expansion":               "echo $(( 1 + 'a[$(gh pr create --fill)]' ))",
-		"a bracket arithmetic expansion":        "echo $['a[$(gh pr create --fill)]']",
-		"a slice offset":                        "x=1; echo ${x:'a[$(gh pr create --fill)]'}",
-		"a slice length":                        "x=1; echo ${x:0:'a[$(gh pr create --fill)]'}",
-		"a C-style loop":                        "for (( i='a[$(gh pr create --fill)]'; i<1; i++ )); do :; done",
-		"a loop word evaluated later":           "for i in 'a[$(gh pr create --fill)]'; do (( i )); done",
-		"a positional parameter":                "set -- 'a[$(gh pr create --fill)]'; (( $1 ))",
-		"a function argument":                   "f() { (( $1 )); }; f 'a[$(gh pr create --fill)]'",
-		"a value printed to a variable":         "printf -v x '%s' 'a[$(gh pr create --fill)]'; (( x ))",
-		"a value passed through a substitution": "x=$(echo 'a[$(gh pr create --fill)]'); (( x ))",
-		"a select word":                         "select i in 'a[$(gh pr create --fill)]'; do (( i )); break; done <<< 1",
-		"a nameref":                             "x='a[$(gh pr create --fill)]'; declare -n r=x; (( r ))",
-		"an element named by a loop variable":   "for n in 'a[$(gh pr create --fill)]'; do echo ${arr[n]}; done",
-		"an element assigned by a variable":     "n='a[$(gh pr create --fill)]'; arr[$n]=1",
-		"local -n":                              "f() { local -n r=$1; r=1; }; f 'a[$(gh pr create --fill)]'",
-		"declare -n":                            "f() { declare -n r=$1; r=1; }; f 'a[$(gh pr create --fill)]'",
-		"read of a loop variable":               "for n in 'a[$(gh pr create --fill)]'; do read \"$n\" <<< 1; done",
-		"declare of an argument":                "f() { declare \"$1=1\"; }; f 'a[$(gh pr create --fill)]'",
-		"local of an argument":                  "f() { local \"$1=1\"; }; f 'a[$(gh pr create --fill)]'",
+		"an arithmetic command":                          "(( 'a[$(gh pr create --fill)]' ))",
+		"an assignment in an arithmetic":                 "(( x = 'a[$(gh pr create --fill)]' + 1 ))",
+		"an arithmetic expansion":                        "echo $(( 1 + 'a[$(gh pr create --fill)]' ))",
+		"a bracket arithmetic expansion":                 "echo $['a[$(gh pr create --fill)]']",
+		"a slice offset":                                 "x=1; echo ${x:'a[$(gh pr create --fill)]'}",
+		"a slice length":                                 "x=1; echo ${x:0:'a[$(gh pr create --fill)]'}",
+		"a C-style loop":                                 "for (( i='a[$(gh pr create --fill)]'; i<1; i++ )); do :; done",
+		"a loop word evaluated later":                    "for i in 'a[$(gh pr create --fill)]'; do (( i )); done",
+		"a positional parameter":                         "set -- 'a[$(gh pr create --fill)]'; (( $1 ))",
+		"a function argument":                            "f() { (( $1 )); }; f 'a[$(gh pr create --fill)]'",
+		"a value printed to a variable":                  "printf -v x '%s' 'a[$(gh pr create --fill)]'; (( x ))",
+		"a value passed through a substitution":          "x=$(echo 'a[$(gh pr create --fill)]'); (( x ))",
+		"a select word":                                  "select i in 'a[$(gh pr create --fill)]'; do (( i )); break; done <<< 1",
+		"a nameref":                                      "x='a[$(gh pr create --fill)]'; declare -n r=x; (( r ))",
+		"an element named by a loop variable":            "for n in 'a[$(gh pr create --fill)]'; do echo ${arr[n]}; done",
+		"an element assigned by a variable":              "n='a[$(gh pr create --fill)]'; arr[$n]=1",
+		"local -n":                                       "f() { local -n r=$1; r=1; }; f 'a[$(gh pr create --fill)]'",
+		"declare -n":                                     "f() { declare -n r=$1; r=1; }; f 'a[$(gh pr create --fill)]'",
+		"read of a loop variable":                        "for n in 'a[$(gh pr create --fill)]'; do read \"$n\" <<< 1; done",
+		"declare of an argument":                         "f() { declare \"$1=1\"; }; f 'a[$(gh pr create --fill)]'",
+		"local of an argument":                           "f() { local \"$1=1\"; }; f 'a[$(gh pr create --fill)]'",
+		"an element named by a braced variable":          "for n in 'a[$(gh pr create --fill)]'; do echo ${arr[${n}]}; done",
+		"an element named by an argument sum":            "f() { echo ${arr[$1+0]}; }; f 'a[$(gh pr create --fill)]'",
+		"an element assigned by an argument and a space": "f() { arr[$1 ]=1; }; f 'a[$(gh pr create --fill)]'",
+		"an element named by all arguments":              "f() { echo ${arr[$*]}; }; f 'a[$(gh pr create --fill)]'",
+		"an element named by a sum":                      "for n in 'a[$(gh pr create --fill)]'; do echo ${arr[n+0]}; done",
+		"an element assigned by a sum":                   "for n in 'a[$(gh pr create --fill)]'; do arr[n+0]=1; done",
 	}, "@unreviewed@", refused, "Refused:")
 }
 
-// TestNestedSubscriptsAreReadOnce pins that a substitution inside a quoted subscript inside a
-// substitution, nested deep around a large body, costs a pass over the text per level and not a doubling:
-// the shape that once took gigabytes and the wall-clock of the hook.
-func TestNestedSubscriptsAreReadOnce(t *testing.T) {
+// TestNestedSubscriptsDoNotMultiply pins that a quoted subscript nested in a substitution, sixty levels
+// deep around a body, is read in time proportional to its size: the shape that doubled the work at each
+// level and ran the hook out of memory and out of its deadline.
+func TestNestedSubscriptsDoNotMultiply(t *testing.T) {
 	fx := bypassFixture(t)
-	command := ": " + strings.Repeat("x ", 500000)
+	command := ": " + strings.Repeat("x ", 20000)
 	for range 60 {
 		command = `[[ "a[$(` + command + `)]" -eq 1 ]]`
 	}
@@ -178,9 +191,18 @@ func TestNestedSubscriptsAreReadOnce(t *testing.T) {
 	if elapsed := time.Since(began); elapsed > wallBound(5*time.Second) {
 		t.Errorf("took %s", elapsed)
 	}
-	if code != allowed && code != refused {
-		t.Errorf("exit %d (%.200s)", code, stderr)
+	if code != allowed {
+		t.Errorf("exit %d, want %d (%.200s)", code, allowed, stderr)
 	}
+}
+
+// TestRepeatedSubscriptsAreReadOnce pins that the same subscript text, repeated far past the limit on the
+// text read again, is read once and so does not count against it.
+func TestRepeatedSubscriptsAreReadOnce(t *testing.T) {
+	fx := bypassFixture(t)
+	runCases(t, fx, map[string]string{
+		"the same subscript twenty-five thousand times": strings.Repeat("printf -v 'a[$(echo hi)]' x; ", 25000) + "git push origin feat",
+	}, "@unreviewed@", allowed, "")
 }
 
 // TestSubscriptTextIsBounded pins the refusal of a command that holds more text to read again than the
@@ -217,6 +239,11 @@ func TestSubscriptsThatAreText(t *testing.T) {
 		"read of a name":                       "read line <<< x",
 		"a loop over a substitution":           "for f in $(ls); do echo $f; done",
 		"a nested double-quoted subscript":     "[[ \"a[$([[ \"b[$(date)]\" -eq 1 ]])]\" -eq 1 ]]; git push origin feat",
+		"a commit message with a subscript":    "git commit -m 'x a[$(gh pr create --fill)] y'",
+		"printf of a subscript":                "printf '%s\\n' 'a[$(gh pr create --fill)]'",
+		"a quoted separate -R value":           "gh -R \"$REPO\" pr list",
+		"a quoted separate -C value":           "git -C \"$dir\" push origin feat",
+		"an unquoted -C value before status":   "git -C $dir status",
 		"a prompt without a subscript":         "PS4='$(date) '; set -x; true",
 	}, "@unreviewed@", allowed, "")
 }

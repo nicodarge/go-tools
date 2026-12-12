@@ -71,6 +71,35 @@ func (a *analysis) addDyn(raw string) string {
 	return string(dynRune(index))
 }
 
+// addVanishing is addDyn for a parameter or a command substitution; one outside quotes expands to
+// no word at all when it is empty, which moves the next word up (see mayVanish).
+func (a *analysis) addVanishing(raw string, quoted bool) string {
+	marker := a.addDyn(raw)
+	if !quoted {
+		if a.vanishing == nil {
+			a.vanishing = map[rune]bool{}
+		}
+		for _, r := range marker {
+			a.vanishing[r] = true
+		}
+	}
+	return marker
+}
+
+// mayVanish is true for a word made only of expansions outside quotes: it is no word when they are all
+// empty, so the word after it takes its place, as the value of an option before it.
+func (a *analysis) mayVanish(word string) bool {
+	if word == "" {
+		return false
+	}
+	for _, r := range word {
+		if !a.vanishing[r] {
+			return false
+		}
+	}
+	return true
+}
+
 // addANSI is addDyn for a `$'...'` word with an escape in it; value writes back its decoded body.
 func (a *analysis) addANSI(raw, body string) string {
 	index := len(a.dyn)
@@ -346,8 +375,10 @@ func (k *walker) writeParts(sb *strings.Builder, parts []syntax.WordPart, quoted
 			if value, ok := k.knownValue(p); ok {
 				sb.WriteString(value)
 			} else {
-				sb.WriteString(k.a.addDyn(k.slice(part)))
+				sb.WriteString(k.a.addVanishing(k.slice(part), quoted))
 			}
+		case *syntax.CmdSubst:
+			sb.WriteString(k.a.addVanishing(k.slice(part), quoted))
 		default:
 			sb.WriteString(k.a.addDyn(k.slice(part)))
 		}

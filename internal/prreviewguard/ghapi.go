@@ -181,6 +181,9 @@ func (k *walker) ghHit(args []string) *hit {
 	isPR := func() bool { return len(positionals) > 0 && positionals[0] == "pr" }
 	for _, arg := range args {
 		if skipValue != "" {
+			if blindAt < 0 && k.a.mayVanish(arg) {
+				blindAt = len(positionals)
+			}
 			switch {
 			case skipValue == "-R" || skipValue == "--repo":
 				repo = arg

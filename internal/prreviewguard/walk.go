@@ -107,6 +107,7 @@ type analysis struct {
 	subscriptBytes    int
 	evaluator         bool
 	globRunes         map[rune]bool
+	vanishing         map[rune]bool
 }
 
 func entryKey(h *hit, cwd string, known bool) string {

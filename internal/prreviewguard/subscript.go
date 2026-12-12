@@ -26,7 +26,7 @@ type subscriptKey struct {
 // expansion, `let`, a comparison, `-v`, a slice, an array element named by a variable (`${arr[n]}`,
 // `arr[$n]=1`), `read` and a declaration that takes its name from an argument (`declare "$1=1"`,
 // `local -n`, `export "$n=1"`).
-var evaluators = regexp.MustCompile(`\(\(|\$\[|\blet\b|\s-(?:eq|ne|lt|le|gt|ge)\b|\s-v\b|\$\{[^}]*:[^-=?+}]|\w\[\$?\w*\]|\bread\b|\b(?:declare|local|typeset)\s+-\w*n|\b(?:declare|local|typeset|export)\s+(?:-\S+\s+)*"?\$`)
+var evaluators = regexp.MustCompile(`\(\(|\$\[|\blet\b|\s-(?:eq|ne|lt|le|gt|ge)\b|\s-v\b|\$\{[^}]*:[^-=?+}]|\$\{[!#]?\w+\[|(?:^|[\s;&|(])\w+\[[^\]\n]*\]\+?=|\bread\b|\b(?:declare|local|typeset)\s+-\w*n|\b(?:declare|local|typeset|export)\s+(?:-\S+\s+)*"?\$`)
 
 // subscript reads text that bash evaluates as an arithmetic expression when it is a name with a
 // subscript (`a[$(cmd)]`): the substitutions in it run in a subshell started from st. named is true

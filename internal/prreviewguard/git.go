@@ -116,6 +116,9 @@ func (k *walker) gitHit(args []string, st *state, env *envFx) (h *hit, cwd strin
 		if index+1 < len(args) {
 			value = args[index+1]
 		}
+		if blindAt < 0 && k.a.mayVanish(value) && (arg == "-C" || arg == "-c" || arg == "--config-env" || gitValueOptions[arg] || isRedirectFlag(arg)) {
+			blindAt = index + 1
+		}
 		switch {
 		case arg == "-C":
 			moved := ""
