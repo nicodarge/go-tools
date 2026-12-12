@@ -266,10 +266,10 @@ func (r *runner) analyze(command, sessionCwd string) (entries []entry, reason st
 	a.callMentioned = wordPush.MatchString(spelled) || wordSendPack.MatchString(spelled) || mentionsOpening(spelled)
 	a.ourMentioned = a.ghRepoMentioned || strings.Contains(strings.ToLower(spelled), "nicodarge")
 	a.trapText = trapWord.MatchString(spelled)
-	a.homeWriteText = arithmeticWrite.MatchString(spelled)
+	a.homeWriteText = writesHome(spelled)
 	a.integerMentioned = integerDecl.MatchString(spelled)
 	st := state{cwd: sessionCwd, cwdKnown: true}
-	a.arithmeticText = arithmeticContext.MatchString(spelled)
+	a.arithmeticText = arithmeticContext.MatchString(spelled) || a.integerMentioned
 	a.homeBare = homeWord.MatchString(spelled) || homeWord.MatchString(command)
 	if a.callMentioned && a.homeWriteText && a.arithmeticText {
 		a.textRule = textReason

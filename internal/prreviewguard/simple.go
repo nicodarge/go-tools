@@ -105,6 +105,10 @@ func (k *walker) simple(words []string, env *envFx, st *state, s *syntax.Stmt) b
 	if first != "git" {
 		k.hiddenCall(st, env)
 	}
+	if first != "git" && first != "gh" && !hasDyn(words[0]) && runsFile(words[0]) {
+		k.unreadScript(st, env)
+		k.hiddenCall(st, env)
+	}
 	switch {
 	case shells[first]:
 		k.shell(words, env, st, s)
@@ -399,7 +403,7 @@ func (k *walker) shell(words []string, env *envFx, st *state, s *syntax.Stmt) {
 			}
 		}
 	}
-	if _, found := shellScript(words); found {
+	if _, found := shellScript(words); found || hasStdinRedirect(s) {
 		k.unreadScript(st, env)
 		k.hiddenCall(st, env)
 	}
@@ -534,6 +538,10 @@ func (k *walker) wrapper(words []string, env *envFx, st *state) {
 			k.script(text, inherit(st, env, chdir))
 		}
 	}
+	if shellAt >= 0 {
+		k.unreadScript(st, env)
+		k.hiddenCall(st, env)
+	}
 	if shellAt >= 0 && st.piped && (viaXargs || readsPipedScript(words[shellAt:], st, nil)) {
 		giveUp("a wrapped shell that runs a script it reads from a pipe")
 	}
@@ -648,4 +656,10 @@ func (k *walker) emit(args []string, st *state, env *envFx, tool string) {
 	if h, cwd, known := k.gitHit(args, st, env); h != nil {
 		k.a.add(h, cwd, known)
 	}
+}
+
+// runsFile is true for a command word that names a script by a relative or home path, or by a `.sh` name:
+// a file the command may have written and runs.
+func runsFile(word string) bool {
+	return strings.HasPrefix(word, "./") || strings.HasPrefix(word, "../") || strings.HasPrefix(word, "~/") || strings.HasSuffix(word, ".sh")
 }

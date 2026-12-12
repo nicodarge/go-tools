@@ -1535,3 +1535,48 @@ func TestARepeatedOptionNestedBracketsAndARunTimeIntegerOptionAreRead(t *testing
 		"-v after -pp":                  "command -pp -v trap; git push origin feat",
 	}, "@unreviewed@", allowed, "")
 }
+
+// TestAWriteOfTheHomeIsReadAcrossLinesInAnyWrapperAndInAnyShell pins a subscript that spans lines, the
+// declarations behind a repeated -p, the integer attribute given at run time next to a text evaluated as
+// arithmetic, and a script a shell is given in any way.
+func TestAWriteOfTheHomeIsReadAcrossLinesInAnyWrapperAndInAnyShell(t *testing.T) {
+	fx := bypassFixture(t)
+	runCases(t, fx, map[string]string{
+		"a subscript over lines":          "x='HOME[\n1]=1'; ((x)); git push origin feat",
+		"an empty subscript over lines":   "x='HOME[\n]=1'; ((x)); git push origin feat",
+		"a spaced subscript over lines":   "x='HOME[ \n 0 ]=1'; ((x)); git push origin feat",
+		"an integer subscript over lines": "declare -i x; x='HOME[\n0]=1'; git push origin feat",
+		"a nested subscript over lines":   "x='HOME[a[1\n]]=1'; ((x)); git push origin feat",
+		"export -n behind -pp":            "command -pp export -n HOME; git push origin feat",
+		"declare +x behind -ppp":          "command -ppp declare +x HOME; git push origin feat",
+		"typeset +x behind -pp":           "command -pp typeset +x HOME; git push origin feat",
+		"export a value behind -pp":       "command -pp export HOME=@tmp@; git push origin feat",
+		"a nameref behind -pp":            "command -pp declare -n r=HOME; r=@tmp@; git push origin feat",
+		"a command variable behind -pp":   "command -pp export GIT_EDITOR='gh pr create --fill'; git commit --allow-empty -m x",
+		"a run-time integer option, read": "o=i; declare -$o x=0; read x <<< HOME=1; git push origin feat",
+		"a run-time integer option, set":  "o=i; declare -$o x; printf -v x HOME=1; git push origin feat",
+		"a run-time integer option, loop": "o=i; declare -$o x; for x in HOME=1; do :; done; git push origin feat",
+		"an option word, read":            "o=-i; declare $o x; read x <<< HOME=1; git push origin feat",
+		"an array option, a value":        "o=i; declare -a$o x; x=(HOME=1); git push origin feat",
+		"a shell fed by a redirect":       "printf 'unset HOME\\n' > f; sh -s < f; git push origin feat",
+		"a shell fed by a file":           "printf 'unset HOME\\n' > f; bash < f; git push origin feat",
+		"a program run by its path":       "printf 'unset HOME\\n' > f; chmod +x f; ./f; git push origin feat",
+		"a shell behind env":              "printf 'unset HOME\\n' > f; env bash f; git push origin feat",
+		"a shell behind nohup":            "printf 'unset HOME\\n' > f; nohup bash f; git push origin feat",
+		"a shell behind command":          "printf 'unset HOME\\n' > f; command bash f; git push origin feat",
+		"a shell behind timeout":          "printf 'unset HOME\\n' > f; timeout 9 bash f; git push origin feat",
+		"a shell behind nice":             "printf 'unset HOME\\n' > f; nice bash f; git push origin feat",
+		"a shell behind setsid":           "printf 'unset HOME\\n' > f; setsid -w bash f; git push origin feat",
+		"a shell behind exec":             "printf 'unset HOME\\n' > f; exec sh f; git push origin feat",
+		"a shell behind xargs":            "printf 'unset HOME\\n' > f; xargs -a f -0 sh -c; git push origin feat",
+	}, "@unreviewed@", refused, "")
+	runCases(t, fx, map[string]string{
+		"a subscript of another name":  "x='NAME[\n1]=1'; ((x)); git push origin feat",
+		"a read of a subscript":        "echo HOME[x]; arr[1]=2; git push origin feat",
+		"a quoted read of a subscript": "echo \"HOME[x] arr[1]=2\"; git push origin feat",
+		"a script, no HOME":            "bash build.sh; git push origin feat",
+		"a program by its path":        "./scripts/test.sh; git push origin feat",
+		"a sourced script":             "source venv/bin/activate; git push origin feat",
+		"a shell behind env, no HOME":  "env bash build.sh; git push origin feat",
+	}, "@unreviewed@", allowed, "")
+}

@@ -248,7 +248,7 @@ func (k *walker) hiddenAssign(name string, appended bool, value string, w *synta
 	if k.a.namerefs[name] && (hasDyn(value) || namedHome(k.a.raw(value))) {
 		k.homeUnseen("HOME", st, env)
 	}
-	if (k.a.integerMentioned || k.a.arithmeticText) && arithmeticWrite.MatchString(k.a.raw(value)) {
+	if (k.a.integerMentioned || k.a.arithmeticText) && writesHome(k.a.raw(value)) {
 		if k.a.integerMentioned {
 			k.homeUnseen("HOME", st, env)
 		} else {
@@ -327,9 +327,7 @@ func unwrapBuiltins(words []string) []string {
 	position := 0
 	for position < len(words) && (words[position] == "builtin" || words[position] == "command") {
 		position++
-		for position < len(words) && (words[position] == "--" || wrapperP.MatchString(words[position])) {
-			position++
-		}
+		position = skipWrapperOptions(words, position)
 		if position >= len(words) || strings.HasPrefix(words[position], "-") || hasDyn(words[position]) || strings.ContainsAny(words[position], "*?[{~") {
 			return words
 		}
@@ -483,10 +481,12 @@ func (k *walker) namesInArithmetic(text string, st *state) {
 }
 
 var (
-	runTimeName     = regexp.MustCompile(`(?:\x01[A-Za-z0-9_]*|[A-Za-z0-9_]+\x01)\s*(?:\[[^\]]*\])?\s*(?:\+\+|--|(?:[-+*/%&|^]|<<|>>)?=(?:[^=]|$))|(?:\+\+|--)\s*\x01`)
-	arithmeticName  = regexp.MustCompile(`[A-Za-z_][A-Za-z0-9_]*`)
-	integerDecl     = regexp.MustCompile(`\b(?:declare|typeset|local)\s+(?:-\S+\s+)*-\S*i|\b(?:declare|typeset|local)\s+(?:-\S+\s+)*-\S*[$\x60]|\b(?:declare|typeset|local)\s+(?:-\S+\s+)*[\"\x27]?\$|(?m:^|[;&|({])\s*integer\b`)
-	arithmeticWrite = regexp.MustCompile(`(?:(?:\+\+|--)\s*(?:HOME|XDG_CONFIG_HOME)\b|\b(?:HOME|XDG_CONFIG_HOME)(?:\[[^\n]*\])?\s*(?:\+\+|--|(?:[-+*/%&|^]|<<|>>)?=(?:[^=]|$)))`)
+	runTimeName    = regexp.MustCompile(`(?:\x01[A-Za-z0-9_]*|[A-Za-z0-9_]+\x01)\s*(?:\[[^\]]*\])?\s*(?:\+\+|--|(?:[-+*/%&|^]|<<|>>)?=(?:[^=]|$))|(?:\+\+|--)\s*\x01`)
+	arithmeticName = regexp.MustCompile(`[A-Za-z_][A-Za-z0-9_]*`)
+	integerDecl    = regexp.MustCompile(`\b(?:declare|typeset|local)\s+(?:-\S+\s+)*-\S*i|\b(?:declare|typeset|local)\s+(?:-\S+\s+)*-\S*[$\x60]|\b(?:declare|typeset|local)\s+(?:-\S+\s+)*[\"\x27]?\$|(?m:^|[;&|({])\s*integer\b`)
+	homeName       = regexp.MustCompile(`\b(?:HOME|XDG_CONFIG_HOME)\b`)
+	homePreStep    = regexp.MustCompile(`(?:\+\+|--)\s*(?:HOME|XDG_CONFIG_HOME)\b`)
+	assignmentOp   = regexp.MustCompile(`^\s*(?:\+\+|--|(?:[-+*/%&|^]|<<|>>)?=(?:[^=]|$))`)
 )
 
 // namerefHome hides the hooks of a push when `declare -n r=HOME` makes a name of the variable that a later
@@ -544,4 +544,46 @@ func namedHome(text string) bool {
 		text = text[:index]
 	}
 	return homeVars[strings.TrimSpace(text)]
+}
+
+// writesHome is true for a text that spells an assignment of HOME or XDG_CONFIG_HOME as an arithmetic
+// expression or an integer variable would evaluate it: `HOME=1`, `HOME+=1`, `HOME++`, `++HOME`, and the
+// name with a subscript, nested or spread over lines (`HOME[a[1]]=1`). A subscript left open counts.
+func writesHome(text string) bool {
+	if homePreStep.MatchString(text) {
+		return true
+	}
+	for _, loc := range homeName.FindAllStringIndex(text, -1) {
+		rest := text[loc[1]:]
+		if strings.HasPrefix(rest, "[") {
+			depth, closed := 0, false
+			for position := 0; position < len(rest) && !closed; position++ {
+				switch rest[position] {
+				case '[':
+					depth++
+				case ']':
+					depth--
+					if depth == 0 {
+						rest, closed = rest[position+1:], true
+					}
+				}
+			}
+			if !closed {
+				return true
+			}
+		}
+		if assignmentOp.MatchString(rest) {
+			return true
+		}
+	}
+	return false
+}
+
+// skipWrapperOptions is the index after the options `--` and `-p` (repeated, `-pp`) that `builtin` and
+// `command` accept from the literal words of a call, from position.
+func skipWrapperOptions(words []string, position int) int {
+	for position < len(words) && (words[position] == "--" || wrapperP.MatchString(words[position])) {
+		position++
+	}
+	return position
 }
