@@ -1,6 +1,7 @@
 package prreviewguard
 
 import (
+	"errors"
 	"fmt"
 	"strings"
 	"time"
@@ -233,6 +234,9 @@ func parseShell(text string, deadline time.Time) (*syntax.File, error) {
 		if err == nil {
 			err = misreadHeredoc(file, text)
 		}
+		if err == nil {
+			err = exposeExtGlobs(file)
+		}
 		done <- parsed{file, err}
 	}()
 	timer := time.NewTimer(time.Until(deadline))
@@ -248,6 +252,9 @@ func parseShell(text string, deadline time.Time) (*syntax.File, error) {
 
 func (a *analysis) parse(text string) *syntax.File {
 	file, err := parseShell(text, a.deadline)
+	if errors.Is(err, errTooManyExtGlobs) {
+		giveUp("the extended globs and single quotes of the command would take more than %d bytes of padding to read", maxExtGlobPadding)
+	}
 	if err != nil {
 		giveUp("the command does not parse (%v)", err)
 	}
@@ -290,13 +297,16 @@ func (k *walker) stmtList(list []*syntax.Stmt, st *state) {
 	}
 }
 
-// subs walks node for command and process substitutions, which run in a subshell started from st.
+// subs walks node for command and process substitutions, which run in a subshell started from st, and
+// for the `${name:=word}` and `${name=word}` expansions, which assign in the shell that expands them.
 func (k *walker) subs(node syntax.Node, st *state) {
 	if node == nil {
 		return
 	}
 	syntax.Walk(node, func(n syntax.Node) bool {
 		switch x := n.(type) {
+		case *syntax.ParamExp:
+			k.expansionAssigns(x, st)
 		case *syntax.CmdSubst:
 			inner := *st
 			inner.piped = false
@@ -312,6 +322,23 @@ func (k *walker) subs(node syntax.Node, st *state) {
 		}
 		return true
 	})
+}
+
+// expansionAssigns notes the variable a `${name:=word}` or `${name=word}` assigns, as the assignment
+// `name=word` would; an indirect one assigns a variable the program names at run time.
+func (k *walker) expansionAssigns(x *syntax.ParamExp, st *state) {
+	if x.Param == nil || x.Exp == nil || (x.Exp.Op != syntax.AssignUnset && x.Exp.Op != syntax.AssignUnsetOrNull) {
+		return
+	}
+	env := &envFx{}
+	if x.Excl {
+		env.clear = true
+	} else {
+		value := k.word(x.Exp.Word)
+		env.note(x.Param.Value, value)
+		k.commandVar(x.Param.Value, value, st, env)
+	}
+	fold(env, st)
 }
 
 // stmt reads one statement, updating st as the shell would; it reports a command that cannot fail.
