@@ -41,7 +41,7 @@ func (k *walker) constants(file *syntax.File) map[string]string {
 	changed := map[string]bool{}
 	disabled := shellVariables.MatchString(unsetVariables.ReplaceAllString(k.src, ""))
 	var path []syntax.Node
-	arithmeticEnd := -1
+	var arithmetic span
 	syntax.Walk(file, func(n syntax.Node) bool {
 		if n == nil {
 			path = path[:len(path)-1]
@@ -58,8 +58,7 @@ func (k *walker) constants(file *syntax.File) map[string]string {
 				changed[loop.Name.Value] = true
 			}
 		case *syntax.ArithmExp, *syntax.ArithmCmd, *syntax.LetClause:
-			if end := int(n.End().Offset()); end > arithmeticEnd {
-				arithmeticEnd = end
+			if arithmetic.opens(n) {
 				for _, name := range identifier.FindAllString(k.slice(n), -1) {
 					changed[name] = true
 				}

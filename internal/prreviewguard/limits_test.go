@@ -2,8 +2,11 @@ package prreviewguard
 
 import (
 	"bytes"
+	"encoding/json"
 	"fmt"
 	"io"
+	"os"
+	"path/filepath"
 	"strings"
 	"testing"
 	"time"
@@ -23,8 +26,8 @@ func TestOverallDeadlineRefuses(t *testing.T) {
 }
 
 // The deadline bounds the whole run, not only the phases that check it: a run that is stuck before any
-// of them (here, reading the payload) is refused when the deadline passes, and what it writes later is
-// never copied out.
+// of them (here, reading the payload) is refused when the deadline passes, and what it writes once it
+// is released is never copied out.
 func TestARunStuckInAnyPhaseIsRefusedAtTheDeadline(t *testing.T) {
 	previous := hookDeadline
 	hookDeadline = 100 * time.Millisecond
@@ -32,22 +35,64 @@ func TestARunStuckInAnyPhaseIsRefusedAtTheDeadline(t *testing.T) {
 	stuck, release := io.Pipe()
 	t.Cleanup(func() { _ = release.Close() })
 	var stdout, stderr bytes.Buffer
-	began := time.Now()
-	code := Run(stuck, &stdout, &stderr, []string{"CLAUDE_CODE_ENTRYPOINT=cli"}, t.TempDir())
-	if elapsed := time.Since(began); elapsed > wallBound(5*time.Second) {
-		t.Errorf("the run was waited for %s past a deadline of 100ms", elapsed)
+	returned := make(chan int, 1)
+	go func() {
+		returned <- Run(stuck, &stdout, &stderr, []string{"CLAUDE_CODE_ENTRYPOINT=cli"}, t.TempDir())
+	}()
+	var code int
+	select {
+	case code = <-returned:
+	case <-time.After(wallBound(5 * time.Second)):
+		t.Fatal("Run was still waiting for the stuck run past a deadline of 100ms")
 	}
 	if code != refused || !strings.HasPrefix(stderr.String(), "Refused:") || !strings.Contains(stderr.String(), "deadline") || stdout.Len() != 0 {
 		t.Errorf("exit %d, want %d naming the deadline (stdout %q, stderr %q)", code, refused, stdout.String(), stderr.String())
 	}
+	refusal := stderr.String()
+	_ = release.Close()
+	time.Sleep(100 * time.Millisecond)
+	if stdout.Len() != 0 || stderr.String() != refusal {
+		t.Errorf("the abandoned run wrote after the deadline (stdout %q, stderr %q)", stdout.String(), stderr.String())
+	}
 }
 
-// Many lines of nested arithmetic expansions, none of which assigns, are read in time that does not
-// grow with the square of the nesting: a nested expansion is read inside the text of the one around it.
+// A pr-reviewer verdict that is being recorded when the deadline passes is let through, as every failure
+// of that path is: a SubagentStop hook never blocks. The git of the recording hangs and leaves a child
+// holding its output pipes, so the run stays stuck past the deadline and Run answers for it.
+func TestARecordingThatRunsOutOfTimeIsLetThrough(t *testing.T) {
+	fx := newFixture(t)
+	sf := &stopFixture{fixture: fx}
+	rec := fx.build("rec")
+	tip := fx.git(rec, "rev-parse", "HEAD")
+	base := fx.git(rec, "merge-base", "HEAD", "origin/production")
+	data, err := json.Marshal(map[string]any{"hook_event_name": "SubagentStop", "agent_type": "pr-reviewer", "agent_id": "a1", "cwd": rec,
+		"last_assistant_message": sf.report(tip, "ready to merge", base, "")})
+	if err != nil {
+		t.Fatal(err)
+	}
+	fx.stubBinary(filepath.Join(fx.tmp, "stubs", "held"), "git")
+	previous := hookDeadline
+	hookDeadline = 500 * time.Millisecond
+	t.Cleanup(func() { hookDeadline = previous })
+	began := time.Now()
+	code, stderr, stdout := fx.run(string(data), invocation{entrypoint: cli(), pathOnly: filepath.Join(fx.tmp, "stubs", "held") + ":" + os.Getenv("PATH"), procCwd: rec})
+	if elapsed := time.Since(began); elapsed > wallBound(2500*time.Millisecond) {
+		t.Errorf("the run was waited for %s past a deadline of 500ms", elapsed)
+	}
+	if code != allowed || strings.Contains(stderr, "Refused:") || stdout != "" {
+		t.Errorf("exit %d, want %d without a refusal (stdout %q, stderr %q)", code, allowed, stdout, stderr)
+	}
+}
+
+// Many lines of nested arithmetic expansions are read in time that does not grow with the square of the
+// nesting: a nested expansion is part of the text of the one around it and is not read again.
 func TestNestedArithmeticExpansionsAreReadQuickly(t *testing.T) {
 	fx := behaviourFixture(t)
-	line := `: "` + strings.Repeat("$((", 660) + " 1 " + strings.Repeat("))", 660) + `"`
-	command := "echo --no-verify\n" + strings.Repeat(line+"\n", 60)
+	line := `: "` + strings.Repeat("$((", 900) + " 1 " + strings.Repeat("))", 900) + `"`
+	command := "echo --no-verify\n" + strings.Repeat(line+"\n", 100)
+	if len(command) > maxCommandBytes {
+		t.Fatalf("the command is %d bytes, over the cap of %d", len(command), maxCommandBytes)
+	}
 	began := time.Now()
 	code, stderr, _ := fx.run(bashPayload(command, fx.repo["reviewed"]), invocation{entrypoint: cli(), procCwd: fx.tmp})
 	if elapsed := time.Since(began); elapsed > wallBound(5*time.Second) {
@@ -56,6 +101,29 @@ func TestNestedArithmeticExpansionsAreReadQuickly(t *testing.T) {
 	if code != allowed {
 		t.Errorf("exit %d, want %d (%.200s)", code, allowed, stderr)
 	}
+}
+
+// An arithmetic expansion is skipped only when it lies inside the text of one already read: the walk
+// visits the command of a statement before its redirections, which are written first, so an expansion
+// that merely ends earlier is not nested and still changes what a variable holds.
+func TestArithmeticInARedirectionStillChangesWhatAVariableHolds(t *testing.T) {
+	fx := behaviourFixture(t)
+	fx.runBehaviour(t, []behaviour{
+		{"an assignment in an output redirection written before the command", "@unreviewed@",
+			"D=@reviewed@; >$((D=1)) echo $((2)); cd $D; gh pr create --fill", refused, "cannot determine"},
+		{"an assignment in an input redirection written before the command", "@unreviewed@",
+			"D=@reviewed@; <$((D=1)) cat $((22)); cd $D; gh pr create --fill", refused, "cannot determine"},
+		{"an assignment in an error redirection written before the command", "@unreviewed@",
+			"D=@reviewed@; 2>$((D=1)) cat $((22)); cd $D; gh pr create --fill", refused, "cannot determine"},
+		{"an assignment nested in another expansion", "@unreviewed@",
+			"D=@reviewed@; : $(( $((D=1)) )); cd $D; gh pr create --fill", refused, "cannot determine"},
+		{"an expansion that assigns nothing leaves the variable known", "@unreviewed@",
+			"D=@reviewed@; : $((1)); cd $D; gh pr create --fill", allowed, ""},
+		{"an assignment in a redirection before a push of the variable", "@unreviewed@",
+			`B=main; >$((B=feat)) echo $((1)); git push origin "$B"`, refused, "built at run time"},
+		{"an assignment nested in another expansion before a push of the variable", "@unreviewed@",
+			`B=main; : $(( $((B=feat)) )); git push origin "$B"`, refused, "built at run time"},
+	})
 }
 
 func TestTooManyCallsAreRefused(t *testing.T) {

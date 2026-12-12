@@ -150,6 +150,22 @@ func (k *walker) staticWords(args []*syntax.Word) []string {
 	return (&walker{a: &analysis{}, src: k.src}).words(args)
 }
 
+// span is the text of the arithmetic node a walk read last. A node nested in it is part of that text and
+// is not read again, which keeps the time of a deep nesting from growing with its square; a node that only
+// ends before it does is not nested (the walk visits the command of a statement before its redirections,
+// which are written first), so the test is containment, not the end.
+type span struct{ start, end int }
+
+// opens is true for a node that lies outside the span, which it then becomes.
+func (s *span) opens(n syntax.Node) bool {
+	start, end := int(n.Pos().Offset()), int(n.End().Offset())
+	if start >= s.start && end <= s.end {
+		return false
+	}
+	*s = span{start, end}
+	return true
+}
+
 // shadows is true for a program that may change what a command name runs, or what a name stands for: a
 // function, an alias, a PATH, text it evaluates, a command table or alias table of the shell (BASH_CMDS,
 // BASH_ALIASES and the other BASH_ names, spelled however the program spells them), a nameref, and the
@@ -158,7 +174,7 @@ func shadows(file *syntax.File, src string) bool {
 	found := false
 	reader := &walker{a: &analysis{}, src: src}
 	bodies := map[*syntax.Word]bool{}
-	arithmeticEnd := -1
+	var arithmetic span
 	syntax.Walk(file, func(n syntax.Node) bool {
 		switch x := n.(type) {
 		case *syntax.FuncDecl:
@@ -183,8 +199,7 @@ func shadows(file *syntax.File, src string) bool {
 				found = found || namesAVariableThatSwaps([]string{loop.Name.Value})
 			}
 		case *syntax.ArithmCmd, *syntax.ArithmExp, *syntax.CStyleLoop, *syntax.LetClause:
-			if start, end := int(x.Pos().Offset()), int(x.End().Offset()); start >= 0 && start <= end && end <= len(src) && end > arithmeticEnd {
-				arithmeticEnd = end
+			if start, end := int(x.Pos().Offset()), int(x.End().Offset()); start >= 0 && start <= end && end <= len(src) && arithmetic.opens(x) {
 				found = found || arithmeticSwaps(src[start:end])
 			}
 		}
