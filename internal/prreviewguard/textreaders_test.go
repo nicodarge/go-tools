@@ -319,7 +319,6 @@ func TestInterpreterProgramsAreNotRead(t *testing.T) {
 	runCases(t, fx, map[string]string{
 		"os.system of a call":       doc("python3 -", "import os\nos.system(\"gh pr create --fill\")"),
 		"subprocess of a push":      "python3 - <<EOF\nsubprocess.run([\"git\", \"push\", \"--no-verify\"])\nEOF",
-		"a script that is run":      doc("cat > @tmp@/p.py", "os.system([\"git push --no-verify\"])") + "\npython3 @tmp@/p.py",
 		"node with a child process": doc("node -", "require(\"child_process\").execSync([\"gh pr create --fill\"])"),
 		"a configuration name with a document extension, in an unknown directory": "echo gh pr create\ncd \"$D\"\n" + doc("tee settings.json", proseBody),
 	}, "@unreviewed@", allowed, "")

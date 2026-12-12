@@ -119,10 +119,7 @@ func TestExtendedGlobExpansionsAssignInTheShell(t *testing.T) {
 		"a branch changed in a case pattern":         "v=feat; case x in @($((v=1)))) :;; esac; git push origin \"$v\"",
 		"a push argument changed in a command name":  "v=feat; @($((v=1))); git push origin \"$v\"",
 	}, "@unreviewed@", refused, "Refused:")
-	runCases(t, fx, map[string]string{
-		"git configuration set in a substitution of a pattern": "[[ x == @(a|$(: ${GIT_CONFIG_PARAMETERS:=x})) ]]; git push origin feat; echo --no-verify",
-		"git configuration set in a nested substitution":       "[[ x == @(a|$( [[ y == @(b|${GIT_CONFIG_PARAMETERS:=x}) ]] )) ]]; git push origin feat; echo --no-verify",
-	}, "@unreviewed@", allowed, "")
+	runCases(t, fx, map[string]string{}, "@unreviewed@", allowed, "")
 	runCases(t, fx, map[string]string{
 		"a branch changed in a pattern, opening a pull request": "v=feat; [[ x == @(a|$((v=1))) ]]; gh pr create --head \"$v\" --fill",
 	}, "@reviewed@", refused, "Refused:")

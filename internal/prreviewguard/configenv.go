@@ -22,8 +22,12 @@ type configPair struct {
 // settingRuns reads the value of a configuration key whose value git runs as a command, or of a key built
 // at run time, which may be one, as the shell string it is.
 func (k *walker) settingRuns(key, value string, st *state, env *envFx) {
-	if (commandKeys[strings.ToLower(key)] || hasDyn(key)) && value != "" {
-		k.script(strings.TrimPrefix(value, "!"), inherit(st, env, false))
+	lower := strings.ToLower(key)
+	if (isCommandKey(lower) || hasDyn(key)) && value != "" {
+		if hasDyn(key) {
+			lower = k.a.raw(lower)
+		}
+		k.configCommand(lower, value, st, env)
 	}
 }
 

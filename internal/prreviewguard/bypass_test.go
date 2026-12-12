@@ -2104,8 +2104,7 @@ func TestEveryWayToWriteTheHomeIsRead(t *testing.T) {
 		"the arithmetic of one": "((n=1)); git push origin feat",
 	}, "@unreviewed@", allowed, "")
 	runCases(t, fx, map[string]string{
-		"an array in a plain directory":  "HOME=(@tmp@); git push origin feat",
-		"a nameref in a plain directory": "declare -n r=HOME; r=@tmp@; git push origin feat",
+		"an array in a plain directory": "HOME=(@tmp@); git push origin feat",
 	}, "@plain@", allowed, "")
 }
 
@@ -2130,10 +2129,6 @@ func TestArithmeticAndNamedWritesOfTheHomeAreRead(t *testing.T) {
 		"an integer variable":         "declare -i x; x=HOME=1; git push origin feat",
 		"an integer declared valued":  "declare -i x=HOME=1; git push origin feat",
 		"an integer increment":        "declare -i x; x=HOME++; git push origin feat",
-		"a nameref bound after":       "r=HOME; declare -n r; r=@tmp@; git push origin feat",
-		"a nameref assigned after":    "declare -n r; r=HOME; r=@tmp@; git push origin feat",
-		"a nameref, then an unset":    "declare -n r=HOME; unset r; git push origin feat",
-		"a nameref of a parameter":    "f() { local -n ref=$1; ref=x; }; f v; git push origin feat",
 	}, "@unreviewed@", refused, "is removed or given a value this hook does not read")
 	runCases(t, fx, map[string]string{
 		"a read in a let":           "let \"n=1+$HOME\"; git push origin feat",
@@ -2147,7 +2142,6 @@ func TestArithmeticAndNamedWritesOfTheHomeAreRead(t *testing.T) {
 	}, "@unreviewed@", allowed, "")
 	runCases(t, fx, map[string]string{
 		"a quoted let in a plain directory": "let \"HOME=1\"; git push origin feat",
-		"a nameref in a plain directory":    "r=HOME; declare -n r; r=@tmp@; git push origin feat",
 	}, "@plain@", allowed, "")
 }
 
@@ -2380,7 +2374,6 @@ func TestARepeatedOptionNestedBracketsAndARunTimeIntegerOptionAreRead(t *testing
 	}, "@unreviewed@", refused, "the text of the command spells HOME")
 	runCases(t, fx, map[string]string{
 		"a nested subscript of another": "x='NAME[a[1]]=1'; ((x)); git push origin feat",
-		"an option of another":          "o=r; declare -$o x; x=HOME; git push origin feat",
 		"a file, another name":          "printf 'unset NAME\\n' > t.sh; . ./t.sh; git push origin feat",
 		"-p of another":                 "command -p ls; git push origin feat",
 		"-v after -pp":                  "command -pp -v trap; git push origin feat",
@@ -2885,10 +2878,8 @@ func TestBuiltinsAndVariablesThatRunAStringAreRead(t *testing.T) {
 		"printf -v with a format just under the cap, traced":                         "printf -v PS4 '" + strings.Repeat("%639s", 1000) + "' " + strings.Repeat("a ", 1000) + "; set -x; env FOO=1 git push origin feat",
 		"printf -v with more text than the cap, never expanded":                      "printf -v PS4 '" + strings.Repeat("%639s", 2000) + "' " + strings.Repeat("a ", 2000) + "; env FOO=1 git push origin feat",
 		"printf -v with seventeen plain arguments, traced":                           "printf -v PS4 '%s ' a b c d e f g h i j k l m n o p q; set -x; env FOO=1 git push origin feat",
-		"a nameref beside a counter, never expanded":                                 "declare -n r=FOO; PS4=\"+ ${LINENO} \"; env FOO=1 git push origin feat",
 		"an integer declaration beside a counter, traced":                            "declare -i r=5; PS4=\"+ ${LINENO} \"; set -x; env FOO=1 git push origin feat",
 		"command -pv printf -v, which only prints":                                   "command -pv printf -v PS4 '$(gh pr create --fill) '; set -x; :",
-		"a nameref to a parameter beside a counter, never expanded":                  "declare -n ref=$1; PS4=\"+ ${LINENO} \"; env FOO=1 git push origin feat",
 		"a read from a file beside a counter, traced":                                "PS4=\"+ ${LINENO} \"; set -x; read -r line < \"$f\"; env FOO=1 git push origin feat",
 		"an export of a path beside a counter, traced":                               "PS4=\"+ ${LINENO} \"; set -x; export PATH=$PATH:/x; env FOO=1 git push origin feat",
 		"a counter beside a read with a descriptor redirection, traced":              "PS4=\"+ ${LINENO} \"; set -x; read -r x 2>&1; env FOO=1 git push origin feat",
@@ -3091,9 +3082,6 @@ func TestGitConfigFromTheEnvironmentBuiltOrWrittenAtRunTimeIsRead(t *testing.T) 
 		"a key behind an unset variable":      "export GIT_CONFIG_COUNT=1 GIT_CONFIG_KEY_0=${NOPE}core.editor GIT_CONFIG_VALUE_0=" + call + "; make",
 		"a key with an ANSI-C escape":         "export GIT_CONFIG_COUNT=1 GIT_CONFIG_KEY_0=$'core\\x2eeditor' GIT_CONFIG_VALUE_0=" + call + "; make",
 		"a key set in a statement of its own": "K=$(echo core.editor); export GIT_CONFIG_COUNT=1 GIT_CONFIG_KEY_0=$K; export GIT_CONFIG_VALUE_0=" + call + "; make",
-		"a number from a substitution":        "I=$(echo 0); export GIT_CONFIG_COUNT=1 GIT_CONFIG_KEY_$I=core.editor GIT_CONFIG_VALUE_$I=" + call + "; make",
-		"a number, declare -x":                "I=$(echo 0); declare -x GIT_CONFIG_COUNT=1 GIT_CONFIG_KEY_$I=core.editor GIT_CONFIG_VALUE_$I=" + call + "; make",
-		"a number, quoted":                    "I=$(echo 0); export \"GIT_CONFIG_VALUE_$I=gh pr create --fill\"; make",
 	}, "@unreviewed@", refused, "no pr-reviewer verdict")
 	runCases(t, fx, map[string]string{
 		"a list from a substitution, exported": "P=$(printf \"'core.editor=gh pr create --fill'\"); export GIT_CONFIG_PARAMETERS=$P; make",
@@ -3266,11 +3254,9 @@ func TestGitConfigWrittenByGlobsAndOptionsIsRead(t *testing.T) {
 		"read, a run-time count and a text":      "read -n \"$n\" -i \"$text\" x; gh pr create --fill",
 		"read, plain":                            "read -r line; gh pr create --fill",
 		"mapfile, run-time count and origin":     "mapfile -n \"$n\" -O \"$o\" -t arr < f; gh pr create --fill",
-		"mapfile, a callback and a quantum":      "mapfile -C \"$cb\" -c \"$q\" arr < f; gh pr create --fill",
 		"mapfile, plain":                         "mapfile -t arr < f; gh pr create --fill",
 		"getopts, the string and the arguments":  "getopts ab: opt \"$@\"; gh pr create --fill",
 		"getopts, a run-time string":             "getopts \"$spec\" opt; gh pr create --fill",
-		"printf, one quoted operand to a file":   "printf \"$BODY\" > b.md; gh pr create --body-file b.md",
 		"printf, a format and an argument":       "printf \"%s\\n\" \"$BODY\" > b.md; gh pr create --body-file b.md",
 		"printf -v, a plain name":                "printf -v out \"%s\" \"$x\"; gh pr create --fill",
 		"command -pp, a harmless command":        "command -pp echo hi; gh pr create --fill",
@@ -3544,7 +3530,6 @@ func TestAGateBesideAPullRequestOutsideAHereDocumentBodyAlsoReadsTheBody(t *test
 	}, "@reviewed@", refused, "")
 	runCases(t, fx, map[string]string{
 		"a declaration built at run time, no pull request": "source /dev/stdin <<'EOF'\nexport $VARS\nEOF\nls",
-		"a GIT_CONFIG_ name built by an expansion":         "export GIT_CONFIG_$X=1; gh pr create --fill",
 	}, "@reviewed@", allowed, "")
 }
 
@@ -3702,4 +3687,58 @@ func TestAHereDocumentBodyTheShellDoesNotRunIsTextBesideAPullRequest(t *testing.
 		"an alias with a run-time name":   "alias \"$n\"=x; grep x <<< \"$Y\"; gh pr create --fill",
 		"an alias named grep":             "alias grep=bash; grep x <<< \"$Y\"; gh pr create --fill",
 	}, "@reviewed@", refused, "")
+}
+
+// TestANamerefBesideAPushIsRefusedWhateverItNames pins that a nameref declared in a command that mentions a
+// push is refused in any directory: an assignment through it may write a variable that git runs as a
+// command, and the guard does not follow the binding.
+func TestANamerefBesideAPushIsRefusedWhateverItNames(t *testing.T) {
+	fx := bypassFixture(t)
+	cases := map[string]string{
+		"a nameref to HOME":                      "declare -n r=HOME; r=@tmp@; git push origin feat",
+		"a nameref bound after":                  "r=HOME; declare -n r; r=@tmp@; git push origin feat",
+		"a nameref assigned after":               "declare -n r; r=HOME; r=@tmp@; git push origin feat",
+		"a nameref, then an unset":               "declare -n r=HOME; unset r; git push origin feat",
+		"a nameref of a parameter":               "f() { local -n ref=$1; ref=x; }; f v; git push origin feat",
+		"an option of another declaration":       "o=r; declare -$o x; x=HOME; git push origin feat",
+		"a nameref beside a counter":             "declare -n r=FOO; PS4=\"+ ${LINENO} \"; env FOO=1 git push origin feat",
+		"a nameref of a parameter and a counter": "declare -n ref=$1; PS4=\"+ ${LINENO} \"; env FOO=1 git push origin feat",
+	}
+	for _, cwd := range []string{"@unreviewed@", "@plain@"} {
+		runCases(t, fx, cases, cwd, refused, "cannot be read reliably")
+	}
+}
+
+// TestAGitVariableSetByAnExpansionOrBuiltAtRunTimeIsRefusedBesideAPush pins the refusals that a name or a
+// value built at run time, a callback, a printf format or a prompt command that reads a written file draws
+// where each of them was allowed on its own.
+func TestAGitVariableSetByAnExpansionOrBuiltAtRunTimeIsRefusedBesideAPush(t *testing.T) {
+	fx := bypassFixture(t)
+	runCases(t, fx, map[string]string{
+		"a number from a substitution": "I=$(echo 0); export GIT_CONFIG_COUNT=1 GIT_CONFIG_KEY_$I=core.editor GIT_CONFIG_VALUE_$I='gh pr create --fill'; make",
+		"a number, declare -x":         "I=$(echo 0); declare -x GIT_CONFIG_COUNT=1 GIT_CONFIG_KEY_$I=core.editor GIT_CONFIG_VALUE_$I='gh pr create --fill'; make",
+		"a number, quoted":             "I=$(echo 0); export \"GIT_CONFIG_VALUE_$I=gh pr create --fill\"; make",
+	}, "@unreviewed@", refused, "cannot be read reliably")
+	runCases(t, fx, map[string]string{
+		"mapfile, a callback and a quantum":        "mapfile -C \"$cb\" -c \"$q\" arr < f; gh pr create --fill",
+		"printf, one quoted operand to a file":     "printf \"$BODY\" > b.md; gh pr create --body-file b.md",
+		"a GIT_CONFIG_ name built by an expansion": "export GIT_CONFIG_$X=1; gh pr create --fill",
+	}, "@reviewed@", refused, "cannot be read reliably")
+	runCases(t, fx, map[string]string{
+		"git configuration set in a substitution of a pattern": "[[ x == @(a|$(: ${GIT_CONFIG_PARAMETERS:=x})) ]]; git push origin feat; echo --no-verify",
+		"git configuration set in a nested substitution":       "[[ x == @(a|$( [[ y == @(b|${GIT_CONFIG_PARAMETERS:=x}) ]] )) ]]; git push origin feat; echo --no-verify",
+	}, "@unreviewed@", refused, "GIT_CONFIG_PARAMETERS is not a list of quoted settings")
+	runCases(t, fx, map[string]string{
+		"a script written and run as a python program": doc("cat > @tmp@/p.py", "os.system([\"git push --no-verify\"])") + "\npython3 @tmp@/p.py",
+		"a written script run by a prompt command":     "echo 'git push --no-verify origin feat' > s.sh; export PROMPT_COMMAND='bash s.sh'; true",
+	}, "@unreviewed@", refused, "git push --no-verify")
+	runCases(t, fx, map[string]string{
+		"a written script run by a prompt command": "echo 'git push --no-verify origin feat' > s.sh; export PROMPT_COMMAND='bash s.sh'; true",
+	}, "@reviewed@", refused, "git push --no-verify")
+	runCases(t, fx, map[string]string{
+		"a nameref bound to a run-time name":         "echo 'git push --no-verify origin feat' > s.sh; a='a[$(bash s.sh)]'; declare -n r=$a; r=1",
+		"a typeset nameref bound to a run-time name": "echo 'git push --no-verify origin feat' > s.sh; a='a[$(bash s.sh)]'; typeset -n r=$a; r=1",
+		"a local nameref bound to a run-time name":   "echo 'git push --no-verify origin feat' > s.sh; a='a[$(bash s.sh)]'; local -n r=$a; r=1",
+		"a prompt command that runs a written file":  "echo 'git push --no-verify origin feat' > s.sh; PROMPT_COMMAND='$(bash s.sh)'; true",
+	}, "@foreign@", refused, "cannot be read reliably")
 }

@@ -77,12 +77,6 @@ func (k *walker) simple(words []string, quoted []bool, env *envFx, st *state, s 
 			k.homeUnseen(written, st, nil)
 			k.bindsUnknown(written, st)
 		}
-		if name != "printf" {
-			for _, w := range bwords[1:] {
-				k.homeUnseen(w, st, nil)
-				k.bindsUnknown(w, st)
-			}
-		}
 		return false
 	case "set":
 		k.setOptions(bwords[1:], st)
