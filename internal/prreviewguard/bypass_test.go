@@ -1384,6 +1384,12 @@ func TestAPrefixOfGHRepoBeforeAFunctionThatRunsAPullRequestIsRefused(t *testing.
 		"a pipe":                        "f() { gh pr create --fill; }; GH_REPO=nicodarge/other f | cat",
 		"a subshell":                    "f() { gh pr create --fill; }; (GH_REPO=nicodarge/other f)",
 		"an earlier export of the same": "export GH_REPO=nicodarge/reviewed; f() { gh pr create --fill; }; GH_REPO=nicodarge/other f",
+		"a here-document shell":         "f() { gh pr create --fill; }; export -f f; bash <<'EOF'\nGH_REPO=nicodarge/other f\nEOF",
+		"an unquoted here-document":     "f() { gh pr create --fill; }; export -f f; bash <<EOF\nGH_REPO=nicodarge/other f\nEOF",
+		"bash -s with a here-document":  "f() { gh pr create --fill; }; export -f f; bash -s <<'EOF'\nGH_REPO=nicodarge/other f\nEOF",
+		"a here-string":                 "f() { gh pr create --fill; }; export -f f; bash <<< 'GH_REPO=nicodarge/other f'",
+		"source of a here-document":     "f() { gh pr create --fill; }; source /dev/stdin <<'EOF'\nGH_REPO=nicodarge/other f\nEOF",
+		"a dot of a here-document":      "f() { gh pr create --fill; }; . /dev/stdin <<'EOF'\nGH_REPO=nicodarge/other f\nEOF",
 	}, "@reviewed@", refused, "")
 	runCases(t, fx, map[string]string{
 		"a function that reads it":              "f() { echo \"$GH_REPO\"; }; GH_REPO=nicodarge/other f",

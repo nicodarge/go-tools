@@ -260,5 +260,8 @@ func TestAPrefixOfGHRepoBeforeAFunctionBesideAPushOrPullRequestIsRefused(t *test
 		"a function that does nothing, the clone's own prefix":        "f() { echo; }; GH_REPO=nicodarge/reviewed f; gh pr create --fill",
 		"a function that does nothing, beside a push":                 "f() { echo; }; GH_REPO=nicodarge/other f; git push origin feat_x",
 		"a function that pushes":                                      "f() { git push origin feat_x; }; GH_REPO=nicodarge/other f",
+		"a prefix naming the clone's own repository":                  "f() { gh pr create --fill; }; GH_REPO=nicodarge/reviewed f",
+		"an empty prefix":            "f() { gh pr create --fill; }; GH_REPO= f",
+		"a prefix built at run time": "f() { gh pr create --fill; }; GH_REPO=$X f",
 	}, "@reviewed@", refused, "")
 }
