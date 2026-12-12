@@ -3,10 +3,12 @@ package prreviewguard
 import (
 	"fmt"
 	"os"
+	"os/exec"
 	"path/filepath"
 	"strconv"
 	"strings"
 	"testing"
+	"time"
 )
 
 func TestMain(m *testing.M) {
@@ -15,8 +17,22 @@ func TestMain(m *testing.M) {
 		os.Exit(fakeGH())
 	case "pr-review-record":
 		os.Exit(fakeRecord())
+	case "git":
+		os.Exit(fakeHeldGit())
 	}
 	os.Exit(m.Run())
+}
+
+// fakeHeldGit is a git that hands its output pipes to a child and then hangs: killed at the deadline, it
+// leaves the child holding the pipes, so the caller that waits for them stays stuck for the child's lifetime.
+func fakeHeldGit() int {
+	child := exec.Command("sleep", "10")
+	child.Stdout, child.Stderr = os.Stdout, os.Stderr
+	if err := child.Start(); err != nil {
+		return 1
+	}
+	time.Sleep(time.Minute)
+	return 0
 }
 
 // fakeGH answers `gh pr view` from FAKE_GH_STDOUT, FAKE_GH_STDERR and FAKE_GH_EXIT.
