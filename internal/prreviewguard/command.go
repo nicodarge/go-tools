@@ -92,7 +92,7 @@ func (k *walker) changeDir(args []string, st *state) bool {
 		}
 	}
 	physical, explicit := false, false
-	for len(rest) > 0 && (rest[0] == "-L" || rest[0] == "-P" || rest[0] == "-e" || rest[0] == "-@") {
+	for len(rest) > 0 && (rest[0] == "-L" || rest[0] == "-P" || rest[0] == "-e") {
 		switch rest[0] {
 		case "-L":
 			physical, explicit = false, true

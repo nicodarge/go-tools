@@ -333,32 +333,6 @@ func runsTrap(words []string) bool {
 	return false
 }
 
-// unwrapBuiltins drops the `builtin` and `command` in front of a builtin that simple reads, with their
-// literal options `-p` and `--`, so that it is read as the shell runs it. A run-time or glob word, any
-// other option (`-v` and `-V` print), another command or nothing after them leaves the call as it is, on
-// the wrapper path.
-func unwrapBuiltins(words []string) []string {
-	position := 0
-	for position < len(words) && (words[position] == "builtin" || words[position] == "command") {
-		position++
-		position = skipWrapperOptions(words, position)
-		if position >= len(words) || strings.HasPrefix(words[position], "-") || hasDyn(words[position]) || strings.ContainsAny(words[position], "*?[{~") {
-			return words
-		}
-	}
-	if !shellBuiltins[words[position]] {
-		return words
-	}
-	return words[position:]
-}
-
-// wrapperP is the option `-p` of `command`, which bash accepts repeated (`-pp`).
-// shellBuiltins are the builtins that simple reads for what they change in the shell (`builtin cd`, `command
-// source`): a command behind `builtin` or `command` that is not one stays on the wrapper path.
-var wrapperP = regexp.MustCompile(`^-p+$`)
-
-var shellBuiltins = setOf("cd", "pushd", "popd", "unset", "read", "mapfile", "readarray", "getopts", "printf", "set", "shopt", "alias", "trap", "eval", "source", ".", "let")
-
 // arithmeticContext is a command that holds an arithmetic evaluation or an indirection, where a text such
 // as `HOME=1` in a value is evaluated as an assignment: `((`, `$((`, `$[`, `let`, a comparison operator, a
 // subscript, an integer variable, `${!x}`.
@@ -620,13 +594,4 @@ func matchBrackets(text string) []int32 {
 		}
 	}
 	return closes
-}
-
-// skipWrapperOptions is the index after the options `--` and `-p` (repeated, `-pp`) that `builtin` and
-// `command` accept from the literal words of a call, from position.
-func skipWrapperOptions(words []string, position int) int {
-	for position < len(words) && (words[position] == "--" || wrapperP.MatchString(words[position])) {
-		position++
-	}
-	return position
 }

@@ -13,6 +13,7 @@ const (
 	maxSteps   = 400000
 	maxDepth   = 64
 	maxEntries = 128
+	maxTraps   = 64
 )
 
 // unreadable is the panic value of a command the guard cannot resolve: a refusal, not a crash.
@@ -33,6 +34,7 @@ type state struct {
 	gitCfg    bool
 	gitAlias  bool
 	gitDir    bool
+	cmdVar    bool
 	ghRepo    string
 	ghRepoSet bool
 	piped     bool
@@ -61,6 +63,7 @@ func merge(a, b state) state {
 	out.gitCfg = a.gitCfg || b.gitCfg
 	out.gitAlias = a.gitAlias || b.gitAlias
 	out.gitDir = a.gitDir || b.gitDir
+	out.cmdVar = a.cmdVar || b.cmdVar
 	switch {
 	case a.ghRepoSet && b.ghRepoSet && a.ghRepo != b.ghRepo:
 		out.ghRepo = ambiguousRepo
@@ -75,6 +78,7 @@ type entry struct {
 	hit      *hit
 	cwd      string
 	cwdKnown bool
+	trap     bool
 }
 
 type funcDef struct {
@@ -89,12 +93,26 @@ type analysis struct {
 	entries           []entry
 	keys              map[string]bool
 	funcs             map[string]funcDef
+	traps             []trapDef
+	trapSeen          map[string]bool
+	rerunning         bool
+	inTrap            bool
 	aliases           map[string]string
 	expanding         map[string]bool
 	file              *syntax.File
 	deadline          time.Time
 	pushMentioned     bool
 	prCreateMentioned bool
+	aliasUnread       bool
+	aliasDead         bool
+	aliasOff          bool
+	topStmt           *syntax.Stmt
+	aliasAt           map[string]int
+	unit              int
+	quotedWord        bool
+	readonlyMention   bool
+	inFunc            int
+	wholeMention      bool
 	ghRepoMentioned   bool
 	callMentioned     bool
 	trapMentioned     bool
@@ -140,7 +158,7 @@ func (a *analysis) add(h *hit, cwd string, known bool) {
 	if len(a.entries) >= maxEntries {
 		giveUp("too many calls to judge (more than %d)", maxEntries)
 	}
-	a.entries = append(a.entries, entry{hit: h, cwd: cwd, cwdKnown: known})
+	a.entries = append(a.entries, entry{hit: h, cwd: cwd, cwdKnown: known, trap: a.inTrap})
 }
 
 type walker struct {
@@ -427,7 +445,8 @@ func (k *walker) subs(node syntax.Node, st *state) {
 }
 
 // expansionAssigns notes the variable a `${name:=word}` or `${name=word}` assigns, as the assignment
-// `name=word` would; an indirect one assigns a variable the program names at run time.
+// `name=word` would; an indirect one assigns a variable the program names at run time, and so may a
+// variable git or gh runs as a command, when its value is built at run time.
 func (k *walker) expansionAssigns(x *syntax.ParamExp, st *state) {
 	if x.Param == nil || x.Exp == nil || (x.Exp.Op != syntax.AssignUnset && x.Exp.Op != syntax.AssignUnsetOrNull) {
 		return
@@ -435,10 +454,15 @@ func (k *walker) expansionAssigns(x *syntax.ParamExp, st *state) {
 	env := &envFx{}
 	if x.Excl {
 		env.clear = true
+		env.cmdVar = true
 	} else {
 		value := k.word(x.Exp.Word)
 		env.note(x.Param.Value, value)
-		k.commandVar(x.Param.Value, value, st, env)
+		if commandVars[x.Param.Value] && hasDyn(value) {
+			env.cmdVar = true
+		} else {
+			k.commandVar(x.Param.Value, value, st, env)
+		}
 	}
 	fold(env, st)
 }
@@ -589,8 +613,9 @@ func (k *walker) whileClause(c *syntax.WhileClause, st *state) {
 
 func (k *walker) forClause(c *syntax.ForClause, st *state) {
 	k.subs(c.Loop, st)
-	if loop, ok := c.Loop.(*syntax.WordIter); ok && loop.Name != nil && loop.Name.Value == claudeCode {
-		st.clear = true
+	if loop, ok := c.Loop.(*syntax.WordIter); ok && loop.Name != nil {
+		st.clear = st.clear || loop.Name.Value == claudeCode
+		st.cmdVar = st.cmdVar || commandVars[loop.Name.Value]
 	}
 	if loop, ok := c.Loop.(*syntax.WordIter); ok && loop.Name != nil {
 		k.homeUnseen(loop.Name.Value, st, nil)
@@ -630,7 +655,10 @@ func (k *walker) funcDecl(c *syntax.FuncDecl, st *state) {
 	}
 	k.a.funcs[name] = funcDef{body: c.Body, src: k.src}
 	inner := *st
+	k.a.inFunc++
 	k.stmt(c.Body, &inner)
+	k.a.inFunc--
+	k.rerunTraps(st)
 }
 
 func (k *walker) callFunc(def funcDef, st *state) {
@@ -640,7 +668,9 @@ func (k *walker) callFunc(def funcDef, st *state) {
 		giveUp("shell functions nested too deeply")
 	}
 	nk := k.nested(def.src)
+	k.a.inFunc++
 	nk.stmt(def.body, st)
+	k.a.inFunc--
 }
 
 const claudeCode = "CLAUDECODE"
@@ -650,6 +680,7 @@ type envFx struct {
 	gitCfg    bool
 	gitAlias  bool
 	gitDir    bool
+	cmdVar    bool
 	ghRepo    string
 	ghRepoSet bool
 	hidden    string
@@ -697,6 +728,7 @@ func fold(e *envFx, st *state) {
 	st.gitCfg = st.gitCfg || e.gitCfg
 	st.gitAlias = st.gitAlias || e.gitAlias
 	st.gitDir = st.gitDir || e.gitDir
+	st.cmdVar = st.cmdVar || e.cmdVar
 	if e.ghRepoSet {
 		st.ghRepo, st.ghRepoSet = e.ghRepo, true
 	}
@@ -753,6 +785,10 @@ func (k *walker) decl(c *syntax.DeclClause, st *state) {
 			if strings.IndexByte(word, '[') > 0 {
 				k.homeUnseen(word, st, scoped)
 			}
+			if globbed(arg.Value) {
+				word = k.a.addDyn(k.slice(arg.Value))
+				scoped.cmdVar = true
+			}
 			if name, value, ok := splitAssignment(word); ok {
 				// the parser keeps a quoted `NAME=value` as a plain word, but the shell assigns it.
 				scoped.note(name, value)
@@ -764,6 +800,10 @@ func (k *walker) decl(c *syntax.DeclClause, st *state) {
 			}
 			if hasDyn(word) && strings.Contains(k.a.raw(word), "=") {
 				scoped.clear = true
+				scoped.cmdVar = true
+			}
+			if hasDyn(word) || (c.Variant.Value != "export" && c.Variant.Value != "readonly" && namerefFlag.MatchString(word)) {
+				scoped.cmdVar = true
 			}
 			words = append(words, word)
 		case arg.Naked:
@@ -853,31 +893,47 @@ func (k *walker) call(c *syntax.CallExpr, s *syntax.Stmt, st *state) bool {
 	if globbed(c.Args[0]) && !k.markdownBullet(c.Args) {
 		words[0] = k.a.addDyn(k.slice(c.Args[0]))
 	}
+	if globReadBuiltins[baseName(words[0])] {
+		for index := 1; index < len(words); index++ {
+			if globbed(c.Args[index]) {
+				words[index] = k.a.addDyn(k.slice(c.Args[index]))
+			}
+		}
+	}
 	k.declThroughAWord(c, words, st)
 	quoted := make([]bool, len(c.Args))
 	for i, w := range c.Args {
 		quoted[i] = quotedWord(w)
 	}
+	head := 0
 	if c == k.timeDash {
-		words, quoted = words[1:], quoted[1:]
+		words, quoted, head = words[1:], quoted[1:], 1
 		if words[0] == "time" || words[0] == "!" || assignPrefix.MatchString(words[0]) {
 			k.runWords("", nextCommand, words, nil, env, st)
 		}
 	}
+	k.a.quotedWord = !plainLiteral(c.Args[head])
 	return k.simple(words, quoted, env, st, s)
 }
+
+// globReadBuiltins are the builtins whose options and names the guard reads: an unquoted glob in their
+// words may expand to a file name that spells an option or a variable, so it counts as built at run time.
+var globReadBuiltins = setOf("builtin", "command", "read", "mapfile", "readarray", "getopts", "printf")
 
 // declarationBuiltins are the builtins that assign the variables they are given.
 var declarationBuiltins = setOf("export", "declare", "typeset", "local", "readonly")
 
 // declThroughAWord reads a declaration the parser takes for an ordinary call: its name quoted or escaped,
-// or behind builtin and command (and command's -p). The arguments are read as the declaration they are,
+// or behind builtin and command (and command's -p and --). The arguments are read as the declaration they are,
 // quoted `NAME=value` words included.
 func (k *walker) declThroughAWord(c *syntax.CallExpr, words []string, st *state) {
 	index := 0
 	for index < len(words) && !hasDyn(words[index]) && (words[index] == "builtin" || words[index] == "command") {
-		index++
-		index = skipWrapperOptions(words, index)
+		start, ran, _ := behindWrapper(words[index:])
+		if !ran {
+			return
+		}
+		index += start
 	}
 	if index+1 >= len(words) || hasDyn(words[index]) || !declarationBuiltins[words[index]] {
 		return
@@ -888,4 +944,38 @@ func (k *walker) declThroughAWord(c *syntax.CallExpr, words []string, st *state)
 	}
 	text := words[index] + " " + k.src[start:end]
 	k.runParsed(text, st, false)
+}
+
+// endsLine is true when a newline that ends a command line lies between two top-level statements: one a
+// backslash does not join to the next line, or a comment's. A newline inside a quote, a bracket or a
+// compound command belongs to one statement, so it never separates two.
+func endsLine(command string, before, after *syntax.Stmt) bool {
+	start, end := int(before.End().Offset()), int(after.Pos().Offset())
+	if start < 0 || end > len(command) || start > end {
+		return false
+	}
+	gap := command[start:end]
+	for index := 0; index < len(gap); index++ {
+		switch gap[index] {
+		case '\\':
+			index++
+		case '#':
+			return strings.Contains(gap[index:], "\n")
+		case '\n':
+			return true
+		}
+	}
+	return false
+}
+
+// plainLiteral is true for a word written as unquoted, unescaped text, the only kind of command word bash
+// looks up in the alias table.
+func plainLiteral(w *syntax.Word) bool {
+	for _, part := range w.Parts {
+		lit, ok := part.(*syntax.Lit)
+		if !ok || strings.Contains(lit.Value, "\\") {
+			return false
+		}
+	}
+	return true
 }

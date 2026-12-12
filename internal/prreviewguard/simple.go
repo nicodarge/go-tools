@@ -15,8 +15,9 @@ func (k *walker) simple(words []string, quoted []bool, env *envFx, st *state, s 
 		env.noteWord(words[0])
 		return k.simple(words[1:], tailOf(quoted), env, st, s)
 	}
+	quotedFirst := k.a.quotedWord
+	k.a.quotedWord = false
 	wrapped := words
-	words = unwrapBuiltins(words)
 	first := baseName(words[0])
 	if runsTrap(wrapped) {
 		k.a.trapMentioned = true
@@ -24,84 +25,111 @@ func (k *walker) simple(words []string, quoted []bool, env *envFx, st *state, s 
 	if def, ok := k.a.funcs[wrapped[0]]; ok {
 		k.callFunc(def, st)
 	}
-	if text, ok := k.a.aliases[wrapped[0]]; ok && !k.a.expanding[wrapped[0]] {
+	if text, ok := k.a.aliases[wrapped[0]]; ok && !k.a.expanding[wrapped[0]] && !quotedFirst {
 		k.expandAlias(wrapped[0], text, wrapped[1:], tailOf(quoted), env, st)
 	}
 	if first == "[" || first == "test" {
 		k.testedOperands(words, st)
 	}
-	switch first {
+	bwords := unwrapBuiltin(words)
+	aliased := k.a.aliasDead || k.aliasedAmong(words[:len(words)-len(bwords)+1], quotedFirst)
+	name := bwords[0]
+	if native := baseName(name); native == "find" || native == "printf" || native == "true" || native == ":" {
+		name = native
+	}
+	switch name {
 	case "let":
-		for _, w := range words[1:] {
+		for _, w := range bwords[1:] {
 			k.arithmeticWord(w, st, true)
 		}
 		return false
 	case "cd", "pushd":
-		return k.changeDir(words[1:], st)
+		if aliased {
+			st.cwd, st.cwdKnown = "", false
+			return false
+		}
+		return k.changeDir(bwords[1:], st)
 	case "popd":
 		st.cwd, st.cwdKnown = "", false
 		return false
 	case "unset":
-		for _, w := range words[1:] {
+		for _, w := range bwords[1:] {
 			if w == claudeCode || hasDyn(w) {
 				st.clear = true
 			}
 			k.homeUnseen(w, st, nil)
 		}
-		return true
-	case "read", "mapfile", "readarray", "getopts":
-		assignsClaudeCode(words[1:], st)
-		for _, w := range words[1:] {
-			k.homeUnseen(w, st, nil)
-			k.bindsUnknown(w, st)
+		return k.unsetCannotFail(bwords[1:])
+	case "read", "mapfile", "readarray", "getopts", "printf":
+		for _, written := range writtenNames(name, bwords[1:]) {
+			if base, _, _ := strings.Cut(written, "["); base == claudeCode || hasDyn(written) {
+				st.clear = true
+			}
+			writesCommandVar(written, st)
+			k.homeUnseen(written, st, nil)
+			k.bindsUnknown(written, st)
 		}
-		return false
-	case "printf":
-		if len(words) > 2 && words[1] == "-v" && (words[2] == claudeCode || hasDyn(words[2])) {
-			st.clear = true
-		}
-		if len(words) > 2 && words[1] == "-v" {
-			k.homeUnseen(words[2], st, nil)
-			k.bindsUnknown(words[2], st)
+		if name != "printf" {
+			for _, w := range bwords[1:] {
+				k.homeUnseen(w, st, nil)
+				k.bindsUnknown(w, st)
+			}
 		}
 		return false
 	case "set":
-		k.setOptions(words[1:], st)
-		return true
+		k.setOptions(bwords[1:], st)
+		return setCannotFail(bwords[1:])
 	case "shopt":
-		for _, w := range words[1:] {
+		for _, w := range bwords[1:] {
 			if strings.Contains(w, "lastpipe") {
 				giveUp("shopt %s changes how the shell runs the next commands", w)
 			}
 		}
-		return true
+		if shoptUnsetsAliases(bwords[1:]) {
+			k.a.aliasOff = true
+		}
+		return shoptCannotFail(bwords[1:])
 	case "alias":
-		k.defineAliases(words[1:], env, st)
-		return true
+		k.defineAliases(bwords[1:], env, st, s)
+		return aliasCannotFail(bwords[1:])
+	case "unalias":
+		for _, w := range bwords[1:] {
+			if w == "-a" || hasDyn(w) {
+				k.a.aliasOff = true
+			}
+			k.a.aliasAt[w] = deadAlias
+		}
+		return len(bwords) == 2 && bwords[1] == "-a"
 	case "trap":
-		k.trap(words[1:], env, st)
-		return true
+		k.trap(bwords[1:], env, st)
+		return trapCannotFail(bwords[1:])
 	case "eval":
-		for _, w := range words[1:] {
+		for _, w := range bwords[1:] {
 			if hasDyn(w) {
 				k.lostDirectory(st, env)
 				k.unreadScript(st)
 			}
 		}
 		k.hiddenCall(st, env)
-		k.eval(words, env, st)
+		k.eval(bwords, env, st)
+		if aliased {
+			st.cwd, st.cwdKnown = "", false
+		}
+		return false
+	case "enable":
+		k.enable(bwords[1:])
 		return false
 	case "source", ".":
 		k.lostDirectory(st, env)
 		k.unreadScript(st)
 		k.hiddenCall(st, env)
-		if len(words) > 1 && (k.procSubstitution(words[1]) || (stdinLike(words[1]) && st.piped && !hasStdinRedirect(s))) {
+		if len(bwords) > 1 && (k.procSubstitution(bwords[1]) || (stdinLike(bwords[1]) && st.piped && !hasStdinRedirect(s))) {
 			giveUp("source of a script it reads from a pipe or a process substitution")
 		}
 		return false
 	case "find":
 		k.hiddenCall(st, env)
-		k.find(words, st)
+		k.find(bwords, st)
 		return false
 	case ":", "true":
 		return true
@@ -205,13 +233,54 @@ func (k *walker) find(words []string, st *state) {
 	}
 }
 
-func assignsClaudeCode(args []string, st *state) {
-	valueFlags := setOf("-p", "-d", "-n", "-N", "-t", "-u", "-i", "-C", "-c", "-s")
-	for index, w := range args {
-		if w == claudeCode || (hasDyn(w) && (index == 0 || !valueFlags[args[index-1]])) {
-			st.clear = true
+// aliasedAmong is true for a call whose words up to the builtin it runs, builtin and command included, may
+// not be what they look like: one of them is an alias, or a write to the alias table was not read (a name
+// built at run time, BASH_ALIASES, enable). Bash then runs something else, and the directory it would have
+// changed stays.
+func (k *walker) aliasedAmong(names []string, quoted bool) bool {
+	if k.a.aliasUnread {
+		return true
+	}
+	for index, name := range names {
+		if _, ok := k.a.aliases[name]; ok && !(index == 0 && quoted) {
+			return true
 		}
 	}
+	return false
+}
+
+// enable gives up on a command that mentions a push or a pull request, here-documents included, and may
+// stop the shell from running a builtin or replace it (-n or -f, spelled in any bundle of options or built
+// at run time): cd, eval, builtin or command then run a program of that name or nothing, and the directory
+// they would change stays.
+func (k *walker) enable(args []string) {
+	if (k.a.prose > 0 && k.a.dataBody) || !k.a.wholeMention {
+		return
+	}
+	for _, w := range args {
+		if w == "--" {
+			return
+		}
+		if hasDyn(w) || (strings.HasPrefix(w, "-") && strings.ContainsAny(w, "nf")) {
+			giveUp("enable may disable a builtin in a command that mentions a push or a pull request")
+		}
+	}
+}
+
+// unwrapBuiltin is the command that runs behind builtin and command, as behindWrapper reads their
+// options: the builtins the shell handles in place are the same behind them. A lookup or an option the
+// wrapper rejects stops the unwrapping, since nothing runs, and so does a word built at run time where an
+// option or the command name may be: it may spell an option or a builtin that moves the directory, so the
+// call stays the wrapper call it is.
+func unwrapBuiltin(words []string) []string {
+	for len(words) > 1 && !hasDyn(words[0]) && (words[0] == "builtin" || words[0] == "command") {
+		start, ran, dyn := behindWrapper(words)
+		if dyn || !ran {
+			break
+		}
+		words = words[start:]
+	}
+	return words
 }
 
 // setOptions notes the option that makes cd follow symbolic links physically: once it may be on, a
@@ -229,14 +298,26 @@ func shellQuote(word string) string {
 	return "'" + strings.ReplaceAll(word, "'", `'\''`) + "'"
 }
 
-func (k *walker) defineAliases(args []string, env *envFx, st *state) {
+// deadAlias is the command line of an alias that bash may not expand where the guard reads it: defined in a
+// subshell, a condition, a list or a text evaluated, or after expand_aliases was switched off.
+const deadAlias = int(^uint(0) >> 1)
+
+func (k *walker) defineAliases(args []string, env *envFx, st *state, s *syntax.Stmt) {
+	unconditional := s != nil && s == k.a.topStmt && !s.Background && !s.Negated && !s.Coprocess
 	for _, w := range args {
+		if hasDyn(w) {
+			k.a.aliasUnread = true
+		}
 		name, value, ok := strings.Cut(w, "=")
 		if !ok || name == "" {
 			continue
 		}
 		text := k.a.value(value)
 		k.a.aliases[name] = text
+		k.a.aliasAt[name] = deadAlias
+		if unconditional {
+			k.a.aliasAt[name] = k.a.unit
+		}
 		k.script(text, inherit(st, env, false))
 	}
 }
@@ -248,7 +329,13 @@ func (k *walker) expandAlias(name, text string, args []string, quoted []bool, en
 	expanded, next := k.aliasValue(text, map[string]bool{name: true})
 	k.a.expanding[name] = true
 	defer delete(k.a.expanding, name)
+	dead := k.a.aliasDead
+	defer func() { k.a.aliasDead = dead }()
+	k.a.aliasDead = dead || k.a.inFunc > 0 || k.a.aliasOff || k.a.aliasAt[name] >= k.a.unit
 	k.runWords(expanded, next, args, quoted, env, st)
+	if strings.HasSuffix(text, " ") || strings.HasSuffix(text, "\t") {
+		st.cwd, st.cwdKnown = "", false
+	}
 }
 
 // runWords runs the text of an alias value followed by the words after it, in the state next that the value
@@ -291,6 +378,12 @@ func (k *walker) runWords(expanded string, next aliasNext, args []string, quoted
 		}
 	}
 	k.runInShell(sb.String(), env, st)
+}
+
+// trapDef is a trap action; exit is set when only EXIT (or 0) installs it.
+type trapDef struct {
+	action string
+	exit   bool
 }
 
 // aliasNext says how bash reads the word after an alias value. The word is looked up as an alias in every
@@ -544,6 +637,7 @@ func literalWord(word *syntax.Word, source string) (string, bool) {
 }
 
 // trap reads the action of `trap action signal...`, which the shell runs later.
+// A `--` or `-p` anywhere is dropped, an action spelled that way included.
 func (k *walker) trap(args []string, env *envFx, st *state) {
 	var words []string
 	for _, w := range args {
@@ -552,8 +646,83 @@ func (k *walker) trap(args []string, env *envFx, st *state) {
 		}
 	}
 	if len(words) > 1 && words[0] != "" && words[0] != "-" {
-		k.script(words[0], inherit(st, env, false))
+		def := trapDef{action: words[0], exit: exitOnly(words[1:])}
+		key := "run|" + def.action
+		if def.exit {
+			key = "exit|" + def.action
+		}
+		if k.a.trapSeen == nil {
+			k.a.trapSeen = map[string]bool{}
+		}
+		if !k.a.trapSeen[key] {
+			if len(k.a.traps) >= maxTraps {
+				giveUp("too many traps to judge (more than %d)", maxTraps)
+			}
+			k.a.trapSeen[key] = true
+			k.a.traps = append(k.a.traps, def)
+		}
+		k.runTrap(def, env, st)
 	}
+}
+
+// runTrap reads a trap action that may have run, in a copy of the state: what it may have set stays set
+// (an EXIT action sets nothing, it runs after every command), and a directory it changes makes the
+// directory unknown, since the signal may or may not have come.
+func (k *walker) runTrap(def trapDef, env *envFx, st *state) {
+	was := k.a.inTrap
+	k.a.inTrap = true
+	defer func() { k.a.inTrap = was }()
+	inner := inherit(st, env, false)
+	before := inner
+	k.runScript(def.action, &inner)
+	if def.exit {
+		return
+	}
+	st.clear = st.clear || inner.clear
+	st.gitCfg = st.gitCfg || inner.gitCfg
+	st.gitAlias = st.gitAlias || inner.gitAlias
+	st.gitDir = st.gitDir || inner.gitDir
+	st.cmdVar = st.cmdVar || inner.cmdVar
+	if inner.cwd != before.cwd || inner.cwdKnown != before.cwdKnown {
+		st.cwd, st.cwdKnown = "", false
+	}
+}
+
+// rerunTraps reads again every trap that runs between commands, at each function definition and before
+// each git or gh call: the function, alias or variable an action names may have changed since it was
+// installed.
+func (k *walker) rerunTraps(st *state) {
+	k.rerun(st, false)
+}
+
+// rerunAllTraps reads every trap again, EXIT ones included, with the state the command ends in.
+func (k *walker) rerunAllTraps(st *state) {
+	k.rerun(st, true)
+}
+
+func (k *walker) rerun(st *state, exits bool) {
+	if k.a.rerunning {
+		return
+	}
+	k.a.rerunning = true
+	defer func() { k.a.rerunning = false }()
+	for index := 0; index < len(k.a.traps); index++ {
+		if def := k.a.traps[index]; exits || !def.exit {
+			k.runTrap(def, &envFx{}, st)
+		}
+	}
+}
+
+// exitOnly is true for signals that are all EXIT (or 0): its action runs when the shell ends, after every
+// command. Any other signal can be sent to the shell with kill, so its action runs in the shell between
+// commands.
+func exitOnly(signals []string) bool {
+	for _, signal := range signals {
+		if hasDyn(signal) || (signal != "0" && strings.ToUpper(signal) != "EXIT") {
+			return false
+		}
+	}
+	return true
 }
 
 func (k *walker) eval(words []string, env *envFx, st *state) {
@@ -589,6 +758,9 @@ func carryBack(before, inner state, st *state) {
 	}
 	if inner.gitDir != before.gitDir {
 		st.gitDir = inner.gitDir
+	}
+	if inner.cmdVar != before.cmdVar {
+		st.cmdVar = inner.cmdVar
 	}
 	if inner.ghRepo != before.ghRepo || inner.ghRepoSet != before.ghRepoSet {
 		st.ghRepo, st.ghRepoSet = inner.ghRepo, inner.ghRepoSet
@@ -813,9 +985,12 @@ func (k *walker) wrapper(words []string, env *envFx, st *state) {
 				if strings.HasPrefix(word, "--unset=") {
 					k.homeUnseen(word[8:], st, env)
 				}
-				if startsDyn(word) || ((strings.HasPrefix(word, "-u") || strings.HasPrefix(word, "--unset=")) && hasDyn(word)) {
+				_, _, assigns := splitAssignment(word)
+				dynName := startsDyn(word) || (hasDyn(word) && !assigns && strings.Contains(k.a.raw(word), "="))
+				if dynName || ((strings.HasPrefix(word, "-u") || strings.HasPrefix(word, "--unset=")) && hasDyn(word)) {
 					env.clear = true
 				}
+				env.cmdVar = env.cmdVar || dynName
 				env.noteWord(word)
 				if name, value, ok := splitAssignment(word); ok {
 					k.commandVar(name, value, st, env)
@@ -929,6 +1104,10 @@ func (k *walker) emitHub(args []string, st *state, env *envFx) {
 }
 
 func (k *walker) emit(args []string, st *state, env *envFx, tool string) {
+	k.rerunTraps(st)
+	if (st.cmdVar || env.cmdVar) && (k.a.pushMentioned || k.a.prCreateMentioned) {
+		giveUp("a variable that %s runs as a command is set from a name or a value built at run time", tool)
+	}
 	if tool == "gh" {
 		h := k.ghHit(args)
 		if h == nil {

@@ -23,6 +23,113 @@ func (k *walker) commandVar(name, value string, st *state, env *envFx) {
 	}
 }
 
+// pathOption is the option of command that looks the program up in the default path: -p, repeated as
+// bash accepts it. builtin takes no such option (`builtin -p cd` is an error and runs nothing).
+func pathOption(word string) bool {
+	return len(word) > 1 && strings.Trim(word, "p") == "-"
+}
+
+// behindWrapper is where the command that builtin or command runs starts in words, whose first word is
+// the wrapper. Only command takes -p, and the first -- ends the options: the word after it is the command
+// name, whatever it looks like. ran is false when no command is known to run: a lookup (`command -v`), an
+// option the wrapper rejects, or nothing. unknown is true when a word built at run time stood where an
+// option or the command name may be, so what runs, and where, is not known.
+func behindWrapper(words []string) (start int, ran, unknown bool) {
+	start = 1
+	for start < len(words) && (hasDyn(words[start]) || (words[0] == "command" && pathOption(words[start]))) {
+		unknown = unknown || hasDyn(words[start])
+		start++
+	}
+	if start < len(words) && words[start] == "--" {
+		start++
+		if start < len(words) && hasDyn(words[start]) {
+			return start, false, true
+		}
+	}
+	if start >= len(words) || strings.HasPrefix(words[start], "-") {
+		return start, false, unknown
+	}
+	return start, true, unknown
+}
+
+// namerefFlag is a declaration option that makes the names after it references to other variables.
+var namerefFlag = regexp.MustCompile(`^-[A-Za-z]*n[A-Za-z]*$`)
+
+// writesCommandVar notes a variable written by name (read, printf -v): one that is a variable git or gh
+// runs as a command, or one built at run time, which could spell one.
+func writesCommandVar(name string, st *state) {
+	base, _, _ := strings.Cut(name, "[")
+	if commandVars[base] || hasDyn(name) {
+		st.cmdVar = true
+	}
+}
+
+// writtenNames are the words a builtin that writes variables by name writes, as bash parses its options:
+// bundled flags (`-rp`), a value glued to its flag (`-pPROMPT`) or in the next word, which for read -a is
+// an array name and otherwise no name. A word built at run time where an option may be is a name too,
+// since it may spell an option that eats the next word; a printf format built at run time may spell -v, so
+// it and the word after it are names.
+func writtenNames(builtin string, args []string) []string {
+	switch builtin {
+	case "getopts":
+		if len(args) > 0 && args[0] == "--" {
+			args = args[1:]
+		}
+		if len(args) > 1 {
+			return args[1:2]
+		}
+		return nil
+	case "printf":
+		switch {
+		case len(args) == 0:
+		case args[0] == "-v":
+			if len(args) > 1 {
+				return args[1:2]
+			}
+		case strings.HasPrefix(args[0], "-v"):
+			return []string{args[0][2:]}
+		case hasDyn(args[0]):
+			return args[:min(2, len(args))]
+		}
+		return nil
+	}
+	valueFlags := "dnOsuCc"
+	if builtin == "read" {
+		valueFlags = "adinNptu"
+	}
+	var names []string
+	index := 0
+	for ; index < len(args); index++ {
+		word := args[index]
+		if word == "--" {
+			index++
+			break
+		}
+		if hasDyn(word) {
+			names = append(names, word)
+			continue
+		}
+		if len(word) < 2 || word[0] != '-' {
+			break
+		}
+		for at := 1; at < len(word); at++ {
+			if !strings.ContainsRune(valueFlags, rune(word[at])) {
+				continue
+			}
+			value := word[at+1:]
+			if value == "" && index+1 < len(args) {
+				index++
+				value = args[index]
+			}
+			if builtin == "read" && word[at] == 'a' {
+				names = append(names, value)
+			}
+			break
+		}
+	}
+	return append(names, args[min(index, len(args)):]...)
+}
+
 // shellVariables are the names that change how the shell splits a word or runs text between commands.
 var (
 	shellVariables = regexp.MustCompile(`\b(?:IFS|PROMPT_COMMAND)\b`)

@@ -239,7 +239,7 @@ func (k *walker) heredocMasked(command string, file *syntax.File) string {
 // analyze reads the command and returns every pull-request call and push bypass it makes with the
 // directory each runs in; the reason is set instead when the command cannot be resolved.
 func (r *runner) analyze(command, sessionCwd string) (entries []entry, reason string, heredoc bool) {
-	a := &analysis{keys: map[string]bool{}, funcs: map[string]funcDef{}, aliases: map[string]string{},
+	a := &analysis{keys: map[string]bool{}, funcs: map[string]funcDef{}, aliases: map[string]string{}, aliasAt: map[string]int{},
 		expanding: map[string]bool{}, known: map[string]string{}, home: r.home(), deadline: r.deadline,
 		ghRepoMentioned: strings.Contains(command, "GH_REPO"),
 		cdpath:          r.getenv("CDPATH") != "" || strings.Contains(command, "CDPATH"),
@@ -269,13 +269,23 @@ func (r *runner) analyze(command, sessionCwd string) (entries []entry, reason st
 	a.trapText = trapWord.MatchString(spelled)
 	a.homeWriteText = writesHome(spelled)
 	a.integerMentioned = integerDecl.MatchString(spelled)
+	a.aliasUnread = wordAliasTab.MatchString(masked)
+	a.wholeMention = pushHint(spelled) || mentionsOpening(spelled)
+	a.readonlyMention = readonlyWords.MatchString(spelled)
 	st := state{cwd: sessionCwd, cwdKnown: true}
 	a.arithmeticText = arithmeticContext.MatchString(spelled) || a.integerMentioned
 	a.homeBare = homeWord.MatchString(spelled) || homeWord.MatchString(command)
 	if a.callMentioned && a.homeWriteText && a.arithmeticText {
 		a.textRule = textReason
 	}
-	root.stmtList(file.Stmts, &st)
+	for index, s := range file.Stmts {
+		if index > 0 && endsLine(command, file.Stmts[index-1], s) {
+			a.unit++
+		}
+		a.topStmt = s
+		root.stmt(s, &st)
+	}
+	root.rerunAllTraps(&st)
 	root.trapped()
 	return a.entries, "", false
 }
@@ -293,6 +303,10 @@ func (r *runner) judge(command, sessionCwd string) string {
 	}
 	for _, e := range entries {
 		if refusal := r.check(e.hit, e.cwd, e.cwdKnown); refusal != "" {
+			if e.trap {
+				refusal += " The call is in the action of a trap, read again where the shell may run it: before a later git or gh, " +
+					"or where the command ends."
+			}
 			return refusal
 		}
 	}
