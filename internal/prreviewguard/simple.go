@@ -20,9 +20,17 @@ func (k *walker) simple(words []string, env *envFx, st *state, s *syntax.Stmt) b
 	if text, ok := k.a.aliases[words[0]]; ok && !k.a.expanding[words[0]] {
 		k.expandAlias(words[0], text, words[1:], env, st)
 	}
-	bwords := unwrapBuiltin(words)
+	_, aliased := k.a.aliases[words[0]]
+	bwords := words // behind an alias of builtin or command bash runs the alias, not the builtin
+	if !aliased {
+		bwords = unwrapBuiltin(words)
+	}
 	switch baseName(bwords[0]) {
 	case "cd", "pushd":
+		if aliased {
+			st.cwd, st.cwdKnown = "", false
+			return false
+		}
 		return k.changeDir(bwords[1:], st)
 	case "popd":
 		st.cwd, st.cwdKnown = "", false
@@ -60,6 +68,12 @@ func (k *walker) simple(words []string, env *envFx, st *state, s *syntax.Stmt) b
 		return true
 	case "eval":
 		k.eval(bwords, env, st)
+		if aliased {
+			st.cwd, st.cwdKnown = "", false
+		}
+		return false
+	case "enable":
+		k.enable(bwords[1:])
 		return false
 	case "source", ".":
 		if len(bwords) > 1 && (k.procSubstitution(bwords[1]) || (stdinLike(bwords[1]) && st.piped && !hasStdinRedirect(s))) {
@@ -160,6 +174,23 @@ func (k *walker) find(words []string, st *state) {
 				k.simple(words[position+1:end], &envFx{}, &inner, nil)
 			}
 			position = end
+		}
+	}
+}
+
+// enable gives up on a command that mentions a push or a pull request and may stop the shell from running
+// a builtin (-n, spelled in any bundle of options or built at run time): cd, eval, builtin or command then
+// run a program of that name or nothing, and the directory they would change stays.
+func (k *walker) enable(args []string) {
+	if k.a.prose > 0 || !(k.a.pushMentioned || k.a.prCreateMentioned) {
+		return
+	}
+	for _, w := range args {
+		if w == "--" {
+			return
+		}
+		if hasDyn(w) || (strings.HasPrefix(w, "-") && strings.Contains(w, "n")) {
+			giveUp("enable may disable a builtin in a command that mentions a push or a pull request")
 		}
 	}
 }
