@@ -194,15 +194,15 @@ func TestDeepNestingIsRefusedBeforeTheParse(t *testing.T) {
 		want               int
 		substr             string
 	}{
-		{"250,000 parentheses around a create", "unreviewed", deep(250000, "gh pr create"), refused, "more than"},
-		{"250,000 parentheses around a create, in a reviewed clone", "reviewed", deep(250000, "gh pr create"), refused, "more than"},
-		{"250,000 command substitutions around a create", "reviewed", "echo " + strings.Repeat("$(", 250000) + "gh pr create" + strings.Repeat(")", 250000), refused, "more than"},
-		{"250,000 unclosed parentheses before a create", "reviewed", strings.Repeat("(", 250000) + "gh pr create", refused, "more than"},
-		{"250,000 parentheses in a shell string", "reviewed", "bash -c '" + deep(250000, "gh pr create") + "'", refused, "more than"},
+		{"250,000 parentheses around a create", "unreviewed", deep(250000, "gh pr create"), refused, "brackets are open"},
+		{"250,000 parentheses around a create, in a reviewed clone", "reviewed", deep(250000, "gh pr create"), refused, "brackets are open"},
+		{"250,000 command substitutions around a create", "reviewed", "echo " + strings.Repeat("$(", 250000) + "gh pr create" + strings.Repeat(")", 250000), refused, "brackets are open"},
+		{"250,000 unclosed parentheses before a create", "reviewed", strings.Repeat("(", 250000) + "gh pr create", refused, "brackets are open"},
+		{"250,000 parentheses in a shell string", "reviewed", "bash -c '" + deep(250000, "gh pr create") + "'", refused, "brackets are open"},
 		{"250,000 parentheses around no trigger", "reviewed", deep(250000, "ls"), allowed, ""},
 		{"the deepest nesting allowed, around a create", "unreviewed", deep(maxNesting, "gh pr create"), refused, "no pr-reviewer verdict"},
 		{"the deepest nesting allowed, in a reviewed clone", "reviewed", deep(maxNesting, "gh pr create --fill"), allowed, ""},
-		{"one more than the deepest nesting allowed", "reviewed", deep(maxNesting+1, "gh pr create --fill"), refused, "more than"},
+		{"one more than the deepest nesting allowed", "reviewed", deep(maxNesting+1, "gh pr create --fill"), refused, "brackets are open"},
 	} {
 		code, stderr, _ := fx.run(bashPayload(tc.command, fx.repo[tc.cwd]), invocation{entrypoint: cli(), procCwd: fx.tmp})
 		if code != tc.want || !strings.Contains(stderr, tc.substr) || (tc.want == refused && !strings.HasPrefix(stderr, "Refused:")) {

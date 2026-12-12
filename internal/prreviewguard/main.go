@@ -8,11 +8,11 @@
 package prreviewguard
 
 import (
+	"bytes"
 	"encoding/json"
 	"fmt"
 	"io"
 	"os"
-	"regexp"
 	"strings"
 	"time"
 
@@ -31,7 +31,38 @@ var hookDeadline = 20 * time.Second
 // guardedTool is true for the tools whose input carries a shell command in tool_input.command.
 func guardedTool(name any) bool { return name == "Bash" || name == "Monitor" }
 
-var subagentStop = regexp.MustCompile(`"hook_event_name"\s*:\s*"SubagentStop"`)
+// namesSubagentStop is true when the top-level keys of a payload that is truncated, malformed or over the cap, read
+// as far as they go, say it is a SubagentStop event and carry no tool_name. A key of a nested object never counts.
+func namesSubagentStop(data []byte) bool {
+	decoder := json.NewDecoder(bytes.NewReader(data))
+	if token, err := decoder.Token(); err != nil || token != json.Delim('{') {
+		return false
+	}
+	var stop, tool bool
+	for decoder.More() {
+		token, err := decoder.Token()
+		key, isKey := token.(string)
+		if err != nil || !isKey {
+			break
+		}
+		if key == "tool_name" {
+			tool = true
+		}
+		if key == "hook_event_name" {
+			var event any
+			if decoder.Decode(&event) != nil {
+				break
+			}
+			stop = event == "SubagentStop"
+			continue
+		}
+		var skipped json.RawMessage
+		if decoder.Decode(&skipped) != nil {
+			break
+		}
+	}
+	return stop && !tool
+}
 
 // describe is what a panic value says: a guard failure carries the error it stopped on.
 func describe(recovered any) any {
@@ -66,14 +97,14 @@ func Run(stdin io.Reader, stdout, stderr io.Writer, env []string, cwd string) (c
 	}
 	raw := lossyUTF8(data)
 	if len(data) > maxPayloadBytes {
-		if subagentStop.MatchString(raw) {
+		if namesSubagentStop(data) {
 			return exitAllowed
 		}
-		return refuse(stderr, fmt.Sprintf("the hook payload is larger than %d bytes; split the command into smaller commands.", maxPayloadBytes))
+		return refuse(stderr, fmt.Sprintf("the hook payload exceeds the %d bytes the guard reads; split the command into smaller commands.", maxPayloadBytes))
 	}
 	var payload any
 	if err = json.Unmarshal([]byte(raw), &payload); err != nil {
-		if subagentStop.MatchString(raw) {
+		if namesSubagentStop(data) {
 			return exitAllowed
 		}
 		return refuse(stderr, fmt.Sprintf("claude-pr-review-guard failed (%v); the call is refused rather than let through.", err))
@@ -94,7 +125,7 @@ func Run(stdin io.Reader, stdout, stderr io.Writer, env []string, cwd string) (c
 		return refuse(stderr, "the call carries no command.")
 	}
 	if len(command) > maxCommandBytes {
-		return refuse(stderr, fmt.Sprintf("the command is %d bytes, more than the %d the guard reads; split it into smaller commands or write its text to a file.", len(command), maxCommandBytes))
+		return refuse(stderr, fmt.Sprintf("the command is %d bytes, which exceeds the %d the guard reads; split it into smaller commands or write its text to a file.", len(command), maxCommandBytes))
 	}
 	if !mentions(command) {
 		return exitAllowed
