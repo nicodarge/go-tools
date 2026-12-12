@@ -69,9 +69,11 @@ func (s *Shim) checkReview(req reviewverdict.Request, target string) string {
 	}
 	g := &gate{shim: s, gitPath: gitPath, ghPath: ghPath, deadline: time.Now().Add(reviewDeadline)}
 	req.Cwd, req.Target = s.Cwd, target
-	req.NamedText = "-R " + req.Repo
-	if req.Repo == "" {
-		req.NamedText = "-R GH_REPO"
+	if req.NamedText == "" {
+		req.NamedText = "-R " + req.Repo
+		if req.Repo == "" {
+			req.NamedText = "-R GH_REPO"
+		}
 	}
 	record := reviewverdict.WorkstationRecord
 	if s.Profile.Sandbox {

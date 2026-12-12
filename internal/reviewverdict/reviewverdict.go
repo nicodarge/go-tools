@@ -223,11 +223,7 @@ func (c Checker) Check(req Request) string {
 	pinnedTip := ""
 	switch {
 	case req.Target != "":
-		slug := named
-		if slug == "" {
-			slug = remotes[0].Slug
-		}
-		ref, sha, why := c.pullRequestHead(cwd, slug, req.Target)
+		ref, sha, why := c.pullRequestHead(cwd, named, req.Target, remotes)
 		if why != "" {
 			return fmt.Sprintf("%s %s: %s.", what, req.Target, why)
 		}

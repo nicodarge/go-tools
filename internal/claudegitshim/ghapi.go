@@ -6,6 +6,8 @@ import (
 	"net/url"
 	"regexp"
 	"strings"
+
+	"github.com/nicodarge/go-tools/internal/reviewverdict"
 )
 
 var apiHostPrefix = regexp.MustCompile(`^[A-Za-z][A-Za-z0-9+.-]*://[^/]+`)
@@ -91,13 +93,136 @@ func (s *Shim) ghAPI(rest []string) string {
 				}
 			}
 		case method == "POST" && prCreateAPIPath.MatchString(path):
-			return "gh api POST " + path + " opens a pull request outside `gh pr create`, which checks the review verdict"
+			if reason := s.apiCreate(endpoint, path, fields, hasInput); reason != "" {
+				return reason
+			}
 		case method == "PUT" && prMergeAPIPath.MatchString(path):
-			return "gh api PUT " + path + " merges a pull request outside `gh pr merge`, which needs --squash and --match-head-commit"
+			if reason := s.apiMerge(path, fields, input, hasInput); reason != "" {
+				return reason
+			}
 		case path == "search/issues":
 			if reason := s.apiSearch(endpoint, fields); reason != "" {
 				return reason
 			}
+		}
+	}
+	return ""
+}
+
+var (
+	apiOwnerHolder = regexp.MustCompile(`^(?:\{owner\}|:owner)$`)
+	apiRepoHolder  = regexp.MustCompile(`^(?:\{repo\}|:repo)$`)
+	apiName        = regexp.MustCompile(`^[A-Za-z0-9_.-]+$`)
+)
+
+// apiCreate judges POST repos/<owner>/<repo>/pulls as `gh pr create` is judged: the head branch comes
+// from a `head` field or the query, `{branch}` is the current branch, and the shared verdict check decides.
+// A repository named by id, a head read from a file or a body, and several heads are refused once the
+// call runs in a nicodarge clone, as in the text hook.
+func (s *Shim) apiCreate(endpoint, path string, fields []apiField, hasInput bool) string {
+	what := "gh api (opens a pull request)"
+	parts := strings.Split(path, "/")
+	if parts[0] != "repos" || len(parts) != 4 {
+		return what + ": the repository cannot be read from " + path + ", which is not repos/<owner>/<repo>/pulls, " +
+			"so it cannot be checked against a clean verdict; use `gh pr create`"
+	}
+	req := reviewverdict.Request{What: what}
+	owner, name := parts[1], parts[2]
+	switch {
+	case apiOwnerHolder.MatchString(owner) && apiRepoHolder.MatchString(name):
+		req.Repo = getenv(s.Env, "GH_REPO")
+	case apiName.MatchString(owner) && apiName.MatchString(name):
+		req.Repo = owner + "/" + name
+		req.NamedText = "repository " + req.Repo
+	default:
+		return what + ": the repository in " + path + " is not fully named, so it cannot be checked against a clean verdict"
+	}
+	type head struct {
+		text string
+		set  bool
+	}
+	var heads []head
+	var unreadable []string
+	for _, chunk := range strings.Split(apiQuery(endpoint), "&") {
+		key, value, _ := strings.Cut(chunk, "=")
+		if decoded, err := url.QueryUnescape(key); err == nil && decoded == "head" {
+			if text, decodeErr := url.QueryUnescape(value); decodeErr == nil {
+				heads = append(heads, head{text: text, set: true})
+			} else {
+				unreadable = append(unreadable, "the head in the query string cannot be read")
+			}
+		}
+	}
+	for _, f := range fields {
+		if f.key != "head" {
+			continue
+		}
+		switch {
+		case f.typed && strings.HasPrefix(f.value, "@"):
+			unreadable = append(unreadable, "the head field is read from a file")
+		case f.typed && f.value == "{branch}":
+			heads = append(heads, head{})
+		case f.typed && strings.ContainsAny(f.value, "{}"):
+			unreadable = append(unreadable, "the head field holds a placeholder other than {branch}")
+		default:
+			heads = append(heads, head{text: f.value, set: true})
+		}
+	}
+	if hasInput {
+		unreadable = append(unreadable, "--input sends a body this shim does not read, so the head branch is unknown")
+	}
+	distinct := map[head]bool{}
+	for _, h := range heads {
+		distinct[h] = true
+	}
+	if len(distinct) > 1 {
+		unreadable = append(unreadable, "the call names more than one head")
+	}
+	if len(heads) > 0 {
+		req.Head, req.HeadSet = heads[0].text, heads[0].set
+	}
+	req.HeadUnreadable = strings.Join(unreadable, "; ")
+	return s.checkReview(req, "")
+}
+
+// apiMerge allows PUT repos/<owner>/<repo>/pulls/<n>/merge only with merge_method=squash and the sha of
+// the head that was checked, as `gh pr merge` needs --squash and --match-head-commit, and scans the
+// commit title and message for an assistant attribution. The fields come from -f/-F or from an --input
+// JSON file; a body the shim cannot read is refused.
+func (s *Shim) apiMerge(path string, fields []apiField, input string, hasInput bool) string {
+	values := map[string]string{}
+	for _, f := range fields {
+		text, reason := s.fieldText(f)
+		if reason != "" {
+			return reason
+		}
+		values[f.key] = text
+	}
+	if hasInput {
+		if input == "-" {
+			return "gh api PUT " + path + " --input - reads standard input, which the shim cannot check"
+		}
+		data, err := s.readFile(input)
+		if err != nil {
+			return fmt.Sprintf("gh api PUT %s --input %s cannot be read, so it cannot be checked", path, input)
+		}
+		var body map[string]any
+		if json.Unmarshal(data, &body) != nil {
+			return fmt.Sprintf("gh api PUT %s --input %s is not a JSON object, so it cannot be checked", path, input)
+		}
+		for key, value := range body {
+			if text, ok := value.(string); ok {
+				values[key] = text
+			}
+		}
+	}
+	if values["merge_method"] != "squash" || !hexSHA.MatchString(values["sha"]) {
+		return "gh api PUT " + path + " merges a pull request: it needs merge_method=squash and sha=<head sha>, " +
+			"as `gh pr merge` needs --squash and --match-head-commit"
+	}
+	for _, key := range []string{"commit_title", "commit_message"} {
+		if reason := s.scanText(key, values[key]); reason != "" {
+			return "gh api PUT " + path + ": " + reason
 		}
 	}
 	return ""

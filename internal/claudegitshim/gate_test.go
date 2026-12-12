@@ -71,6 +71,38 @@ func TestPullRequestGate(t *testing.T) {
 		{name: "ready of a branch", args: "pr ready feat", setup: clean},
 		{name: "ready of a number that is not readable", args: "pr ready 6", refused: "gh pr ready 6: the pull request could not be read"},
 		{name: "ready of two", args: "pr ready 5 6", refused: "more than one"},
+
+		{name: "api create of a reviewed head", args: "api repos/nicodarge/ours/pulls -f head=feat -f title=t -f base=production", setup: clean},
+		{name: "api create of an unreviewed head", args: "api repos/nicodarge/ours/pulls -f head=feat -f title=t",
+			refused: "gh api (opens a pull request): no pr-reviewer verdict is recorded for feat"},
+		{name: "api create of another branch than the reviewed one", args: "api repos/nicodarge/ours/pulls -f head=production", setup: clean,
+			refused: "no pr-reviewer verdict is recorded for production"},
+		{name: "api create with the {branch} head", args: "api repos/nicodarge/ours/pulls -F head={branch}", setup: clean},
+		{name: "api create with a typed head", args: "api repos/nicodarge/ours/pulls -F head=feat", setup: clean},
+		{name: "api create with no head names the current branch", args: "api -X POST repos/nicodarge/ours/pulls", setup: clean},
+		{name: "api create with the head in the query", args: "api -X POST repos/nicodarge/ours/pulls?head=production", setup: clean,
+			refused: "no pr-reviewer verdict is recorded for production"},
+		{name: "api create with a head read from a file", args: "api repos/nicodarge/ours/pulls -F head=@head.txt", setup: clean,
+			refused: "a nicodarge clone, but the head field is read from a file"},
+		{name: "api create with another placeholder", args: "api repos/nicodarge/ours/pulls -F head={x}", setup: clean,
+			refused: "the head field holds a placeholder other than {branch}"},
+		{name: "api create with a body file", args: "api repos/nicodarge/ours/pulls --input body.json", setup: clean,
+			refused: "--input sends a body this shim does not read"},
+		{name: "api create with two heads", args: "api repos/nicodarge/ours/pulls -f head=feat -f head=production", setup: clean,
+			refused: "the call names more than one head"},
+		{name: "api create with the same head twice", args: "api repos/nicodarge/ours/pulls -f head=feat -f head=feat", setup: clean},
+		{name: "api create of another nicodarge repository", args: "api repos/nicodarge/other/pulls -f head=feat", setup: clean,
+			refused: "repository nicodarge/other runs in the clone of nicodarge/ours"},
+		{name: "api create of a repository of another owner", args: "api repos/someone/else/pulls -f head=x", setup: clean},
+		{name: "api create by repository id", args: "api repositories/1/pulls -f head=feat", setup: clean, refused: "cannot be read from repositories/1/pulls"},
+		{name: "api create with placeholders", args: "api repos/{owner}/{repo}/pulls -f head=feat", setup: clean},
+		{name: "api create with placeholders, unreviewed", args: "api repos/{owner}/{repo}/pulls -f head=feat", refused: "no pr-reviewer verdict is recorded for feat"},
+		{name: "api create with placeholders and another GH_REPO", args: "api repos/{owner}/{repo}/pulls -f head=feat", setup: clean,
+			env: []string{"GH_REPO=nicodarge/other"}, refused: "runs in the clone of nicodarge/ours"},
+		{name: "api create with :owner/:repo placeholders", args: "api repos/:owner/:repo/pulls -f head=feat", setup: clean},
+		{name: "api create outside a clone, naming a nicodarge repository", args: "api repos/nicodarge/ours/pulls -f head=feat", refused: "outside a git clone",
+			setup: func(w *world, _, _ string) string { return w.mkdir(w.tmp + "/plain") }},
+		{name: "api read of the pulls is not a create", args: "api repos/nicodarge/ours/pulls"},
 	}
 	for _, tc := range tests {
 		t.Run(tc.name, func(t *testing.T) {
@@ -85,6 +117,8 @@ func TestPullRequestGate(t *testing.T) {
 			answers := map[string]string{
 				"api repos/nicodarge/ours/pulls/5":                                           head,
 				"api repos/nicodarge/ours/pulls?state=open&per_page=2&head=nicodarge%3Afeat": "[" + head + "]",
+				"api repos/{owner}/{repo}/pulls/5":                                           head,
+				"api repos/{owner}/{repo}/pulls?state=open&per_page=2&head={owner}:feat":     "[" + head + "]",
 			}
 			s := gateShim(w, cwd, answers, tc.env...)
 			got := s.decideGh(splitArgs(tc.args))
@@ -226,7 +260,7 @@ func TestPullRequestGateProfiles(t *testing.T) {
 			}
 			tip = w.run(cwd, "rev-parse", "HEAD")
 			head := `{"head":{"ref":"feat","sha":"` + tip + `","repo":{"full_name":"nicodarge/ours"}}}`
-			s := gateShim(w, cwd, map[string]string{"api repos/nicodarge/ours/pulls/5": head})
+			s := gateShim(w, cwd, map[string]string{"api repos/{owner}/{repo}/pulls/5": head})
 			s.Profile = Profile{Sandbox: tc.sandbox}
 			got := s.decideGh(splitArgs(tc.args))
 			if tc.refused == "" {

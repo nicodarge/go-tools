@@ -184,12 +184,19 @@ func headJSON(ref, sha, repo string) string {
 	return `{"head":{"ref":"` + ref + `","sha":"` + sha + `","repo":{"full_name":"` + repo + `"}}}`
 }
 
+// baseJSON adds the base repository to a pull request's JSON, which the API always answers.
+func baseJSON(pull, repo string) string {
+	return strings.TrimSuffix(pull, "}") + `,"base":{"repo":{"full_name":"` + repo + `"}}}`
+}
+
 func TestCheckReadsTheHeadOfAReadiedPullRequest(t *testing.T) {
 	w, work, tip := oursClone(t)
 	w.verdict(work, "feat", tip, "clean")
 	other := strings.Repeat("a", 40)
 	one := headJSON("feat", tip, "nicodarge/ours")
-	byBranch := "repos/nicodarge/ours/pulls?state=open&per_page=2&head=nicodarge%3Afeat"
+	byBranch := "repos/{owner}/{repo}/pulls?state=open&per_page=2&head={owner}:feat"
+	byOwnerBranch := "repos/{owner}/{repo}/pulls?state=open&per_page=2&head=nicodarge%3Afeat"
+	named := "repos/nicodarge/ours/pulls?state=open&per_page=2&head=nicodarge%3Afeat"
 	tests := []struct {
 		name    string
 		target  string
@@ -200,35 +207,42 @@ func TestCheckReadsTheHeadOfAReadiedPullRequest(t *testing.T) {
 		err     error
 		refused string
 	}{
-		{name: "a number", target: "5", path: "repos/nicodarge/ours/pulls/5", answer: one},
-		{name: "#number", target: "#5", path: "repos/nicodarge/ours/pulls/5", answer: one},
+		{name: "a number", target: "5", path: "repos/{owner}/{repo}/pulls/5", answer: one},
+		{name: "#number", target: "#5", path: "repos/{owner}/{repo}/pulls/5", answer: one},
 		{name: "a URL", target: "https://github.com/nicodarge/ours/pull/5", path: "repos/nicodarge/ours/pulls/5", answer: one},
 		{name: "a URL of another repository", target: "https://github.com/nicodarge/other/pull/5",
 			path: "repos/nicodarge/other/pulls/5", answer: one, refused: "the pull request's head is in nicodarge/ours, not in nicodarge/other"},
 		{name: "a branch", target: "feat", path: byBranch, answer: "[" + one + "]"},
-		{name: "an owner:branch", target: "nicodarge:feat", path: byBranch, answer: "[" + one + "]"},
+		{name: "an owner:branch", target: "nicodarge:feat", path: byOwnerBranch, answer: "[" + one + "]"},
+		{name: "a branch of the repository the call names", target: "feat", repo: "nicodarge/ours", path: named, answer: "[" + one + "]"},
+		{name: "a base that is a remote of the clone", target: "5", path: "repos/{owner}/{repo}/pulls/5", answer: baseJSON(one, "nicodarge/ours")},
+		{name: "a base in another case", target: "5", path: "repos/{owner}/{repo}/pulls/5", answer: baseJSON(one, "NicoDarge/Ours")},
+		{name: "a base that is not a remote of the clone", target: "5", path: "repos/{owner}/{repo}/pulls/5",
+			answer: baseJSON(headJSON("feat", tip, "nicodarge/other"), "nicodarge/other"), refused: "nicodarge/other, which gh resolved for this call and which is not a remote of this clone"},
+		{name: "a head in a fork of the base", target: "5", path: "repos/{owner}/{repo}/pulls/5",
+			answer: baseJSON(headJSON("feat", tip, "someone/ours"), "nicodarge/ours"), refused: "the pull request's head is in someone/ours, not in nicodarge/ours"},
 		{name: "the repository the call names", target: "5", repo: "NicoDarge/Ours", path: "repos/nicodarge/ours/pulls/5", answer: one},
-		{name: "the head of another commit", target: "5", path: "repos/nicodarge/ours/pulls/5",
+		{name: "the head of another commit", target: "5", path: "repos/{owner}/{repo}/pulls/5",
 			answer: headJSON("feat", other, "nicodarge/ours"), refused: "gh pr ready 5: the pull request head is aaaaaaa but local feat is " + tip[:7]},
-		{name: "a head in a fork", target: "5", path: "repos/nicodarge/ours/pulls/5",
+		{name: "a head in a fork", target: "5", path: "repos/{owner}/{repo}/pulls/5",
 			answer: headJSON("feat", tip, "someone/ours"), refused: "gh pr ready 5: the pull request's head is in someone/ours, not in nicodarge/ours, and has no verdict here."},
-		{name: "a head in the same repository in another case", target: "5", path: "repos/nicodarge/ours/pulls/5",
+		{name: "a head in the same repository in another case", target: "5", path: "repos/{owner}/{repo}/pulls/5",
 			answer: headJSON("feat", tip, "NicoDarge/Ours")},
-		{name: "a head with no branch", target: "5", path: "repos/nicodarge/ours/pulls/5",
+		{name: "a head with no branch", target: "5", path: "repos/{owner}/{repo}/pulls/5",
 			answer: headJSON("", tip, "nicodarge/ours"), refused: "gh pr ready 5: the pull request's head branch could not be read."},
-		{name: "a head with no commit", target: "5", path: "repos/nicodarge/ours/pulls/5",
+		{name: "a head with no commit", target: "5", path: "repos/{owner}/{repo}/pulls/5",
 			answer: `{"head":{"ref":"feat","repo":{"full_name":"nicodarge/ours"}}}`, refused: "the pull request's head branch could not be read"},
-		{name: "a head branch that is not local", target: "5", path: "repos/nicodarge/ours/pulls/5",
+		{name: "a head branch that is not local", target: "5", path: "repos/{owner}/{repo}/pulls/5",
 			answer: headJSON("ghost", tip, "nicodarge/ours"), refused: "branch ghost does not exist"},
-		{name: "not JSON", target: "5", path: "repos/nicodarge/ours/pulls/5", answer: "<html>",
+		{name: "not JSON", target: "5", path: "repos/{owner}/{repo}/pulls/5", answer: "<html>",
 			refused: "gh pr ready 5: the pull request could not be read."},
 		{name: "two pull requests for the branch", target: "feat", path: byBranch, answer: "[" + one + "," + one + "]",
 			refused: "gh pr ready feat: the target does not name exactly one open pull request."},
 		{name: "none", target: "feat", path: byBranch, answer: "[]", refused: "exactly one open pull request"},
-		{name: "a gh that fails", target: "6", path: "x", refused: "gh pr ready 6: the pull request could not be read with gh api repos/nicodarge/ours/pulls/6."},
+		{name: "a gh that fails", target: "6", path: "x", refused: "gh pr ready 6: the pull request could not be read with gh api repos/{owner}/{repo}/pulls/6."},
 		{name: "a gh that errors", target: "5", err: errors.New("gh timed out after 15s"),
-			refused: "could not be read with gh api repos/nicodarge/ours/pulls/5: gh timed out after 15s."},
-		{name: "a gh that exits 1 with output", target: "5", path: "repos/nicodarge/ours/pulls/5", answer: one, code: 1,
+			refused: "could not be read with gh api repos/{owner}/{repo}/pulls/5: gh timed out after 15s."},
+		{name: "a gh that exits 1 with output", target: "5", path: "repos/{owner}/{repo}/pulls/5", answer: one, code: 1,
 			refused: "could not be read with gh api"},
 	}
 	for _, tc := range tests {
