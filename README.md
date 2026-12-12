@@ -269,7 +269,7 @@ One binary serves two hooks. It acts only when `CLAUDE_CODE_ENTRYPOINT` is `cli`
 The payload is the hook JSON of Claude Code on standard input.
 
 - `PreToolUse`: exit `0` lets the call through and prints nothing; exit `2` refuses it and prints `Refused: <reason and fix>` on standard error. Exit `1` would let a call through, so every failure of the hook itself, a payload that is not JSON or not an object and a Bash call without a command included, exits `2`.
-- `SubagentStop`: always exits `0`. A recorded or skipped verdict is reported as `{"systemMessage": "..."}` on standard output; a truncated payload whose top-level `hook_event_name` is `SubagentStop`, with no top-level `tool_name` before the cut, is ignored.
+- `SubagentStop`: exits `0` for every payload that reads as `SubagentStop`. A recorded or skipped verdict is reported as `{"systemMessage": "..."}` on standard output; a truncated payload whose top-level `hook_event_name` is `SubagentStop`, with no top-level `tool_name` before the cut, is ignored.
 - It runs `git` (and `gh pr view` for `gh pr ready <number|url|branch>`) from `PATH`, and `pr-review-record` from `PATH` to record a verdict.
 - A hook that Claude Code kills on its own timeout exits with a code that lets the call through, so a run has a deadline of its own (`hookDeadline`): when it passes, while reading the command or between the `git` calls of the judgement, the call is refused. At most `maxEntries` distinct calls are judged per command; more are refused.
 - A hook that the kernel or the memory cap of Claude Code commands kills exits with a code (137) that `claude-hook-fail-open` passes through as non-blocking, so the guard bounds its own memory and refuses first.
