@@ -16,6 +16,9 @@ import (
 const (
 	gitTimeout = 20 * time.Second
 	ghTimeout  = 30 * time.Second
+	// waitDelay is how long a process that ended, or was killed at its limit, may keep its output open
+	// (a descendant holding the pipe) before the call is an error.
+	waitDelay = time.Second
 )
 
 // failure is the panic value of a guard that broke: the call is refused rather than let through.
@@ -80,7 +83,7 @@ func (r *runner) exec(dir string, timeout time.Duration, name string, args ...st
 		return result{}, fmt.Errorf("%s: not found in PATH", name)
 	}
 	var stdout, stderr bytes.Buffer
-	cmd := &exec.Cmd{Path: path, Args: append([]string{name}, args...), Env: r.env, Dir: dir, Stdout: &stdout, Stderr: &stderr}
+	cmd := &exec.Cmd{Path: path, Args: append([]string{name}, args...), Env: r.env, Dir: dir, Stdout: &stdout, Stderr: &stderr, WaitDelay: waitDelay}
 	if err := cmd.Start(); err != nil {
 		return result{}, err
 	}
