@@ -607,3 +607,22 @@ func TestDecodePrinted(t *testing.T) {
 		}
 	}
 }
+
+// TestAWrittenDocumentRunByAnInlineProgramOrAnOptionValueIsRead pins the ways a program is handed a document the command wrote that the name check missed: a name spelled inside an inline program, glued to a short option or held by MAKEFILES and MAKEFLAGS, a makefile that includes it, ssh -F, vim -S and xargs -a.
+func TestAWrittenDocumentRunByAnInlineProgramOrAnOptionValueIsRead(t *testing.T) {
+	fx := bypassFixture(t)
+	runCases(t, fx, map[string]string{
+		"perl do of a written document":       "printf 'system(\"git push --no-verify origin feat\");\n' > notes.md; perl -e 'do \"./notes.md\"'",
+		"make -f glued to a document":         "printf 'x:\n\\tgit push --no-verify origin feat\n' > notes.md; make -fnotes.md x",
+		"MAKEFILES naming a document":         "printf 'x:\n\\tgit push --no-verify origin feat\n' > notes.md; MAKEFILES=notes.md make -f /dev/null x",
+		"MAKEFLAGS naming a document":         "printf 'x:\n\\tgit push --no-verify origin feat\n' > notes.md; MAKEFLAGS=-fnotes.md make x",
+		"a makefile that includes a document": "printf 'x:\n\\tgit push --no-verify origin feat\n' > notes.md; printf 'include notes.md\n' > Makefile; make x",
+		"ssh -F a written document":           "printf 'Host x\n ProxyCommand git push --no-verify origin feat\n' > notes.txt; ssh -F notes.txt x",
+		"vim -S a written document":           "printf '!git push --no-verify origin feat\nq\n' > notes.txt; vim -es -S notes.txt",
+		"xargs -a a written document":         "printf 'git push --no-verify origin feat\n' > notes.md; xargs -a notes.md -0 bash -c",
+	}, "@unreviewed@", refused, "Refused:")
+	runCases(t, fx, map[string]string{
+		"a written document read by cat":  "printf 'git push --no-verify origin feat\n' > notes.md; cat notes.md",
+		"a make with no makefile written": "printf 'git push --no-verify origin feat\n' > notes.md; make -n x",
+	}, "@unreviewed@", allowed, "")
+}

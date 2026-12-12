@@ -786,10 +786,13 @@ type envFx struct {
 	ghRepo    string
 	ghRepoSet bool
 	hidden    string
+	// pairs are the NAME=value texts noted, kept for the commands that read a file named by a variable
+	pairs []string
 }
 
 func (e *envFx) note(name, value string) {
 	name = strings.TrimSuffix(name, "+")
+	e.pairs = append(e.pairs, name+"="+value)
 	switch {
 	case name == claudeCode:
 		if value == "" || hasDyn(value) {

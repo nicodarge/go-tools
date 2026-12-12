@@ -163,15 +163,17 @@ func (k *walker) noteUse(words []string, env *envFx, st *state) {
 	if k.a.dataBody {
 		return
 	}
+	k.noteArgFile(words, env, st)
 	index := wrappedAt(words)
 	if index >= len(words) {
 		return
 	}
 	word := words[index]
 	name := baseName(word)
-	use := cmdUse{words: words[index:], st: *st, name: name, kind: useOther, id: k.a.seq}
+	use := cmdUse{words: slices.Clone(words[index:]), st: *st, name: name, kind: useOther, id: k.a.seq}
 	if env != nil {
 		use.env = *env
+		use.words = append(use.words, env.pairs...)
 	}
 	switch {
 	case hasDyn(word):
@@ -192,6 +194,28 @@ func (k *walker) noteUse(words []string, env *envFx, st *state) {
 		return
 	}
 	k.a.uses = append(k.a.uses, use)
+}
+
+// noteArgFile notes an xargs given -a or --arg-file as a use of its own: the file it names is read as
+// the arguments of a command, a shell among them, which wrappedAt skips to.
+func (k *walker) noteArgFile(words []string, env *envFx, st *state) {
+	if len(words) == 0 || baseName(words[0]) != "xargs" {
+		return
+	}
+	for _, w := range words[1:] {
+		if strings.HasPrefix(w, "--arg-file") || (strings.HasPrefix(w, "-a") && !strings.HasPrefix(w, "--")) {
+			if len(k.a.uses) >= maxUses {
+				k.a.usesOverflow = true
+				return
+			}
+			use := cmdUse{words: slices.Clone(words), st: *st, name: "xargs", kind: useOther, id: k.a.seq}
+			if env != nil {
+				use.env = *env
+			}
+			k.a.uses = append(k.a.uses, use)
+			return
+		}
+	}
 }
 
 // noteEvaluation notes a let, arithmetic, test or declaration command that evaluates a word holding a
@@ -295,7 +319,7 @@ func (k *walker) judgeSpelled(what spelled, st *state, env *envFx, cause string)
 // couldRun is true when the use may run the file the write puts there. A write whose text is known to
 // spell what the guard refuses is run by any use but a shell and a command that cannot run a file; one
 // whose text is not known only by a use with a word that could name it.
-func couldRun(w *fileWrite, u *cmdUse, known bool) bool {
+func couldRun(a *analysis, w *fileWrite, u *cmdUse, known bool) bool {
 	if u.opaque && !documentFile(w.path) {
 		return true
 	}
@@ -313,6 +337,11 @@ func couldRun(w *fileWrite, u *cmdUse, known bool) bool {
 		if _, value, found := strings.Cut(word, "="); found {
 			candidates = append(candidates, value)
 		}
+		for _, candidate := range slices.Clone(candidates) {
+			if len(candidate) > 2 && candidate[0] == '-' && candidate[1] != '-' {
+				candidates = append(candidates, candidate[2:])
+			}
+		}
 		for _, candidate := range candidates {
 			if candidate != "" && !strings.HasPrefix(candidate, "-") &&
 				couldBeSame(w, &scriptRun{path: candidate, st: u.st}) {
@@ -320,7 +349,42 @@ func couldRun(w *fileWrite, u *cmdUse, known bool) bool {
 			}
 		}
 	}
-	return known && !documentFile(w.path)
+	if documentFile(w.path) {
+		return (inlineProgramRunner(u) && namesInAWord(w.path, u.words)) || makeReadsFiles(a, u)
+	}
+	return known
+}
+
+// inlineProgramRunner is true for an interpreter that takes its program as an argument, which may open a
+// file by a name spelled inside it (`perl -e 'do "./notes.md"'`).
+func inlineProgramRunner(u *cmdUse) bool {
+	return programRunners[u.name] || pythonName.MatchString(u.name)
+}
+
+// namesInAWord is true when the base name of path is part of a word.
+func namesInAWord(path string, words []string) bool {
+	name := baseName(path)
+	return name != "" && slices.ContainsFunc(words, func(word string) bool { return strings.Contains(word, name) })
+}
+
+// makeReadsFiles is true for make when the command writes a makefile or sets MAKEFILES or MAKEFLAGS: any
+// file may then be one it includes or reads.
+func makeReadsFiles(a *analysis, u *cmdUse) bool {
+	if u.name != "make" && u.name != "gmake" {
+		return false
+	}
+	if slices.ContainsFunc(u.words, func(word string) bool {
+		return strings.HasPrefix(word, "MAKEFILES=") || strings.HasPrefix(word, "MAKEFLAGS=")
+	}) {
+		return true
+	}
+	for index := range a.writes {
+		switch name := baseName(a.writes[index].path); {
+		case name == "Makefile", name == "makefile", name == "GNUmakefile", strings.HasSuffix(name, ".mk"):
+			return true
+		}
+	}
+	return false
 }
 
 // documentFile is true for a file that is read as text by the tools that open it and that nothing runs
@@ -334,7 +398,7 @@ func documentFile(path string) bool {
 }
 
 // documentRunners are the commands that run or evaluate a text file given to them.
-var documentRunners = setOf("sed", "less", "xargs", "find", "env", "nohup", "watch", "parallel")
+var documentRunners = setOf("sed", "less", "xargs", "find", "env", "nohup", "watch", "parallel", "ssh", "vim", "vi", "ex", "nvim", "view")
 
 // documentRunner is true for a use that may run a document: an interpreter or a build tool, sed, less, xargs.
 func documentRunner(u *cmdUse) bool {
@@ -364,7 +428,7 @@ func (k *walker) checkScripts() {
 				"open or a way around the hooks", w.path)
 		}
 		for position := range a.uses {
-			if use := &a.uses[position]; couldRun(w, use, known) {
+			if use := &a.uses[position]; couldRun(a, w, use, known) {
 				k.judgeSpelled(what, &use.st, &use.env,
 					fmt.Sprintf("%s is written by this command with a text that spells it, and %s may run it", w.path, use.name))
 			}
