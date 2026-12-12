@@ -8,30 +8,29 @@ import (
 
 var (
 	quoteChars   = strings.NewReplacer("'", "", `"`, "", `\`, "")
-	wordPR       = regexp.MustCompile(`(?i)\bpr\b`)
-	wordCreate   = regexp.MustCompile(`(?i)\b(?:create|new|ready)\b`)
-	wordAPI      = regexp.MustCompile(`(?i)\bapi\b`)
-	wordPulls    = regexp.MustCompile(`(?i)\bpulls\b`)
-	wordGraphQL  = regexp.MustCompile(`(?i)\bgraphql\b`)
-	wordGH       = regexp.MustCompile(`\bgh\b`)
-	wordGit      = regexp.MustCompile(`\bgit\b`)
-	wordHub      = regexp.MustCompile(`\bhub\b`)
-	wordPullReq  = regexp.MustCompile(`(?i)\bpull-request\b`)
-	wordSendPack = regexp.MustCompile(`\bsend-pack\b`)
-	wordPush     = regexp.MustCompile(`(?i)\bpush\b`)
-	wordEnvExec  = regexp.MustCompile(`(?i)\b(?:env|exec)\b`)
-	wordResetGit = regexp.MustCompile(`\b(?:sudo|doas|su|runuser)\b[^;&|\n]*\bgit\b`)
-	wordAlias    = regexp.MustCompile(`\balias\b`)
-	wordAliasTab = regexp.MustCompile(`(?m)(?:^|<<<|[;&|(){!]|\b(?:do|then|else|elif|if|while|until|eval|trap)\b)[ \t]*(?:(?:builtin|command)[ \t]+(?:-\S*[ \t]+)*)*enable[ \t]+[-$\x60]` +
+	wordPR       = mustGated(`(?i)\bpr\b`)
+	wordCreate   = mustGated(`(?i)\b(?:create|new|ready)\b`)
+	wordAPI      = mustGated(`(?i)\bapi\b`)
+	wordPulls    = mustGated(`(?i)\bpulls\b`)
+	wordGraphQL  = mustGated(`(?i)\bgraphql\b`)
+	wordGH       = mustGated(`\bgh\b`)
+	wordGit      = mustGated(`\bgit\b`)
+	wordHub      = mustGated(`\bhub\b`)
+	wordPullReq  = mustGated(`(?i)\bpull-request\b`)
+	wordSendPack = mustGated(`\bsend-pack\b`)
+	wordPush     = mustGated(`(?i)\bpush\b`)
+	wordEnvExec  = mustGated(`(?i)\b(?:env|exec)\b`)
+	wordResetGit = mustGated(`\b(?:sudo|doas|su|runuser)\b[^;&|\n]*\bgit\b`)
+	wordAlias    = mustGated(`\balias\b`)
+	wordAliasTab = mustGated(`(?m)(?:^|<<<|[;&|(){!]|\b(?:do|then|else|elif|if|while|until|eval|trap)\b)[ \t]*(?:(?:builtin|command)[ \t]+(?:-\S*[ \t]+)*)*enable[ \t]+[-$\x60]` +
 		`|\bBASH_ALIASES(?:\[|\+?=)|=BASH_ALIASES\b`)
-	wordConfig   = regexp.MustCompile(`\bconfig\b|(?:^|\s)-c\b|--config-env`)
-	configHint   = regexp.MustCompile(`(?i)\bincludeif\.|\binclude\.|\btemplatedir\b|\balias\.[a-z]`)
+	wordConfig   = mustGated(`\bconfig\b|(?:^|\s)-c\b|--config-env`)
+	configHint   = mustGated(`(?i)\bincludeif\.|\binclude\.|\btemplatedir\b|\balias\.[a-z]`)
 	specialSyn   = regexp.MustCompile(`[{*?\[]|\$'`)
 	percentCode  = regexp.MustCompile(`%[0-9A-Fa-f]{2}`)
 	dynamicChars = regexp.MustCompile("[$`]")
 	dynamicLead  = regexp.MustCompile("^[ \t({!]*(?:[A-Za-z_][A-Za-z0-9_]*=\\S*[ \t]+)*[$`]")
-	segmentSplit = regexp.MustCompile(`[\n;&|]`)
-	bypassHint   = regexp.MustCompile(`(?:^|[^\w-])--no-(?:v(?:e(?:r(?:i(?:fy?)?)?)?)?)?(?:[^\w-]|$)` +
+	bypassHint   = mustGated(`(?:^|[^\w-])--no-(?:v(?:e(?:r(?:i(?:fy?)?)?)?)?)?(?:[^\w-]|$)` +
 		`|(?i:\bhookspath\b)` +
 		`|\bGIT_CONFIG_(?:COUNT|KEY_\d+|VALUE_\d+|PARAMETERS|GLOBAL|SYSTEM|NOSYSTEM)\b` +
 		"|\\bGIT_CONFIG_\\w*[*?\\[{$`]" +
@@ -79,8 +78,6 @@ func expandBraceToken(token string) string {
 	return strings.Join(words, " ")
 }
 
-var wordToken = regexp.MustCompile(`\S+`)
-
 // hintText is the command as the cheap first look reads it: ANSI-C quotes, quotes and backslashes
 // removed, and every brace expansion written out, so `p"u"sh`, `p$'u'sh` and `p{u,u}sh` all show up
 // as push. It is also read with each backslash-newline pair joined and each `$'...'` decoded, as the
@@ -88,7 +85,7 @@ var wordToken = regexp.MustCompile(`\S+`)
 func hintText(command string) string {
 	texts := []string{command}
 	if strings.Contains(command, "$'") && strings.Contains(command, `\`) {
-		texts = append(texts, ansiQuoted.ReplaceAllStringFunc(command, func(word string) string { return ansiFull(word[2 : len(word)-1]) }))
+		texts = append(texts, decodeANSIQuotes(command))
 	}
 	for _, text := range texts {
 		if strings.Contains(text, "\\\n") {
@@ -102,10 +99,86 @@ func hintText(command string) string {
 	return strings.Join(flats, "\n")
 }
 
-var ansiQuoted = regexp.MustCompile(`(?s)\$'(?:[^'\\]|\\.)*'`)
+// decodeANSIQuotes replaces each `$'...'` of the text, up to the first quote no backslash escapes, with
+// what it expands to.
+func decodeANSIQuotes(text string) string {
+	var sb strings.Builder
+	copied := 0
+	for from := 0; from < len(text); {
+		start := strings.Index(text[from:], "$'")
+		if start < 0 {
+			break
+		}
+		start += from
+		end := start + 2
+		for end < len(text) && text[end] != '\'' {
+			if text[end] == '\\' {
+				end++
+			}
+			end++
+		}
+		if end >= len(text) {
+			break
+		}
+		sb.WriteString(text[copied:start])
+		sb.WriteString(ansiFull(text[start+2 : end]))
+		copied, from = end+1, end+1
+	}
+	if copied == 0 {
+		return text
+	}
+	sb.WriteString(text[copied:])
+	return sb.String()
+}
+
+// splitSegments is the text split at each newline, `;`, `&` and `|`.
+func splitSegments(flat string) []string {
+	var segments []string
+	for {
+		at := strings.IndexAny(flat, "\n;&|")
+		if at < 0 {
+			return append(segments, flat)
+		}
+		segments = append(segments, flat[:at])
+		flat = flat[at+1:]
+	}
+}
 
 func flatHint(command string) string {
-	return wordToken.ReplaceAllStringFunc(quoteChars.Replace(strings.ReplaceAll(command, "$'", "'")), expandBraceToken)
+	return expandBraceWords(quoteChars.Replace(strings.ReplaceAll(command, "$'", "'")))
+}
+
+// expandBraceWords is the text with expandBraceToken applied to each run of non-blank characters that holds a
+// `{`; the rest is left as it is.
+func expandBraceWords(text string) string {
+	var sb strings.Builder
+	copied := 0
+	for from := 0; from < len(text); {
+		at := strings.IndexByte(text[from:], '{')
+		if at < 0 {
+			break
+		}
+		at += from
+		start, end := at, at
+		for start > copied && !isBlank(text[start-1]) {
+			start--
+		}
+		for end < len(text) && !isBlank(text[end]) {
+			end++
+		}
+		sb.WriteString(text[copied:start])
+		sb.WriteString(expandBraceToken(text[start:end]))
+		copied, from = end, end
+	}
+	if copied == 0 {
+		return text
+	}
+	sb.WriteString(text[copied:])
+	return sb.String()
+}
+
+func isBlank(char byte) bool {
+	return char == ' ' || char == '\t' || char == '\n' || char == '\f' || char == '\r'
 }
 
 func pushHint(flat string) bool {
@@ -124,7 +197,7 @@ func mentionsOpening(flat string) bool {
 	if mentionsPRCreate(flat) || (wordHub.MatchString(flat) && wordPullReq.MatchString(flat)) {
 		return true
 	}
-	for _, segment := range segmentSplit.Split(flat, -1) {
+	for _, segment := range splitSegments(flat) {
 		if wordAPI.MatchString(segment) && (wordPulls.MatchString(segment) || wordGraphQL.MatchString(segment)) {
 			return true
 		}
@@ -138,7 +211,7 @@ func spellsBypass(flat string) bool {
 	if bypassHint.MatchString(flat) {
 		return true
 	}
-	for _, segment := range segmentSplit.Split(flat, -1) {
+	for _, segment := range splitSegments(flat) {
 		if wordPush.MatchString(segment) && dynamicChars.MatchString(segment) {
 			return true
 		}
@@ -203,7 +276,7 @@ func mentionsCall(flat, command string) bool {
 	if wordGit.MatchString(flat) && configHint.MatchString(flat) {
 		return true
 	}
-	segments := segmentSplit.Split(flat, -1)
+	segments := splitSegments(flat)
 	for _, segment := range segments {
 		if wordAPI.MatchString(segment) && (dynamicChars.MatchString(segment) || percentCode.MatchString(segment)) {
 			return true
@@ -361,12 +434,12 @@ func globSpelledNarrow(flat string) bool {
 }
 
 // extGlobSpelling is the start of an extended pattern (`!(x)`, `@(x|y)`), which may match any word.
-var extGlobSpelling = regexp.MustCompile(`[?*+@!]\(`)
+var extGlobSpelling = mustGated(`[?*+@!]\(`)
 
 // wordNullglob is the option that makes a glob with no match vanish from the arguments, read in the hint
 // text, where quotes and backslashes are gone (a quote pair inside the word), or a `shopt`, `bash -O` or
 // `BASHOPTS=` operand that has an expansion or a glob in it and so may spell it.
-var wordNullglob = regexp.MustCompile("nullglob|\\bshopt\\b[^\n;&|]*[$`*?\\[{]|\\s-O\\s*\\S*[$`*?\\[{]|\\bBASHOPTS=\\S*[$`*?\\[{]")
+var wordNullglob = mustGated("nullglob|\\bshopt\\b[^\n;&|]*[$`*?\\[{]|\\s-O\\s*\\S*[$`*?\\[{]|\\bBASHOPTS=\\S*[$`*?\\[{]")
 
 // pushWords and openingWords are the triggerWords a push around the hooks and a pull request spell.
 var (
@@ -426,7 +499,7 @@ func programWords(flat string) bool {
 	case wordAlias.MatchString(flat) && wordGH.MatchString(flat), wordGit.MatchString(flat) && configHint.MatchString(flat):
 		return true
 	}
-	for _, segment := range segmentSplit.Split(flat, -1) {
+	for _, segment := range splitSegments(flat) {
 		if (dynamicChars.MatchString(segment) && (wordGH.MatchString(segment) || wordAPI.MatchString(segment))) ||
 			(wordAPI.MatchString(segment) && percentCode.MatchString(segment)) {
 			return true

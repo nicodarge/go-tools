@@ -71,13 +71,13 @@ var (
 	// `read`, `mapfile`, `for`, with a separator inside a quoted option value): such a command is read
 	// whatever else it holds, since a value written with escapes or built from pieces spells no word that
 	// gives it away.
-	promptAssigned = regexp.MustCompile(`(?:^|[^A-Za-z0-9_$])(?:PS[0124]|PROMPT_COMMAND)\b|-v\s*(?:PS[0124]|PROMPT_COMMAND)\b`)
+	promptAssigned = mustGated(`(?:^|[^A-Za-z0-9_$])(?:PS[0124]|PROMPT_COMMAND)\b|-v\s*(?:PS[0124]|PROMPT_COMMAND)\b`)
 
 	// promptExpansion matches what makes a shell expand a prompt: tracing (`set -x`, `set -o xtrace`,
 	// `bash -x`, `SHELLOPTS`), an interactive shell (`bash -i`), `${...@P}`, a short option cluster with an
 	// `x` or an `i` in it, a `set` given a word built at run time, and a shell or `shopt` given one (the
 	// word may be `-x`), and a program that runs a shell on a terminal (`script`, `expect`, `tmux`, `screen`, `unbuffer`).
-	promptExpansion = regexp.MustCompile(`xtrace|SHELLOPTS|@P|--interactive|(?:^|[^\w-])-[A-Za-z]*[xi]` +
+	promptExpansion = mustGated(`xtrace|SHELLOPTS|@P|--interactive|(?:^|[^\w-])-[A-Za-z]*[xi]` +
 		`|\bset\b[^;&|\n]*[$\x60]` +
 		`|(?:^|[\s;&|(])(?:[\w./-]*/)?(?:bash|sh|dash|zsh|ksh|script|shopt)(?:\s[^;&|\n]*)?[$\x60]` +
 		`|(?:^|[\s;&|(])(?:[\w./-]*/)?(?:script|expect|tmux|screen|unbuffer)(?:\s|$)`)
@@ -95,12 +95,12 @@ var (
 var counterNames = []string{"LINENO", "RANDOM", "SECONDS", "HISTCMD", "BASHPID", "EPOCHSECONDS", "EPOCHREALTIME", "BASH_LINENO", "BASH_ARGC"}
 
 // counterPatterns are, for each of the counterNames, the pattern of the name and that of its expansions.
-var counterPatterns = func() map[string][2]*regexp.Regexp {
-	patterns := map[string][2]*regexp.Regexp{}
+var counterPatterns = func() map[string][2]*gated {
+	patterns := map[string][2]*gated{}
 	for _, name := range counterNames {
-		patterns[name] = [2]*regexp.Regexp{
-			regexp.MustCompile(`\b` + name + `\b`),
-			regexp.MustCompile(`\$` + name + `\b|\$\{` + name + `(?:\[(?:[0-9]+|@|\*)\])?\}`),
+		patterns[name] = [2]*gated{
+			mustGated(`\b` + name + `\b`),
+			mustGated(`\$` + name + `\b|\$\{` + name + `(?:\[(?:[0-9]+|@|\*)\])?\}`),
 		}
 	}
 	return patterns
@@ -116,7 +116,7 @@ var counterPatterns = func() map[string][2]*regexp.Regexp {
 // resolved and holds the here-documents and strings the program does not spell out, but it sees a word
 // as a run of characters up to a separator, so a redirection or a quoted separator before the name hides
 // it: opensCounters is what reads those.
-var runTimeNames = regexp.MustCompile(`\b(?:unset|declare|typeset|local|export|readonly|read|mapfile|readarray|getopts)\b(?:[ \t]+[^\s;&|<>]+)*[ \t]+[^\s=;&|<>]*(?:[$\x60*?\[]|[@+!]\()` +
+var runTimeNames = mustGated(`\b(?:unset|declare|typeset|local|export|readonly|read|mapfile|readarray|getopts)\b(?:[ \t]+[^\s;&|<>]+)*[ \t]+[^\s=;&|<>]*(?:[$\x60*?\[]|[@+!]\()` +
 	`|\b(?:alias|BASH_ALIASES)\b` +
 	`|\bcompgen\b[^;&|\n]*[ \t]-[A-Za-z]*V[^;&|\n]*[$\x60]` +
 	`|\bprintf\b[ \t]+(?:--[ \t]+)?-v[ \t]*[^\s=;&|<>]*[$\x60]` +

@@ -14,7 +14,7 @@ var substitutedSubscript = regexp.MustCompile("(?s)\\[.*(?:\\$\\(|`)")
 
 // promptTransform is the `@P` transformation, which expands the prompt escapes and the substitutions of
 // the value it is applied to.
-var promptTransform = regexp.MustCompile(`\$\{[^}]*@P\}`)
+var promptTransform = mustGated(`\$\{[^}]*@P\}`)
 
 // maxSubscriptBytes bounds the text of subscripts one command has read again.
 const maxSubscriptBytes = 256 << 10
@@ -32,7 +32,7 @@ type subscriptKey struct {
 // `local -n`, `export "$n=1"`), an integer variable (`declare -i x; x=$v`), an indirect expansion
 // (`${!v}`) and the `@P` transformation, which runs the substitutions in the text of any word, with or
 // without a subscript (promptTransform).
-var evaluators = regexp.MustCompile(`\(\(|\$\[|\blet\b|\s-(?:eq|ne|lt|le|gt|ge)\b|\s-v\b|\$\{[^}]*:[^-=?+}]|\$\{[!#]?\w+\[|(?:^|[\s;&|(])\w+\[[^\]\n]*\]\+?=|\bread\b|\b(?:declare|local|typeset)\s+(?:-\S+\s+)*-\w*[in]|\$\{![^}*@]*\}|\$\{[^}]*@P\}|\b(?:declare|local|typeset|export)\s+(?:-\S+\s+)*"?\$`)
+var evaluators = mustGated(`\(\(|\$\[|\blet\b|\s-(?:eq|ne|lt|le|gt|ge)\b|\s-v\b|\$\{[^}]*:[^-=?+}]|\$\{[!#]?\w+\[|(?:^|[\s;&|(])\w+\[[^\]\n]*\]\+?=|\bread\b|\b(?:declare|local|typeset)\s+(?:-\S+\s+)*-\w*[in]|\$\{![^}*@]*\}|\$\{[^}]*@P\}|\b(?:declare|local|typeset|export)\s+(?:-\S+\s+)*"?\$`)
 
 // subscript reads text that bash evaluates as an arithmetic expression when it is a name with a
 // subscript (`a[$(cmd)]`): the substitutions in it run in a subshell started from st. named is true

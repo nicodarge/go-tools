@@ -45,23 +45,23 @@ var (
 	homeVars        = setOf("HOME", "XDG_CONFIG_HOME")
 	configAssignVar = regexp.MustCompile(`^GIT_CONFIG_(?:PARAMETERS|KEY_\d+|VALUE_\d+)$`)
 	appendWord      = regexp.MustCompile(`^[A-Za-z_][A-Za-z0-9_]*\+=`)
-	homeWord        = regexp.MustCompile(`(?:^|[^$\w{])(?:HOME|XDG_CONFIG_HOME)\b`)
+	homeWord        = mustGated(`(?:^|[^$\w{])(?:HOME|XDG_CONFIG_HOME)\b`)
 
 	// appendedCommandVar is, in the text the first look reads, an append (`+=`) to a variable that holds a
 	// command or to a half of a GIT_CONFIG_* pair.
-	appendedCommandVar = func() *regexp.Regexp {
+	appendedCommandVar = func() *gated {
 		names := []string{`GIT_CONFIG_PARAMETERS`, `GIT_CONFIG_KEY_\d+`, `GIT_CONFIG_VALUE_\d+`}
 		for name := range commandVars {
 			names = append(names, name)
 		}
 		sort.Strings(names)
-		return regexp.MustCompile(`\b(?:` + strings.Join(names, "|") + `)\+=`)
+		return mustGated(`\b(?:` + strings.Join(names, "|") + `)\+=`)
 	}()
 
 	// assignedCommandVar and referencedCommandVar are the two halves of a variable that holds a command
 	// being given a value that holds its own old one; the first look matches them apart, since the text
 	// between them is anything (`GIT_EDITOR="true;$GIT_EDITOR"`).
-	assignedCommandVar   = regexp.MustCompile(`\b(` + commandVarNames() + `)\+?=`)
+	assignedCommandVar   = mustGated(`\b(` + commandVarNames() + `)\+?=`)
 	referencedCommandVar = referencePatterns()
 )
 
@@ -310,7 +310,7 @@ func (k *walker) configCommand(key, value string, st *state, env *envFx) {
 // trapWord is the text of a trap or of the variable bash runs before each prompt; the walk reads one as a
 // command, and falls back to the text only when it meets a script it cannot read (a file sourced or run
 // by a shell, an eval of a run-time word), which may set the trap itself.
-var trapWord = regexp.MustCompile(`\b(?:trap|PROMPT_COMMAND)\b`)
+var trapWord = mustGated(`\b(?:trap|PROMPT_COMMAND)\b`)
 
 // runsTrap is true for a command that sets a trap, through any chain of `builtin` and `command` with their
 // options.
@@ -336,7 +336,7 @@ func runsTrap(words []string) bool {
 // arithmeticContext is a command that holds an arithmetic evaluation or an indirection, where a text such
 // as `HOME=1` in a value is evaluated as an assignment: `((`, `$((`, `$[`, `let`, a comparison operator, a
 // subscript, an integer variable, `${!x}`.
-var arithmeticContext = regexp.MustCompile(`\(\(|\(\s*\[|\$\[|\blet\b|\s-(?:eq|ne|lt|le|gt|ge)\s|[A-Za-z0-9_\]]\[|\$\{!|(?m:^|[;&|({])\s*integer\b|\b(?:declare|typeset|local)\s+(?:-[A-Za-z]+\s+)*-[A-Za-z]*i`)
+var arithmeticContext = mustGated(`\(\(|\(\s*\[|\$\[|\blet\b|\s-(?:eq|ne|lt|le|gt|ge)\s|[A-Za-z0-9_\]]\[|\$\{!|(?m:^|[;&|({])\s*integer\b|\b(?:declare|typeset|local)\s+(?:-[A-Za-z]+\s+)*-[A-Za-z]*i`)
 
 // unreadScript notes a script the walk cannot read (a file sourced or run by a shell, an eval of a
 // run-time word): it may set a trap, and, in a command that spells a push or a pull request open and a
@@ -472,6 +472,9 @@ func (k *walker) runTimeWrite(node syntax.Node, st *state) {
 
 // namesInArithmetic reads the names in a text an arithmetic evaluation reads (`let "HOME=1"`, `a[HOME=1]`).
 func (k *walker) namesInArithmetic(text string, st *state) {
+	if !k.a.callMentioned || !strings.Contains(text, "HOME") {
+		return
+	}
 	for _, name := range arithmeticName.FindAllString(text, -1) {
 		k.homeUnseen(name, st, nil)
 	}
@@ -480,7 +483,7 @@ func (k *walker) namesInArithmetic(text string, st *state) {
 var (
 	runTimeName    = regexp.MustCompile(`(?:\x01[A-Za-z0-9_]*|[A-Za-z0-9_]+\x01)\s*(?:\[[^\]]*\])?\s*(?:\+\+|--|(?:[-+*/%&|^]|<<|>>)?=(?:[^=]|$))|(?:\+\+|--)\s*\x01`)
 	arithmeticName = regexp.MustCompile(`[A-Za-z_][A-Za-z0-9_]*`)
-	integerDecl    = regexp.MustCompile(`\b(?:declare|typeset|local)\s+(?:-\S+\s+)*-\S*i|\b(?:declare|typeset|local)\s+(?:-\S+\s+)*-\S*[$\x60]|\b(?:declare|typeset|local)\s+(?:-\S+\s+)*[\"\x27]?\$|(?m:^|[;&|({])\s*integer\b`)
+	integerDecl    = mustGated(`\b(?:declare|typeset|local)\s+(?:-\S+\s+)*-\S*i|\b(?:declare|typeset|local)\s+(?:-\S+\s+)*-\S*[$\x60]|\b(?:declare|typeset|local)\s+(?:-\S+\s+)*[\"\x27]?\$|(?m:^|[;&|({])\s*integer\b`)
 	homeName       = regexp.MustCompile(`\b(?:HOME|XDG_CONFIG_HOME)\b`)
 	homePreStep    = regexp.MustCompile(`(?:\+\+|--)\s*(?:HOME|XDG_CONFIG_HOME)\b`)
 	assignmentOp   = regexp.MustCompile(`^\s*(?:\+\+|--|(?:[-+*/%&|^]|<<|>>)?=(?:[^=]|$))`)

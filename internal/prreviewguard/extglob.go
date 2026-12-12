@@ -11,7 +11,7 @@ import (
 
 // maxExtGlobPadding bounds the bytes of padding the extended globs of one text cost to read: each pattern
 // is parsed behind as many spaces as its offset, so that what it holds keeps its position in the text.
-const maxExtGlobPadding = 64 << 20
+const maxExtGlobPadding = 16 << 20
 
 var errTooManyExtGlobs = errors.New("too many extended globs to read")
 

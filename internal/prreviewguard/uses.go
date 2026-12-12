@@ -244,7 +244,7 @@ func (k *walker) noteEvaluation(node syntax.Node, st *state) {
 	if _, plain := node.(*syntax.Assign); plain {
 		evaluated = false
 	}
-	if promptVariable.MatchString(" "+text) && (strings.Contains(text, "$(") || strings.Contains(text, "`")) {
+	if (strings.Contains(text, "$(") || strings.Contains(text, "`")) && promptVariable.MatchString(" "+text) {
 		evaluated = true
 	}
 	if !evaluated {

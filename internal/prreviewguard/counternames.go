@@ -24,8 +24,8 @@ var (
 	// parse is searched for: a builtin that takes names, then anything up to the end of the line or a
 	// `;`, then a `$`, a backquote or a glob.
 	quoteRemover = strings.NewReplacer(`\`, "", `'`, "", `"`, "", "$", "")
-	nameWords    = regexp.MustCompile(`\b(?:unset|declare|typeset|local|export|readonly|read|mapfile|readarray|getopts|compgen|printf|eval|alias|BASH_ALIASES)\b`)
-	looseNames   = regexp.MustCompile(`\b(?:unset|declare|typeset|local|export|readonly|read|mapfile|readarray|getopts|compgen|printf|eval)\b[^\n;]*(?:[$\x60*?\[]|[@+!]\()|\b(?:alias|BASH_ALIASES)\b`)
+	nameWords    = mustGated(`\b(?:unset|declare|typeset|local|export|readonly|read|mapfile|readarray|getopts|compgen|printf|eval|alias|BASH_ALIASES)\b`)
+	looseNames   = mustGated(`\b(?:unset|declare|typeset|local|export|readonly|read|mapfile|readarray|getopts|compgen|printf|eval)\b[^\n;]*(?:[$\x60*?\[]|[@+!]\()|\b(?:alias|BASH_ALIASES)\b`)
 )
 
 // opensCounters reports a call, in the program or in a literal string of it that parses as a program (a

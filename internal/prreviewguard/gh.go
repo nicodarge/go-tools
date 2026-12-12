@@ -48,7 +48,7 @@ var (
 	apiRepoHolder  = regexp.MustCompile(`^(?:\{repo\}|:repo)$`)
 	apiName        = regexp.MustCompile(`^[A-Za-z0-9_.-]+$`)
 	apiMutation    = regexp.MustCompile(`\b(?:createPullRequest|markPullRequestReadyForReview)\b`)
-	apiGraphQL     = regexp.MustCompile(`(?i)createPullRequest|markPullRequestReadyForReview`)
+	apiGraphQL     = mustGated(`(?i)createPullRequest|markPullRequestReadyForReview`)
 	apiBrace       = regexp.MustCompile(`^\{[^{}/]*\}$`)
 	trickyDots     = regexp.MustCompile(`(?:^|[^.])\.\.(?:[^.]|$)`)
 	trickyPercent  = regexp.MustCompile(`(?i)%2e`)
