@@ -1,0 +1,184 @@
+package prreviewguard
+
+import (
+	"slices"
+	"strings"
+
+	"mvdan.cc/sh/v3/syntax"
+)
+
+// globTriggers are the strings the guard decides on when a gh or git call spells them: the words that
+// open a pull request, push or go around the hooks, the options that take a value, and the names of
+// the repositories and configuration keys it judges.
+var globTriggers = func() []string {
+	out := slices.Clone(triggerWords)
+	out = append(out, "alias", "config", "nicodarge", "repos", "repositories", "core.hookspath", "include.path",
+		"includeif.a.path", "init.templatedir", "-C", "-c", "--git-dir", "--work-tree", "--config-env", "--namespace",
+		"--super-prefix", "--attr-source", "--repo", "--head")
+	for flag := range ghValueFlags {
+		out = append(out, flag)
+	}
+	slices.Sort(out)
+	return slices.Compact(out)
+}()
+
+// globPlaceholder stands in a pattern for a character the shell does not take as a glob.
+const globPlaceholder = "\x01"
+
+// globPattern is the pattern the shell makes of a word: its quoted and escaped characters never match
+// anything but themselves, and a part that expands at run time may be any text.
+func globPattern(w *syntax.Word) string {
+	return partsPattern(w.Parts, false)
+}
+
+var globChars = strings.NewReplacer("*", globPlaceholder, "?", globPlaceholder, "[", globPlaceholder)
+
+func partsPattern(parts []syntax.WordPart, quoted bool) string {
+	var sb strings.Builder
+	for _, part := range parts {
+		switch p := part.(type) {
+		case *syntax.Lit:
+			if quoted {
+				sb.WriteString(globChars.Replace(p.Value))
+			} else {
+				sb.WriteString(litPattern(p.Value))
+			}
+		case *syntax.SglQuoted:
+			sb.WriteString(globChars.Replace(p.Value))
+		case *syntax.DblQuoted:
+			sb.WriteString(partsPattern(p.Parts, true))
+		default:
+			sb.WriteString("*")
+		}
+	}
+	return sb.String()
+}
+
+func litPattern(text string) string {
+	var sb strings.Builder
+	for index := 0; index < len(text); index++ {
+		if text[index] == '\\' && index+1 < len(text) {
+			index++
+			if strings.IndexByte("*?[", text[index]) >= 0 {
+				sb.WriteString(globPlaceholder)
+				continue
+			}
+		}
+		sb.WriteByte(text[index])
+	}
+	return sb.String()
+}
+
+// globSpells is true when the unquoted glob in w may expand to a string the guard decides on: the whole
+// word, the name before an `=` (a git configuration key), and, in a call of gh, each part between
+// slashes (an API path, a repository).
+func globSpells(w *syntax.Word, ghCall bool) bool {
+	pattern := globPattern(w)
+	candidates := []string{pattern}
+	if ghCall {
+		candidates = append(candidates, strings.Split(pattern, "/")...)
+	}
+	if key, _, found := strings.Cut(pattern, "="); found {
+		candidates = append(candidates, key)
+	}
+	for _, candidate := range candidates {
+		if candidate == "" {
+			continue
+		}
+		lower := strings.ToLower(candidate)
+		for _, trigger := range globTriggers {
+			if globMatches(candidate, trigger) || globMatches(lower, trigger) {
+				return true
+			}
+		}
+	}
+	return false
+}
+
+// lastBracketClose is where the last unescaped `]` of the unquoted text of w is: part and offset, or
+// part -1 when there is none.
+func lastBracketClose(w *syntax.Word) (part, offset int) {
+	part, offset = -1, -1
+	for index, p := range w.Parts {
+		lit, ok := p.(*syntax.Lit)
+		if !ok {
+			continue
+		}
+		for position := 0; position < len(lit.Value); position++ {
+			switch lit.Value[position] {
+			case '\\':
+				position++
+			case ']':
+				part, offset = index, position
+			}
+		}
+	}
+	return part, offset
+}
+
+// globWord is the word with each run of unquoted glob characters one run-time marker, so the word reads
+// as built at run time while the text around the glob stays what it is. A `[` is a glob only when a `]`
+// follows it.
+func (k *walker) globWord(w *syntax.Word) string {
+	closePart, closeOffset := lastBracketClose(w)
+	var sb, run strings.Builder
+	flushRun := func() {
+		if run.Len() > 0 {
+			sb.WriteString(k.a.addDyn(run.String()))
+			run.Reset()
+		}
+	}
+	for index, part := range w.Parts {
+		lit, ok := part.(*syntax.Lit)
+		if !ok || braceExpansion.MatchString(lit.Value) {
+			flushRun()
+			k.writeParts(&sb, []syntax.WordPart{part}, false)
+			continue
+		}
+		for position := 0; position < len(lit.Value); position++ {
+			c := lit.Value[position]
+			switch {
+			case c == '\\' && position+1 < len(lit.Value):
+				position++
+				flushRun()
+				sb.WriteByte(lit.Value[position])
+			case c == '*', c == '?', c == '[' && (index < closePart || (index == closePart && position < closeOffset)):
+				run.WriteByte(c)
+			default:
+				flushRun()
+				sb.WriteByte(c)
+			}
+		}
+	}
+	flushRun()
+	return sb.String()
+}
+
+// markGlobs rewrites the words of a call that carry an unquoted glob the shell may expand to something
+// the guard decides on, so each reads as built at run time. A glob that cannot spell any of them
+// (`*.go`, `src/*`) is left as written, and so is one after a command whose arguments are text
+// (`sudo rm *`) when no gh or git comes first. It reports whether it marked a word.
+func (k *walker) markGlobs(args []*syntax.Word, words []string) (marked bool) {
+	ghCall := slices.ContainsFunc(words, func(word string) bool {
+		name := baseName(word)
+		return name == "gh" || name == "hub" || hasDyn(word)
+	})
+	stop := len(args)
+	for index, word := range words {
+		name := baseName(word)
+		if name == "gh" || name == "git" || name == "hub" || hasDyn(word) {
+			break
+		}
+		if printers[name] {
+			stop = index + 1
+			break
+		}
+	}
+	for index := 1; index < stop; index++ {
+		if globbed(args[index]) && globSpells(args[index], ghCall) {
+			words[index] = k.globWord(args[index])
+			marked = true
+		}
+	}
+	return marked
+}

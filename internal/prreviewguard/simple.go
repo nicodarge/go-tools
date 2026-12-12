@@ -548,6 +548,8 @@ func (k *walker) emitHub(args []string, st *state, env *envFx) {
 	for index := 0; index < len(args); index++ {
 		arg := args[index]
 		switch {
+		case hasDyn(cutAt(arg, "=")):
+			giveUp("hub with a subcommand or an option built at run time")
 		case arg == "-C" || arg == "-c" || arg == "--git-dir" || arg == "--work-tree" || arg == "--namespace":
 			if arg == "-C" || arg == "--git-dir" || arg == "--work-tree" {
 				moved := *st

@@ -168,12 +168,16 @@ func (k *walker) apiHit(args []string) *hit {
 	return h
 }
 
+// ghSubcommands are the words of a gh call from which the guard finds a call that opens a pull request.
+var ghSubcommands = setOf("pr", "api", "alias", "create", "new", "ready")
+
 // ghHit is the Hit when `gh <args>` creates a pull request or marks one ready, else nil.
 func (k *walker) ghHit(args []string) *hit {
 	var positionals []string
 	var repo, head string
 	var headSet, undo, helping bool
 	skipValue := ""
+	blindAt := -1
 	isPR := func() bool { return len(positionals) > 0 && positionals[0] == "pr" }
 	for _, arg := range args {
 		if skipValue != "" {
@@ -193,6 +197,10 @@ func (k *walker) ghHit(args []string) *hit {
 			undo = true
 		case ghValueFlags[arg]:
 			skipValue = arg
+		case strings.HasPrefix(arg, "-") && hasDyn(cutAt(arg, "=")):
+			if blindAt < 0 {
+				blindAt = len(positionals)
+			}
 		case strings.HasPrefix(arg, "--") && strings.Contains(arg, "="):
 			name, value, _ := strings.Cut(arg, "=")
 			switch {
@@ -212,6 +220,9 @@ func (k *walker) ghHit(args []string) *hit {
 	}
 	if skipValue != "" {
 		giveUp("a flag at the end of the command is missing its value")
+	}
+	if blindAt >= 0 && slices.ContainsFunc(positionals[blindAt:], func(word string) bool { return ghSubcommands[word] }) {
+		giveUp("a gh option built at run time may take the next word as its value, which hides the subcommand")
 	}
 	if len(positionals) == 0 {
 		return nil
