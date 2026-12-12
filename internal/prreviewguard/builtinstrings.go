@@ -76,8 +76,8 @@ var (
 	// promptExpansion matches what makes a shell expand a prompt: tracing (`set -x`, `set -o xtrace`,
 	// `bash -x`, `SHELLOPTS`), an interactive shell (`bash -i`), `${...@P}`, a short option cluster with an
 	// `x` or an `i` in it, a `set` given a word built at run time, and a shell or `shopt` given one (the
-	// word may be `-x`), and a program that runs a shell on a terminal (`script`, `expect`, `tmux`).
-	promptExpansion = regexp.MustCompile(`xtrace|SHELLOPTS|@P|--interactive|(?:^|\s)-[A-Za-z]*[xi]` +
+	// word may be `-x`), and a program that runs a shell on a terminal (`script`, `expect`, `tmux`, `screen`, `unbuffer`).
+	promptExpansion = regexp.MustCompile(`xtrace|SHELLOPTS|@P|--interactive|(?:^|[^\w-])-[A-Za-z]*[xi]` +
 		`|\bset\b[^;&|\n]*[$\x60]` +
 		`|(?:^|[\s;&|(])(?:[\w./-]*/)?(?:bash|sh|dash|zsh|ksh|script|shopt)(?:\s[^;&|\n]*)?[$\x60]` +
 		`|(?:^|[\s;&|(])(?:[\w./-]*/)?(?:script|expect|tmux|screen|unbuffer)(?:\s|$)`)
@@ -90,21 +90,146 @@ var (
 
 // counterNames are the variables the shell sets to a number, which hold arbitrary text only once the
 // command has unset them: bash lets `unset LINENO; LINENO=text` assign. BASH_LINENO and BASH_ARGC cannot
-// be unset or assigned. BASH_SOURCE and BASH_ARGV hold a file name and arguments, and FUNCNAME can be
-// unset and assigned, so none of these three is one.
+// be unset or assigned. FUNCNAME can be unset and assigned, and BASH_SOURCE and BASH_ARGV hold a file
+// name and arguments that a command can name `$(...)`, so none of these three is one.
 var counterNames = []string{"LINENO", "RANDOM", "SECONDS", "HISTCMD", "BASHPID", "EPOCHSECONDS", "EPOCHREALTIME", "BASH_LINENO", "BASH_ARGC"}
+
+// counterPatterns are, for each of the counterNames, the pattern of the name and that of its expansions.
+var counterPatterns = func() map[string][2]*regexp.Regexp {
+	patterns := map[string][2]*regexp.Regexp{}
+	for _, name := range counterNames {
+		patterns[name] = [2]*regexp.Regexp{
+			regexp.MustCompile(`\b` + name + `\b`),
+			regexp.MustCompile(`\$` + name + `\b|\$\{` + name + `(?:\[(?:[0-9]+|@|\*)\])?\}`),
+		}
+	}
+	return patterns
+}()
 
 // unassignedCounters are the counterNames the text names only as `$NAME`, `${NAME}` and `${NAME[i]}`
 // (`i` a number, `@` or `*`): a name that appears any other way (`unset`, an assignment, `read`,
-// `printf -v`, `declare`) may hold text. A name built from pieces is not seen.
-func unassignedCounters(text string) map[string]bool {
+// `printf -v`, `declare`) may hold text. When the command gives a builtin that takes variable names one
+// built at run time (`unset ${n}ENO`), no name is safe.
+func unassignedCounters(text string, file *syntax.File) map[string]bool {
+	open := file != nil && runTimeNames(file)
 	safe := map[string]bool{}
-	for _, name := range counterNames {
-		all := regexp.MustCompile(`\b`+name+`\b`).FindAllStringIndex(text, -1)
-		expansions := regexp.MustCompile(`\$`+name+`\b|\$\{`+name+`(?:\[(?:[0-9]+|@|\*)\])?\}`).FindAllStringIndex(text, -1)
-		safe[name] = len(all) == len(expansions)
+	for name, patterns := range counterPatterns {
+		safe[name] = !open && len(patterns[0].FindAllStringIndex(text, -1)) == len(patterns[1].FindAllStringIndex(text, -1))
 	}
 	return safe
+}
+
+// nameBuiltins are the builtins whose arguments are variable names or assignments.
+var nameBuiltins = setOf("unset", "declare", "typeset", "local", "export", "readonly", "read", "mapfile", "readarray", "eval")
+
+// runTimeNames is true when a declaration or one of nameBuiltins is given a variable name with a part
+// built at run time, or `printf -v` one, so the variable it assigns is not known.
+func runTimeNames(file *syntax.File) bool {
+	found := false
+	syntax.Walk(file, func(node syntax.Node) bool {
+		switch n := node.(type) {
+		case *syntax.DeclClause:
+			for _, arg := range n.Args {
+				if arg.Name == nil && arg.Value != nil && builtName(arg.Value) {
+					found = true
+				}
+			}
+		case *syntax.CallExpr:
+			found = found || namesBuilt(n.Args)
+		}
+		return !found
+	})
+	return found
+}
+
+func literalWord(word *syntax.Word) string {
+	var sb strings.Builder
+	for _, part := range word.Parts {
+		switch part := part.(type) {
+		case *syntax.Lit:
+			sb.WriteString(part.Value)
+		case *syntax.SglQuoted:
+			sb.WriteString(part.Value)
+		default:
+			return "\x00"
+		}
+	}
+	return sb.String()
+}
+
+// namesBuilt is true for a call to a builtin that takes variable names, one of which has a part built at
+// run time.
+func namesBuilt(args []*syntax.Word) bool {
+	for len(args) > 0 {
+		head := literalWord(args[0])
+		if head != "builtin" && head != "command" {
+			break
+		}
+		args = args[1:]
+		for len(args) > 0 && (literalWord(args[0]) == "-p" || literalWord(args[0]) == "--") {
+			args = args[1:]
+		}
+	}
+	if len(args) == 0 {
+		return false
+	}
+	head := literalWord(args[0])
+	switch {
+	case head == "eval":
+		for _, word := range args[1:] {
+			if strings.Contains(literalWord(word), "\x00") {
+				return true
+			}
+		}
+	case nameBuiltins[head]:
+		for _, word := range args[1:] {
+			if builtName(word) {
+				return true
+			}
+		}
+	case head == "printf":
+		for index := 1; index < len(args); index++ {
+			option := literalWord(args[index])
+			if strings.HasPrefix(option, "-v") {
+				if option == "-v" && index+1 < len(args) {
+					return builtName(args[index+1])
+				}
+				return strings.Contains(option, "\x00")
+			}
+			if !strings.HasPrefix(option, "-") {
+				break
+			}
+		}
+	}
+	return false
+}
+
+// builtName is true for a word with a part built at run time before its first `=`: the name it assigns.
+func builtName(word *syntax.Word) bool {
+	built, _ := builtBefore(word.Parts)
+	return built
+}
+
+func builtBefore(parts []syntax.WordPart) (built, ended bool) {
+	for _, part := range parts {
+		switch part := part.(type) {
+		case *syntax.Lit:
+			if strings.Contains(part.Value, "=") {
+				return false, true
+			}
+		case *syntax.SglQuoted:
+			if strings.Contains(part.Value, "=") {
+				return false, true
+			}
+		case *syntax.DblQuoted:
+			if inner, done := builtBefore(part.Parts); inner || done {
+				return inner, done
+			}
+		default:
+			return true, false
+		}
+	}
+	return false, false
 }
 
 // safeRunTime is true for an expansion that is a number or a counter the shell sets and nothing in the
@@ -143,6 +268,19 @@ func (k *walker) shellVar(name, value string, st *state, env *envFx) {
 		}
 	case startupVars[name]:
 		k.startupPath(value)
+	}
+}
+
+// arrayVar reads the elements of an array assigned to a variable of shellStringVars: bash expands the
+// first element of a prompt and runs every element of PROMPT_COMMAND, so each is read as the value.
+func (k *walker) arrayVar(name string, array *syntax.ArrayExpr, st *state, env *envFx) {
+	if array == nil || !shellStringVars[name] {
+		return
+	}
+	for _, elem := range array.Elems {
+		if elem.Value != nil {
+			k.shellVar(name, k.word(elem.Value), st, env)
+		}
 	}
 }
 
@@ -349,6 +487,7 @@ func (k *walker) builtinStrings(words []string, env *envFx, st *state) {
 // targets: their value comes from a file or a stream, so it is one built at run time.
 func (k *walker) readVars(words []string, st *state, env *envFx) {
 	for _, word := range words[1:] {
+		word = k.a.unansi(word)
 		if hasDyn(word) || strings.HasPrefix(word, "-") {
 			continue
 		}
@@ -366,10 +505,8 @@ func (k *walker) readVars(words []string, st *state, env *envFx) {
 func (k *walker) printfVar(words []string, st *state, env *envFx) {
 	var names []string
 	all := func() {
-		names = names[:0]
-		for each := range shellStringVars {
-			names = append(names, each)
-		}
+		// the four prompt variables are read alike, so PS4 stands for them
+		names = append(names[:0], "PS4", "PROMPT_COMMAND")
 	}
 	position := 1
 	for position < len(words) {
@@ -422,24 +559,34 @@ func (k *walker) printfVar(words []string, st *state, env *envFx) {
 		decoded = append(decoded, untilNUL(ansiFull(part)))
 	}
 	var values []string
+	seen := map[string]bool{}
+	add := func(value string) {
+		if !seen[value] {
+			seen[value] = true
+			values = append(values, value)
+		}
+	}
 	for _, list := range [][]string{raw, decoded} {
 		if len(list) > 1 {
-			list = append(list, printfText(list[0], list[1:]))
+			if built, cut := printfText(list[0], list[1:]); cut {
+				runTime = true
+			} else {
+				list = append(list[:len(list):len(list)], built)
+			}
 		}
-		values = append(values, list...)
-		values = append(values, strings.Join(list, ""), strings.Join(list, " "))
+		for _, value := range list {
+			add(value)
+		}
+		add(strings.Join(list, ""))
+		add(strings.Join(list, " "))
 	}
 	rebuilds := len(raw) > 0 && rebuildsText(raw[0])
 	if (runTime || rebuilds) && k.a.expandsMentioned {
 		giveUp("a printf -v of a prompt or command string with a part built at run time, or with a format that cuts, picks, sizes or decodes its arguments, in a command that can make a shell expand it (tracing, an interactive shell or ${...@P})")
 	}
-	read := map[string]bool{}
 	for _, name := range names {
 		for _, value := range values {
-			if key := name + "\x00" + value; !read[key] {
-				read[key] = true
-				k.shellVar(name, value, st, env)
-			}
+			k.shellVar(name, value, st, env)
 		}
 	}
 }
@@ -496,8 +643,9 @@ func (k *walker) markGlobbed(args []*syntax.Word, words []string) {
 }
 
 // printfText is the text `printf format args...` writes when each conversion takes the next argument as
-// its text (the format starts over while arguments are left).
-func printfText(format string, args []string) string {
+// its text (the format starts over while arguments are left); it is true when the text is longer than
+// maxPrintfText.
+func printfText(format string, args []string) (string, bool) {
 	var sb strings.Builder
 	next := 0
 	for cycle := 0; cycle < 16; cycle++ {
@@ -537,14 +685,21 @@ func printfText(format string, args []string) string {
 				}
 				sb.WriteString(padded(written, format[index+1:min(end, len(format))]))
 				index = end
+				if sb.Len() > maxPrintfText {
+					return "", true
+				}
 			}
 		}
 		if next >= len(args) || !used {
 			break
 		}
 	}
-	return sb.String()
+	return sb.String(), false
 }
+
+// maxPrintfText is the most text printfText builds; a value that would be longer is taken for one built
+// at run time.
+const maxPrintfText = 1 << 20
 
 // padded is text padded to the width a conversion spec asks for, on the left unless it has a `-`.
 func padded(text, spec string) string {

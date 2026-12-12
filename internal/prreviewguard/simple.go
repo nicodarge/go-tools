@@ -474,8 +474,8 @@ func (k *walker) wrapper(words []string, env *envFx, st *state) {
 				if startsDyn(word) || ((strings.HasPrefix(word, "-u") || strings.HasPrefix(word, "--unset=")) && hasDyn(word)) {
 					env.clear = true
 				}
-				env.noteWord(word)
-				if name, value, ok := splitAssignment(word); ok {
+				env.noteWord(k.a.unansi(word))
+				if name, value, ok := splitAssignment(k.a.unansi(word)); ok {
 					k.commandVar(name, value, st, env)
 				}
 				k.xargsAssignment(word, replace, st, env)

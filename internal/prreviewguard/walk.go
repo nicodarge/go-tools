@@ -607,6 +607,8 @@ func (k *walker) decl(c *syntax.DeclClause, st *state) {
 	for _, as := range c.Assigns {
 		if as.Name != nil && as.Value != nil && as.Array == nil {
 			k.commandVar(as.Name.Value, k.word(as.Value), st, env)
+		} else if as.Name != nil {
+			k.arrayVar(as.Name.Value, as.Array, st, env)
 		}
 	}
 	scoped := &envFx{}
@@ -614,7 +616,7 @@ func (k *walker) decl(c *syntax.DeclClause, st *state) {
 	for _, arg := range c.Args {
 		switch {
 		case arg.Name == nil:
-			word := k.word(arg.Value)
+			word := k.a.unansi(k.word(arg.Value))
 			if name, value, ok := splitAssignment(word); ok {
 				// the parser keeps a quoted `NAME=value` as a plain word, but the shell assigns it.
 				scoped.note(name, value)
@@ -636,6 +638,7 @@ func (k *walker) decl(c *syntax.DeclClause, st *state) {
 			}
 			scoped.note(arg.Name.Value, value)
 			k.commandVar(arg.Name.Value, value, st, scoped)
+			k.arrayVar(arg.Name.Value, arg.Array, st, scoped)
 			k.setKnown(arg.Name.Value)
 			words = append(words, arg.Name.Value+"="+value)
 		}
@@ -680,6 +683,8 @@ func (k *walker) call(c *syntax.CallExpr, s *syntax.Stmt, st *state) bool {
 	for _, as := range c.Assigns {
 		if as.Name != nil && as.Value != nil && as.Array == nil {
 			k.commandVar(as.Name.Value, k.word(as.Value), st, env)
+		} else if as.Name != nil {
+			k.arrayVar(as.Name.Value, as.Array, st, env)
 		}
 	}
 	if len(c.Args) == 0 {
