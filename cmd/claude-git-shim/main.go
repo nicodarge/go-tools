@@ -28,7 +28,12 @@ func run(argv, env []string, stderr io.Writer, execve func(path string, argv, en
 	if err != nil {
 		wd = ""
 	}
-	shim := &claudegitshim.Shim{Env: env, Cwd: wd}
+	profile, err := claudegitshim.LoadProfile(claudegitshim.ProfilePath, 0)
+	if err != nil {
+		_, _ = fmt.Fprintf(stderr, "claude-git-shim: refused: %v\n", err)
+		return exitRefused
+	}
+	shim := &claudegitshim.Shim{Env: env, Cwd: wd, Profile: profile}
 	if len(argv) > 0 {
 		shim.Argv0 = argv[0]
 	}

@@ -403,6 +403,36 @@ It is one binary that dispatches on `basename(argv[0])`: `git` or `gh`, installe
 
 The real binary is the first of `/usr/bin/git`, `/bin/git` (`/usr/bin/gh`, `/bin/gh`) that is an executable and is not the shim itself, else the first `PATH` entry that holds one and is neither the directory the shim was started from nor a link to the shim (compared by file identity). `CLAUDE_GIT_SHIM_HOPS` counts the nested calls through the shim and the fourth is refused, so a mis-installed link cannot loop.
 
+### Profiles
+
+The shim runs one of two rule sets, chosen by `/etc/claude-git-shim/profile`, read once at start. Nothing else selects it: no environment variable, no flag, because the process under judgment controls its own environment. The file is plain text: the first line that is not blank and does not start with `#` is `workstation` or `sandbox`; after `sandbox`, one optional `hooks_path=<absolute directory>` line (`hooks_path=` or no line at all means no `core.hooksPath`).
+
+```text
+sandbox
+hooks_path=
+```
+
+| File | Profile |
+| --- | --- |
+| absent | `workstation` |
+| `workstation` | `workstation`; a `hooks_path` line is an error |
+| `sandbox`, with or without `hooks_path=<dir>` | `sandbox` |
+| anything else, a second profile line, an unknown key, a relative or unclean `hooks_path`, an empty file | refused |
+
+The shim refuses to start, with exit `2` and the reason, when the file exists and cannot be read, is larger than 4096 bytes, is not a regular file (a link is followed, and a link to nothing is refused), is not owned by root, or is writable by its group or by others. Only an absent file is the `workstation` profile.
+
+Everything not listed here is the same in both profiles: `--no-verify` and its abbreviations, subcommand aliases, `GIT_EXEC_PATH`, `GIT_TEMPLATE_DIR` and `--exec-path=`, the `pr merge` flags, the body and attribution rules, the REST pointer for `pr view` and its siblings, the archived-repository sweeps, the credential refusals and the `gh api` rules (the raw API merge stays refused in `sandbox`: an agent merges with `gh pr merge --squash --match-head-commit <sha>`).
+
+| | `workstation` | `sandbox` (the Paperclip agents' image, `nicodarge/gro-sandbox`, `images/agent-runtime`) |
+| --- | --- | --- |
+| `core.hooksPath` of `git push` and `git commit` | the managed hooks directory (`/usr/local/share/git-hooks`) | the `hooks_path` of the profile file; unset when it names none, which is what the image's `Dockerfile` has (it sets no `core.hooksPath`); a `core.hooksPath` set by `-c`, `--config-env`, `GIT_CONFIG_*`, `HOME` or the repository is refused |
+| `CLAUDECODE=1` handed to the real git on `push` | set, so the `pre-push` review gate arms | not set: the image has no such gate |
+| record read by `gh pr create` / `gh pr ready` | `<git common dir>/pr-review-verdict`, written by `pr-review-record`; the tip must be pushed | `<absolute git dir>/gro-review-verdict`, written by the `review_record` helper of the agents' recipes (`skills/gro-handoff/*-hand-off-fix.md` of `nicodarge/skill-ia`); the tip is not checked for being pushed |
+
+The `sandbox` record is read as the agents' own `reviewed_clean` reads it: `<branch> <sha> <verdict>` lines, the last line whose first field (blank-separated) is the branch must be exactly `<branch> <tip> clean`, so a fourth field, a trailing carriage return or a short hash is not clean. The push is not checked because the agents push through a helper that names the repository URL and so updates no remote-tracking branch, after the same record check; `gh pr ready <target>` still has to find the pull request's head equal to the local tip. The record, like the workstation's, is a file the agent can write: it stops a forgotten review, not a forged one.
+
+A change to a rule reaches the sandbox only through a new `go-tools` release of `claude-git-shim` and the bump of that release in the `nicodarge/gro-sandbox` image; it is never a configuration the agents can change.
+
 ### git
 
 The global options before the subcommand (`-C`, `-c`, `--config-env`, `--git-dir`, `--work-tree`, `--namespace`, `--super-prefix`, `--attr-source`, `--exec-path[=]`, `--bare`, `-p`/`-P`, the `--literal-pathspecs` family, in both `--opt=value` and `--opt value` forms) are read as git reads them; an option the shim does not know is refused, since it could hide the subcommand. An alias of the subcommand is expanded from the configuration git itself reads (`git config --get alias.<name>`, with the same options and environment) and the expansion is judged; a `!` alias runs a shell whose `git` goes through the shim again. A subcommand that is neither a built-in nor an alias is refused when `help.autocorrect` would run the command git guesses.
@@ -410,8 +440,8 @@ The global options before the subcommand (`-C`, `-c`, `--config-env`, `--git-dir
 | Subcommands | Rule |
 | --- | --- |
 | `push`, `commit`, `merge`, `am`, `rebase`, `cherry-pick` | Refuse `--no-verify`, every prefix of it (git accepts the unique ones and refuses the ambiguous ones; the shim reads all of them as `--no-verify`), and `-n` where it is `--no-verify` (`commit`, `am`; in `push` it is `--dry-run`, in `merge` and `rebase` `--no-stat`, in `cherry-pick` `--no-commit`). The last of `--no-verify` and an exact `--verify` wins, as in git; the values of options and everything after `--` are not options |
-| `push`, `commit` | The `core.hooksPath` that `git <same global options> config --get core.hooksPath` prints, with the same environment and working directory, must be the managed hooks directory compiled in (`/usr/local/share/git-hooks`, `gr_devtools::githooks`). That one comparison covers `-c`, `--config-env`, `GIT_CONFIG_*`, `GIT_CONFIG_PARAMETERS`, `HOME`, `XDG_CONFIG_HOME` and a repository's own setting. `GIT_EXEC_PATH`, `GIT_TEMPLATE_DIR` and `--exec-path=` are refused |
-| `push` | `CLAUDECODE=1` is set in the environment of the real git, so the pre-push review gate (`git-pr-review-gate`) always arms |
+| `push`, `commit` | The `core.hooksPath` that `git <same global options> config --get core.hooksPath` prints, with the same environment and working directory, must be the managed hooks directory compiled in (`/usr/local/share/git-hooks`, `gr_devtools::githooks`; the `sandbox` profile compares it with its `hooks_path` instead). That one comparison covers `-c`, `--config-env`, `GIT_CONFIG_*`, `GIT_CONFIG_PARAMETERS`, `HOME`, `XDG_CONFIG_HOME` and a repository's own setting. `GIT_EXEC_PATH`, `GIT_TEMPLATE_DIR` and `--exec-path=` are refused |
+| `push` | `CLAUDECODE=1` is set in the environment of the real git, so the pre-push review gate (`git-pr-review-gate`) always arms (`workstation` only) |
 
 ### gh
 
@@ -419,7 +449,7 @@ The global options before the subcommand (`-C`, `-c`, `--config-env`, `--git-dir
 
 | Command | Rule |
 | --- | --- |
-| `pr create`, `pr ready` | Allowed only when the branch tip proposed has a clean recorded verdict (`<git common dir>/pr-review-verdict`) and is pushed, as the `claude-pr-review-guard` hook decides it for a `nicodarge/*` repository; the repository is `-R`/`--repo`, else `GH_REPO`, else the clone's remotes. A clone with no `nicodarge` remote that names no `nicodarge` repository is let through. `pr ready <number\|url\|branch>` reads the head of that pull request with a REST call of the real `gh` and refuses when it cannot; `pr ready --undo` is let through |
+| `pr create`, `pr ready` | Allowed only when the branch tip proposed has a clean recorded verdict (`<git common dir>/pr-review-verdict`; the `sandbox` profile reads the record of its table above) and is pushed (`workstation`), as the `claude-pr-review-guard` hook decides it for a `nicodarge/*` repository; the repository is `-R`/`--repo`, else `GH_REPO`, else the clone's remotes. A clone with no `nicodarge` remote that names no `nicodarge` repository is let through. `pr ready <number\|url\|branch>` reads the head of that pull request with a REST call of the real `gh` and refuses when it cannot; `pr ready --undo` is let through |
 | `pr create`, `pr edit` | `--body`/`-b` is refused: the body comes from `--body-file`/`-F` (`-` reads standard input, which the shim cannot check, and is refused) |
 | `pr create`, `pr edit`, `pr merge` | The title, subject, body and body file are refused when they carry an assistant attribution: a `Generated with [Claude Code]` footer, a `Co-Authored-By: Claude` trailer, `noreply@anthropic.com` or a line that starts with the robot emoji |
 | `pr merge` | Needs `--squash` and `--match-head-commit <sha>`; `--merge` and `--rebase` are refused. `--admin` is allowed. `--disable-auto` is let through |
@@ -445,7 +475,7 @@ A finished process that leaves a descendant holding its output open is an error 
 
 These stay with the `claude-pr-review-guard` text hook, or are not reached at all:
 
-- a command that names the real binary by absolute path (`/usr/bin/git push --no-verify`), or a `PATH` reordered so that the shim is not first;
+- a command that names the real binary by absolute path (`/usr/bin/git push --no-verify`; the helpers of the agents' recipes call `/usr/bin/git` and `/usr/bin/gh` that way and keep their own checks), or a `PATH` reordered so that the shim is not first;
 - another program that talks to GitHub's API or to git's transport directly (`curl`, a library, `git send-pack`);
 - the hooks of `merge`, `am`, `rebase`, `cherry-pick` and every subcommand besides `push` and `commit`: they are only read for `--no-verify`, not held to the managed hooks directory;
 - `gh` extensions, and GraphQL searches written as GraphQL (`gh api graphql` with a `search(...)` query).

@@ -139,3 +139,95 @@ func TestDecideGitDoesNotLeakTheEnvironmentInARefusal(t *testing.T) {
 		t.Fatalf("got %q", d.Refusal)
 	}
 }
+
+func TestDecideGitProfiles(t *testing.T) {
+	w := newWorld(t)
+	work := w.repo("clone", "https://github.com/other/clone.git")
+	plain := w.mkdir(w.tmp + "/plain-home")
+	w.write(plain+"/.gitconfig", "[user]\n\tname = T\n")
+	configured := w.repo("configured", "https://github.com/other/configured.git")
+	w.run(configured, "config", "core.hooksPath", "/nonexistent-hooks")
+	aliased := w.repo("aliased", "https://github.com/other/aliased.git")
+	w.run(aliased, "config", "alias.p", "push --no-verify")
+	w.run(aliased, "config", "alias.pp", "-c core.hooksPath=/dev/null push")
+	w.run(aliased, "config", "alias.ok", "push -u")
+
+	unset := Profile{Sandbox: true}
+	named := Profile{Sandbox: true, HooksPath: w.hooks}
+	// HOME of the sandbox image: no global core.hooksPath.
+	sandboxHome := "HOME=" + plain
+	tests := []struct {
+		name    string
+		profile Profile
+		cwd     string
+		args    string
+		env     []string
+		refused string // a substring of the refusal; "" lets the call through
+		claude  bool   // the real git is handed CLAUDECODE=1
+	}{
+		{name: "workstation: a push gets CLAUDECODE", cwd: work, args: "push origin feat", claude: true},
+		{name: "workstation: no hooks path is refused", cwd: work, args: "push", env: []string{sandboxHome}, refused: "not set"},
+		{name: "workstation: another hooks path is refused", cwd: work, args: "-c core.hooksPath=/dev/null commit -m x", refused: "core.hooksPath"},
+
+		{name: "sandbox, unset: a push goes through without CLAUDECODE", profile: unset, cwd: work, args: "push origin feat", env: []string{sandboxHome}},
+		{name: "sandbox, unset: a commit goes through", profile: unset, cwd: work, args: "commit -m x", env: []string{sandboxHome}},
+		{name: "sandbox, unset: a CLAUDECODE of the call is left as it is", profile: unset, cwd: work, args: "push", env: []string{sandboxHome, "CLAUDECODE=0"}},
+		{name: "sandbox, unset: -c core.hooksPath=/dev/null", profile: unset, cwd: work, args: "-c core.hooksPath=/dev/null push",
+			env: []string{sandboxHome}, refused: "this image sets none"},
+		{name: "sandbox, unset: -c core.hooksPath= (empty)", profile: unset, cwd: work, args: "-c core.hooksPath= commit -m x",
+			env: []string{sandboxHome}, refused: "this image sets none"},
+		{name: "sandbox, unset: -c core.hookspath in another case", profile: unset, cwd: work, args: "-c core.hookspath=/x commit -m x",
+			env: []string{sandboxHome}, refused: "this image sets none"},
+		{name: "sandbox, unset: --config-env", profile: unset, cwd: work, args: "--config-env=core.hooksPath=EVIL push",
+			env: []string{sandboxHome, "EVIL=/dev/null"}, refused: "this image sets none"},
+		{name: "sandbox, unset: GIT_CONFIG_COUNT", profile: unset, cwd: work, args: "push",
+			env:     []string{sandboxHome, "GIT_CONFIG_COUNT=1", "GIT_CONFIG_KEY_0=core.hooksPath", "GIT_CONFIG_VALUE_0=/x"},
+			refused: "this image sets none"},
+		{name: "sandbox, unset: GIT_CONFIG_PARAMETERS", profile: unset, cwd: work, args: "commit -m x",
+			env: []string{sandboxHome, "GIT_CONFIG_PARAMETERS='core.hookspath'='/x'"}, refused: "this image sets none"},
+		{name: "sandbox, unset: a global core.hooksPath", profile: unset, cwd: work, args: "push", refused: "this image sets none"},
+		{name: "sandbox, unset: the repository's own core.hooksPath", profile: unset, cwd: configured, args: "push",
+			env: []string{sandboxHome}, refused: "/nonexistent-hooks"},
+		{name: "sandbox, unset: an alias that replaces the hooks path", profile: unset, cwd: aliased, args: "pp",
+			env: []string{sandboxHome}, refused: "this image sets none"},
+		{name: "sandbox, unset: an alias of a harmless push", profile: unset, cwd: aliased, args: "ok", env: []string{sandboxHome}},
+		{name: "sandbox, unset: push --no-verify", profile: unset, cwd: work, args: "push --no-verify", env: []string{sandboxHome}, refused: "skips the managed hooks"},
+		{name: "sandbox, unset: push --no-verif", profile: unset, cwd: work, args: "push --no-verif", env: []string{sandboxHome}, refused: "skips the managed hooks"},
+		{name: "sandbox, unset: commit -n", profile: unset, cwd: work, args: "commit -nm x", env: []string{sandboxHome}, refused: "skips the managed hooks"},
+		{name: "sandbox, unset: an alias that skips the hooks", profile: unset, cwd: aliased, args: "p", env: []string{sandboxHome}, refused: "skips the managed hooks"},
+		{name: "sandbox, unset: GIT_EXEC_PATH", profile: unset, cwd: work, args: "push", env: []string{sandboxHome, "GIT_EXEC_PATH=/x"}, refused: "GIT_EXEC_PATH"},
+		{name: "sandbox, unset: GIT_TEMPLATE_DIR", profile: unset, cwd: work, args: "commit -m x", env: []string{sandboxHome, "GIT_TEMPLATE_DIR=/x"}, refused: "GIT_TEMPLATE_DIR"},
+		{name: "sandbox, unset: --exec-path=", profile: unset, cwd: work, args: "--exec-path=/x push", env: []string{sandboxHome}, refused: "--exec-path"},
+		{name: "sandbox, unset: a command that runs no hook", profile: unset, cwd: work, args: "-c core.hooksPath=/dev/null log", env: []string{sandboxHome}},
+		{name: "sandbox, unset: merge is not held to the hooks path", profile: unset, cwd: work, args: "-c core.hooksPath=/dev/null merge topic", env: []string{sandboxHome}},
+
+		{name: "sandbox, named: the named directory", profile: named, cwd: work, args: "push origin feat"},
+		{name: "sandbox, named: the named directory by -c", profile: named, cwd: work, args: "-c core.hooksPath=" + w.hooks + " commit -m x", env: []string{sandboxHome}},
+		{name: "sandbox, named: no hooks path", profile: named, cwd: work, args: "push", env: []string{sandboxHome}, refused: "it must be " + w.hooks},
+		{name: "sandbox, named: another directory", profile: named, cwd: work, args: "-c core.hooksPath=/dev/null push", refused: "not the hooks directory " + w.hooks},
+		{name: "sandbox, named: the repository's own core.hooksPath", profile: named, cwd: configured, args: "commit -m x", refused: "/nonexistent-hooks"},
+		{name: "sandbox, named: push --no-verify", profile: named, cwd: work, args: "push --no-verify", refused: "skips the managed hooks"},
+	}
+	for _, tc := range tests {
+		t.Run(tc.name, func(t *testing.T) {
+			s := w.shim(tc.cwd, tc.env...)
+			s.Profile = tc.profile
+			d := s.Decide(append([]string{"git"}, strings.Fields(tc.args)...))
+			if tc.refused != "" {
+				if !strings.Contains(d.Refusal, tc.refused) {
+					t.Fatalf("got %+v, want a refusal containing %q", d, tc.refused)
+				}
+				return
+			}
+			if d.Refusal != "" {
+				t.Fatalf("refused: %s", d.Refusal)
+			}
+			if got := slices.Contains(d.Env, "CLAUDECODE=1"); got != tc.claude {
+				t.Errorf("CLAUDECODE=1 in the environment is %v, want %v", got, tc.claude)
+			}
+			if len(tc.env) > 0 && slices.Contains(tc.env, "CLAUDECODE=0") && !slices.Contains(d.Env, "CLAUDECODE=0") {
+				t.Errorf("the sandbox profile changed CLAUDECODE: %v", d.Env)
+			}
+		})
+	}
+}

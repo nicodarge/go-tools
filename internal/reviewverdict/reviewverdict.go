@@ -1,6 +1,7 @@
 // Package reviewverdict decides whether a pull request may be opened or readied from a clone: whether
-// the branch tip has a clean pr-reviewer verdict recorded in the clone and is pushed. The text hook
-// (prreviewguard) and the run-time shim (claudegitshim) both call it, each with its own way to run git.
+// the branch tip has a clean review verdict recorded in the clone and, on a workstation, is pushed. The
+// text hook (prreviewguard) and the run-time shim (claudegitshim) both call it, each with its own way to
+// run git.
 package reviewverdict
 
 import (
@@ -24,6 +25,22 @@ var (
 	FullSHA = regexp.MustCompile(`^[0-9a-f]{40}$`)
 )
 
+// Record is which verdict record a Checker reads.
+type Record int
+
+const (
+	// WorkstationRecord is `<git common dir>/pr-review-verdict`, written by pr-review-record: one line per
+	// verdict, `<branch> <sha> <verdict> [<merge-base>]`. The tip must also be pushed.
+	WorkstationRecord Record = iota
+	// AgentRecord is `<absolute git dir>/gro-review-verdict`, written by the review_record helper of the
+	// Paperclip agents' recipes: `<branch> <sha> <verdict>`. The agents push through a helper that checks
+	// the same record, to a URL and without updating a remote-tracking ref, so the push is not checked here.
+	AgentRecord
+)
+
+// AgentRecordFile is the file name of AgentRecord inside the git directory.
+const AgentRecordFile = "gro-review-verdict"
+
 // Git runs `git -C cwd args...` and returns its exit code and trimmed standard output. A git that cannot
 // run is the caller's to handle: the caller's Git panics or records the failure and returns -1.
 type Git func(cwd string, args ...string) (code int, stdout string)
@@ -38,6 +55,8 @@ type Checker struct {
 	GH GH
 	// ReadFile reads the verdict file; os.ReadFile when nil.
 	ReadFile func(path string) ([]byte, error)
+	// Record is the verdict record to read; WorkstationRecord when zero.
+	Record Record
 }
 
 // Request is one `gh pr create` or `gh pr ready`, already read by the caller.
@@ -144,14 +163,17 @@ func (c Checker) ourRemotes(cwd string, depth int) []Remote {
 	return found
 }
 
+func (c Checker) readFile(path string) ([]byte, error) {
+	if c.ReadFile != nil {
+		return c.ReadFile(path)
+	}
+	return os.ReadFile(filepath.Clean(path))
+}
+
 // Verdicts reads a pr-review-verdict file: one line per verdict, `<branch> <sha> <verdict> [<merge-base>]`,
 // split into fields.
 func (c Checker) Verdicts(path string) [][]string {
-	read := c.ReadFile
-	if read == nil {
-		read = func(p string) ([]byte, error) { return os.ReadFile(filepath.Clean(p)) }
-	}
-	data, err := read(path)
+	data, err := c.readFile(path)
 	if err != nil {
 		return nil
 	}
@@ -236,6 +258,9 @@ func (c Checker) Check(req Request) string {
 			"push or fetch so they agree, then review and record that commit.", what, Short(pinnedTip), branch, Short(tip))
 	}
 
+	if c.Record == AgentRecord {
+		return c.checkAgentRecord(what, cwd, top, branch, tip)
+	}
 	code, common := c.Git(cwd, "rev-parse", "--path-format=absolute", "--git-common-dir")
 	if code != 0 || common == "" {
 		return fmt.Sprintf("%s: the git directory of %s could not be determined.", what, top)
@@ -284,4 +309,35 @@ func (c Checker) Check(req Request) string {
 			"commit first (git fetch origin if you pushed from elsewhere).", what, branch, Short(tip), listed)
 	}
 	return ""
+}
+
+func isAwkBlank(r rune) bool { return r == ' ' || r == '\t' }
+
+// checkAgentRecord reads the record the way the agents' reviewed_clean helper does: the last line whose
+// first field (split on blanks, as awk does) is the branch must be, byte for byte, `<branch> <tip> clean`.
+func (c Checker) checkAgentRecord(what, cwd, top, branch, tip string) string {
+	code, dir := c.Git(cwd, "rev-parse", "--absolute-git-dir")
+	if code != 0 || dir == "" {
+		return fmt.Sprintf("%s: the git directory of %s could not be determined.", what, top)
+	}
+	data, err := c.readFile(filepath.Join(dir, AgentRecordFile))
+	if err != nil {
+		data = nil
+	}
+	want := branch + " " + tip + " clean"
+	last := ""
+	for _, line := range strings.Split(string(data), "\n") {
+		if fields := strings.FieldsFunc(line, isAwkBlank); len(fields) > 0 && fields[0] == branch {
+			last = line
+		}
+	}
+	if last == want {
+		return ""
+	}
+	if last == "" {
+		last = "none"
+	}
+	return fmt.Sprintf("%s: no clean local review of %s on %s is recorded in %s (last: %q). Review this commit, "+
+		"apply its Critical and Important findings, then `review_record clean` before opening or readying the pull request.",
+		what, Short(tip), branch, top, last)
 }

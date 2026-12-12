@@ -341,3 +341,138 @@ func TestShort(t *testing.T) {
 		}
 	}
 }
+
+func TestCheckAgentRecord(t *testing.T) {
+	line := func(tip string) string { return "feat " + tip + " clean\n" }
+	tests := []struct {
+		name    string
+		req     Request
+		setup   func(w *world, work, tip string) string // returns the directory to run in; "" for work
+		refused string
+	}{
+		{name: "a clean record for the tip", setup: func(w *world, work, tip string) string { w.agentRecord(work, line(tip)); return "" }},
+		{name: "a clean record for a tip that is not pushed", setup: func(w *world, work, _ string) string {
+			w.write(work+"/f", "three")
+			w.run(work, "commit", "-qam", "three")
+			w.agentRecord(work, line(w.run(work, "rev-parse", "HEAD")))
+			return ""
+		}},
+		{name: "a clean record for a tip pushed by URL only", setup: func(w *world, work, tip string) string {
+			w.run(work, "update-ref", "-d", "refs/remotes/origin/feat")
+			w.run(work, "config", "--unset", "branch.feat.remote")
+			w.run(work, "config", "--unset", "branch.feat.merge")
+			w.agentRecord(work, line(tip))
+			return ""
+		}},
+		{name: "no record file", refused: "(last: \"none\")"},
+		{name: "an empty record", refused: "(last: \"none\")", setup: func(w *world, work, _ string) string { w.agentRecord(work, ""); return "" }},
+		{name: "the workstation record alone", refused: "no clean local review", setup: func(w *world, work, tip string) string {
+			w.verdict(work, "feat", tip, "clean")
+			return ""
+		}},
+		{name: "needs-changes", refused: "no clean local review", setup: func(w *world, work, tip string) string {
+			w.agentRecord(work, "feat "+tip+" needs-changes\n")
+			return ""
+		}},
+		{name: "needs-changes after clean", refused: "no clean local review", setup: func(w *world, work, tip string) string {
+			w.agentRecord(work, line(tip)+"feat "+tip+" needs-changes\n")
+			return ""
+		}},
+		{name: "clean after needs-changes", setup: func(w *world, work, tip string) string {
+			w.agentRecord(work, "feat "+tip+" needs-changes\n"+line(tip))
+			return ""
+		}},
+		{name: "clean for an older commit", refused: "no clean local review", setup: func(w *world, work, tip string) string {
+			w.agentRecord(work, line(tip))
+			w.write(work+"/f", "three")
+			w.run(work, "commit", "-qam", "three")
+			return ""
+		}},
+		{name: "a record of another branch", refused: "no clean local review", setup: func(w *world, work, tip string) string {
+			w.agentRecord(work, "other "+tip+" clean\n")
+			return ""
+		}},
+		{name: "a branch whose name starts with the reviewed one", refused: "no clean local review", setup: func(w *world, work, tip string) string {
+			w.agentRecord(work, "feature "+tip+" clean\n")
+			return ""
+		}},
+		{name: "a fourth field, which reviewed_clean does not accept", refused: "no clean local review",
+			setup: func(w *world, work, tip string) string { w.agentRecord(work, "feat "+tip+" clean extra\n"); return "" }},
+		{name: "a line ending in a carriage return", refused: "no clean local review",
+			setup: func(w *world, work, tip string) string { w.agentRecord(work, "feat "+tip+" clean\r\n"); return "" }},
+		{name: "a tab between the fields", refused: "no clean local review",
+			setup: func(w *world, work, tip string) string { w.agentRecord(work, "feat\t"+tip+" clean\n"); return "" }},
+		{name: "a leading blank on the line", refused: "no clean local review",
+			setup: func(w *world, work, tip string) string { w.agentRecord(work, " "+line(tip)); return "" }},
+		{name: "a short commit hash", refused: "no clean local review",
+			setup: func(w *world, work, tip string) string { w.agentRecord(work, "feat "+tip[:8]+" clean\n"); return "" }},
+		{name: "a clean line for another branch last does not hide this one", setup: func(w *world, work, tip string) string {
+			w.agentRecord(work, line(tip)+"other "+tip+" needs-changes\n")
+			return ""
+		}},
+		{name: "the head of the reviewed branch", req: Request{Head: "feat", HeadSet: true},
+			setup: func(w *world, work, tip string) string {
+				w.agentRecord(work, line(tip))
+				w.run(work, "checkout", "-q", "production")
+				return ""
+			}},
+		{name: "the head of an unreviewed branch", req: Request{Head: "production", HeadSet: true}, refused: "no clean local review",
+			setup: func(w *world, work, tip string) string { w.agentRecord(work, line(tip)); return "" }},
+		{name: "a detached HEAD", refused: "detached HEAD",
+			setup: func(w *world, work, _ string) string { w.run(work, "checkout", "-q", "--detach"); return "" }},
+		{name: "another nicodarge repository", req: Request{Repo: "nicodarge/other"}, refused: "runs in the clone of nicodarge/ours",
+			setup: func(w *world, work, tip string) string { w.agentRecord(work, line(tip)); return "" }},
+		{name: "a clone of another owner", refused: "", setup: func(w *world, _, _ string) string {
+			return w.repo("foreign", "https://github.com/other/foreign.git")
+		}},
+		{name: "a linked worktree reads its own git directory", setup: func(w *world, work, tip string) string {
+			tree := w.tmp + "/tree"
+			w.run(work, "worktree", "add", "-q", "-b", "wt", tree, tip)
+			w.write(w.run(tree, "rev-parse", "--absolute-git-dir")+"/"+AgentRecordFile, "wt "+tip+" clean\n")
+			w.run(tree, "push", "-q", "origin", "wt")
+			return tree
+		}},
+		{name: "a linked worktree with the record in the common directory only", refused: "no clean local review",
+			setup: func(w *world, work, tip string) string {
+				tree := w.tmp + "/tree"
+				w.run(work, "worktree", "add", "-q", "-b", "wt", tree, tip)
+				w.write(work+"/.git/"+AgentRecordFile, "wt "+tip+" clean\n")
+				return tree
+			}},
+	}
+	for _, tc := range tests {
+		t.Run(tc.name, func(t *testing.T) {
+			w, work, tip := oursClone(t)
+			cwd := work
+			if tc.setup != nil {
+				if dir := tc.setup(w, work, tip); dir != "" {
+					cwd = dir
+				}
+			}
+			req := tc.req
+			req.Cwd, req.What = cwd, "gh pr create"
+			req.NamedText = "-R " + req.Repo
+			checker := w.checker()
+			checker.Record = AgentRecord
+			got := checker.Check(req)
+			if tc.refused == "" {
+				if got != "" {
+					t.Fatalf("refused: %s", got)
+				}
+				return
+			}
+			if !strings.Contains(got, tc.refused) {
+				t.Fatalf("got %q, want a refusal containing %q", got, tc.refused)
+			}
+		})
+	}
+}
+
+func TestCheckWorkstationRecordIgnoresTheAgentRecord(t *testing.T) {
+	w, work, tip := oursClone(t)
+	w.agentRecord(work, "feat "+tip+" clean\n")
+	got := w.checker().Check(Request{What: "gh pr create", Cwd: work})
+	if !strings.Contains(got, "no pr-reviewer verdict is recorded for feat") {
+		t.Fatalf("got %q", got)
+	}
+}

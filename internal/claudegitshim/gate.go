@@ -73,7 +73,11 @@ func (s *Shim) checkReview(req reviewverdict.Request, target string) string {
 	if req.Repo == "" {
 		req.NamedText = "-R GH_REPO"
 	}
-	reason := reviewverdict.Checker{Git: g.git, GH: g.gh, ReadFile: s.readFile}.Check(req)
+	record := reviewverdict.WorkstationRecord
+	if s.Profile.Sandbox {
+		record = reviewverdict.AgentRecord
+	}
+	reason := reviewverdict.Checker{Git: g.git, GH: g.gh, ReadFile: s.readFile, Record: record}.Check(req)
 	if g.failed != nil {
 		return "the review verdict could not be checked: " + g.failed.Error()
 	}

@@ -40,6 +40,8 @@ type Shim struct {
 	Self os.FileInfo
 	// Argv0 is the path the shim was started as.
 	Argv0 string
+	// Profile is the rule set; the zero value is the workstation profile.
+	Profile Profile
 	// HooksDir is the managed hooks directory; ManagedHooksDir when empty.
 	HooksDir string
 	// RealPaths overrides the search for the real binaries, by name.

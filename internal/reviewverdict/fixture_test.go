@@ -107,3 +107,9 @@ func (w *world) verdict(work, branch, sha, verdict string) {
 	old, _ := os.ReadFile(filepath.Clean(path))
 	w.write(path, string(old)+branch+" "+sha+" "+verdict+"\n")
 }
+
+// agentRecord writes the text as the clone's gro-review-verdict file, the record of the agents' review_record.
+func (w *world) agentRecord(work, text string) {
+	w.t.Helper()
+	w.write(filepath.Join(work, ".git", AgentRecordFile), text)
+}

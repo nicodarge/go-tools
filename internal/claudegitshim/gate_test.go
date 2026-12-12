@@ -3,6 +3,7 @@ package claudegitshim
 import (
 	"errors"
 	"fmt"
+	"os"
 	"os/exec"
 	"path/filepath"
 	"strings"
@@ -154,5 +155,89 @@ func TestExecRunWithinKillsAtTheLimit(t *testing.T) {
 	}
 	if out, code, runErr := ExecRunWithin(time.Minute, "", nil, sleep, "0"); runErr != nil || code != 0 || out != "" {
 		t.Fatalf("a quick process: %q %d %v", out, code, runErr)
+	}
+}
+
+// agentRecord appends a line to the clone's gro-review-verdict file, the record of the agents' review_record.
+func (w *world) agentRecord(work, branch, sha, verdict string) {
+	w.t.Helper()
+	path := filepath.Join(work, ".git", "gro-review-verdict")
+	old, _ := os.ReadFile(filepath.Clean(path))
+	w.write(path, string(old)+branch+" "+sha+" "+verdict+"\n")
+}
+
+// TestPullRequestGateProfiles holds that each profile reads its own record: the workstation one the
+// pr-review-verdict file and a pushed tip, the sandbox one the gro-review-verdict file and no push.
+func TestPullRequestGateProfiles(t *testing.T) {
+	workstation := func(w *world, work, tip string) { w.verdict(work, "feat", tip, "clean") }
+	agent := func(w *world, work, tip string) { w.agentRecord(work, "feat", tip, "clean") }
+	unpushed := func(w *world, work, _ string) string {
+		w.write(work+"/f", "three")
+		w.run(work, "commit", "-qam", "three")
+		return ""
+	}
+	tests := []struct {
+		name    string
+		sandbox bool
+		args    string
+		record  func(w *world, work, tip string)
+		setup   func(w *world, work, tip string) string // runs after the record; returns the directory
+		refused string
+	}{
+		{name: "workstation: its record", args: "pr create", record: workstation},
+		{name: "workstation: the agents' record is not read", args: "pr create", record: agent, refused: "no pr-reviewer verdict is recorded for feat"},
+		{name: "workstation: an unpushed tip", args: "pr create", record: workstation, setup: unpushed, refused: "clean pr-reviewer verdict is for"},
+		{name: "sandbox: its record", sandbox: true, args: "pr create", record: agent},
+		{name: "sandbox: the workstation record is not read", sandbox: true, args: "pr create", record: workstation, refused: "no clean local review"},
+		{name: "sandbox: no record", sandbox: true, args: "pr create", refused: "no clean local review"},
+		{name: "sandbox: a record for an older commit", sandbox: true, args: "pr create", record: agent, setup: unpushed, refused: "no clean local review"},
+		{name: "sandbox: needs-changes last", sandbox: true, args: "pr create", refused: "no clean local review",
+			record: func(w *world, work, tip string) {
+				agent(w, work, tip)
+				w.agentRecord(work, "feat", tip, "needs-changes")
+			}},
+		{name: "sandbox: --head", sandbox: true, args: "pr create --head feat", record: agent,
+			setup: func(w *world, work, _ string) string { w.run(work, "checkout", "-q", "production"); return "" }},
+		{name: "sandbox: -R of another repository", sandbox: true, args: "pr create -R nicodarge/other", record: agent, refused: "runs in the clone of nicodarge/ours"},
+		{name: "sandbox: ready", sandbox: true, args: "pr ready", record: agent},
+		{name: "sandbox: ready without a record", sandbox: true, args: "pr ready", refused: "gh pr ready: no clean local review"},
+		{name: "sandbox: ready of a number", sandbox: true, args: "pr ready 5", record: agent},
+		{name: "sandbox: ready of a number, the record is for an older commit", sandbox: true, args: "pr ready 5", record: agent, setup: unpushed,
+			refused: "no clean local review"},
+		{name: "sandbox: ready --undo needs no record", sandbox: true, args: "pr ready --undo"},
+		{name: "sandbox: the body rules still apply", sandbox: true, args: "pr create --body x", record: agent, refused: "--body-file"},
+		{name: "sandbox: merge still needs --match-head-commit", sandbox: true, args: "pr merge 5 --squash", refused: "--match-head-commit"},
+		{name: "sandbox: merge with both flags", sandbox: true, args: "pr merge 5 --squash --match-head-commit 0123456789abcdef0123456789abcdef01234567"},
+		{name: "sandbox: the REST merge stays refused", sandbox: true, args: "api -X PUT repos/nicodarge/ours/pulls/5/merge", refused: "merge"},
+		{name: "sandbox: pr view stays refused", sandbox: true, args: "pr view 5", refused: "GraphQL"},
+		{name: "workstation: merge needs --match-head-commit as well", args: "pr merge 5 --squash", refused: "--match-head-commit"},
+	}
+	for _, tc := range tests {
+		t.Run(tc.name, func(t *testing.T) {
+			w, work, tip := oursClone(t)
+			if tc.record != nil {
+				tc.record(w, work, tip)
+			}
+			cwd := work
+			if tc.setup != nil {
+				if dir := tc.setup(w, work, tip); dir != "" {
+					cwd = dir
+				}
+			}
+			tip = w.run(cwd, "rev-parse", "HEAD")
+			head := `{"head":{"ref":"feat","sha":"` + tip + `","repo":{"full_name":"nicodarge/ours"}}}`
+			s := gateShim(w, cwd, map[string]string{"api repos/nicodarge/ours/pulls/5": head})
+			s.Profile = Profile{Sandbox: tc.sandbox}
+			got := s.decideGh(splitArgs(tc.args))
+			if tc.refused == "" {
+				if got != "" {
+					t.Fatalf("refused: %s", got)
+				}
+				return
+			}
+			if !strings.Contains(got, tc.refused) {
+				t.Fatalf("got %q, want a refusal containing %q", got, tc.refused)
+			}
+		})
 	}
 }
