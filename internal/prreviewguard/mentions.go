@@ -89,7 +89,7 @@ func hintText(command string) string {
 	}
 	for _, text := range texts {
 		if strings.Contains(text, "\\\n") {
-			texts = append(texts, strings.ReplaceAll(text, "\\\n", ""))
+			texts = append(texts, strings.ReplaceAll(text, "\\\n", ""), strings.ReplaceAll(text, "\\\n+", ""))
 		}
 	}
 	flats := make([]string, len(texts))

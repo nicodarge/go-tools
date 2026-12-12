@@ -20,6 +20,7 @@ func TestMain(m *testing.M) {
 	case "git":
 		os.Exit(fakeHeldGit())
 	}
+	hookDeadline = wallBound(hookDeadline)
 	os.Exit(m.Run())
 }
 

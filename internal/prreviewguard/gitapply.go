@@ -2,6 +2,7 @@ package prreviewguard
 
 import (
 	"regexp"
+	"slices"
 	"strconv"
 	"strings"
 
@@ -10,10 +11,12 @@ import (
 
 // gitApplyOptions are the options of `git apply` that leave what it writes to the patch: it reads the patch
 // from its standard input and writes the files the patch names, with the content the patch gives them.
-var gitApplyOptions = setOf("-", "-v", "--verbose", "--binary", "--recount", "--allow-empty", "--index", "-3", "--3way",
+var gitApplyOptions = setOf("-", "-v", "--verbose", "--binary", "--allow-empty", "--index", "-3", "--3way",
 	"--ignore-space-change", "--ignore-whitespace", "-b")
 
-var hunkHeader = regexp.MustCompile(`^@@ -[0-9]+(?:,([0-9]+))? \+[0-9]+(?:,([0-9]+))? @@`)
+var whitespaceActions = setOf("warn", "nowarn", "error", "error-all", "fix", "strip")
+
+var hunkHeader = regexp.MustCompile(`^@@ -([0-9]+)(?:,([0-9]+))? \+[0-9]+(?:,([0-9]+))? @@`)
 
 // patchedFile is a file a patch writes, by the name the patch gives it: created is true for a file it
 // creates, whose content is then the lines it adds; any other file keeps what it held with the patch applied
@@ -25,8 +28,8 @@ type patchedFile struct {
 }
 
 // noteGitApply notes the files `git apply` writes: each file the patch names, by that name, with the lines
-// it adds when the patch creates it. The patch names are read from the top of the work tree, not from the
-// directory of the command, so a file is noted without a directory and a run of a file of that name in any
+// it adds when the patch creates it. Git writes the names relative to its working directory, which the
+// guard does not track here, so a file is noted by its base name and a run of a file of that name in any
 // directory is read with its text. A patch that is not read (from a file, with an option that moves or
 // reverses it, a binary one, one that renames, copies or links, or that does not parse) may write any file
 // with any text.
@@ -37,7 +40,15 @@ func (k *walker) noteGitApply(args []string, s *syntax.Stmt, note func(path, tex
 	}
 	if known && !hasDyn(text) {
 		if files, ok := parsePatch(text); ok && len(files) > 0 {
+			fixes := slices.Contains(args, "--whitespace=fix") || slices.Contains(args, "--whitespace=strip")
 			for _, file := range files {
+				if fixes {
+					lines := strings.Split(strings.TrimSuffix(file.text, "\n"), "\n")
+					for index, line := range lines {
+						lines[index] = strings.TrimRight(line, " \t\r")
+					}
+					file.text = strings.TrimRight(strings.Join(lines, "\n"), "\n") + "\n"
+				}
 				k.a.noteWrite(fileWrite{path: file.name, text: file.text, known: file.created, by: k.a.seq})
 			}
 			return
@@ -50,7 +61,13 @@ func (k *walker) noteGitApply(args []string, s *syntax.Stmt, note func(path, tex
 // has no option but the ones of gitApplyOptions (and --whitespace=<action>).
 func plainGitApply(args []string) bool {
 	for _, arg := range args {
-		if !gitApplyOptions[arg] && !strings.HasPrefix(arg, "--whitespace=") {
+		if action, ok := strings.CutPrefix(arg, "--whitespace="); ok {
+			if !whitespaceActions[action] {
+				return false
+			}
+			continue
+		}
+		if !gitApplyOptions[arg] {
 			return false
 		}
 	}
@@ -81,7 +98,8 @@ func gitApplyArguments(words []string) (args []string, plain, ok bool) {
 // parsePatch reads the files a unified diff writes: a file it creates (`--- /dev/null`) has the lines its
 // hunks add, a file it changes is not known. The hunks are read by their line counts, as git reads them, so a
 // removed line that starts with `-- ` is not a header. A patch that holds a binary section, a rename, a copy,
-// a mode that makes a link, a quoted file name or a hunk that does not add up is not read.
+// a mode that makes a link, a quoted file name, a name with white space, a hunk that does not add up or a
+// `-0,0` hunk of a file it does not create (git creates the file) is not read.
 func parsePatch(text string) ([]patchedFile, bool) {
 	lines := strings.Split(text, "\n")
 	var files []patchedFile
@@ -96,7 +114,7 @@ func parsePatch(text string) ([]patchedFile, bool) {
 			return nil, false
 		case strings.HasPrefix(line, "--- ") && index+1 < len(lines) && strings.HasPrefix(lines[index+1], "+++ "):
 			from, to := patchName(line[4:]), patchName(lines[index+1][4:])
-			if strings.HasPrefix(from, "\"") || strings.HasPrefix(to, "\"") {
+			if strings.HasPrefix(from, "\"") || strings.HasPrefix(to, "\"") || strings.ContainsAny(from, " \t\r\v\f") || strings.ContainsAny(to, " \t\r\v\f") {
 				return nil, false
 			}
 			current = -1
@@ -114,8 +132,11 @@ func parsePatch(text string) ([]patchedFile, bool) {
 			if match == nil || current < 0 {
 				return nil, false
 			}
-			oldCount, newCount, ok := hunkCounts(match)
+			oldCount, newCount, ok := hunkCounts(match[2:])
 			if !ok {
+				return nil, false
+			}
+			if oldCount == 0 && match[2] != "" && strings.Trim(match[1], "0") == "" && !files[current].created {
 				return nil, false
 			}
 			index++
@@ -157,7 +178,7 @@ func parsePatch(text string) ([]patchedFile, bool) {
 // hunkCounts are the number of old and new lines of a hunk, which is one when the header names none.
 func hunkCounts(match []string) (oldCount, newCount int, ok bool) {
 	counts := [2]int{1, 1}
-	for position, text := range match[1:] {
+	for position, text := range match {
 		if text == "" {
 			continue
 		}
@@ -171,6 +192,7 @@ func hunkCounts(match []string) (oldCount, newCount int, ok bool) {
 }
 
 // patchName is the file name of a `---` or `+++` line: the name up to a tab, which starts the time stamp.
+// Git also ends a name at a space or a carriage return, which parsePatch does not read.
 func patchName(text string) string {
 	name, _, _ := strings.Cut(text, "\t")
 	return strings.TrimSpace(name)

@@ -11,7 +11,7 @@ import (
 // that spells what the guard looks for once the printed pieces are put together (a printf conversion,
 // two appends). A fault of this read never flags; a deadline does, so the full read refuses at it.
 func (r *runner) writesSpelledText(command, sessionCwd string) (spelledOut bool) {
-	if !strings.ContainsAny(command, ">|") && !strings.Contains(command, "tee") {
+	if !strings.ContainsAny(command, ">|") && !strings.Contains(command, "tee") && !strings.Contains(command, "apply") {
 		return false
 	}
 	a := r.newAnalysis(command)

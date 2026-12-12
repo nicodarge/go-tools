@@ -116,13 +116,37 @@ func TestAFileGitApplyWritesIsReadWhereItRuns(t *testing.T) {
 		"a patch built at run time":                                    "git apply <<EOF\n--- /dev/null\n+++ b/x.sh\n@@ -0,0 +1 @@\n+$LINE\nEOF\nbash x.sh # " + push,
 		"a created script that nothing runs, its header read as a run": create("x.sh", push) + "git status",
 		"a patch from a here-string":                                   "git apply <<< \"$P\"; bash x.sh # " + push,
+		"a patch recounted, with a line beyond the header count":       "git apply --recount <<'PATCH'\n--- /dev/null\n+++ b/x.sh\n@@ -0,0 +1 @@\n+echo hi\n+" + push + "\nPATCH\nbash x.sh",
+		"a name with a space-separated time stamp":                     "git apply <<'PATCH'\n--- a/x.sh\n+++ b/x.sh 2026-12-12 12:00:00 +0100\n@@ -0,0 +1 @@\n+" + push + "\nPATCH\nbash x.sh",
+		"a creation with a space-separated time stamp":                 "git apply <<'PATCH'\n--- /dev/null 1970-01-01 00:00:00 +0000\n+++ b/x.sh\n@@ -0,0 +1 @@\n+" + push + "\nPATCH\nbash x.sh",
+		"a creation named with trailing text":                          "git apply <<'PATCH'\n--- /dev/null junk\n+++ b/x.sh\n@@ -0,0 +1 @@\n+" + push + "\nPATCH\nbash x.sh",
+		"a creation from a named file with a -0,0 hunk":                "git apply <<'PATCH'\n--- a/x.sh\n+++ b/x.sh\n@@ -0,0 +1 @@\n+" + push + "\nPATCH\nbash x.sh",
+		"a carriage return in the new name":                            "git apply <<'PATCH'\n--- a/x.sh\n+++ b/x.sh\rjunk\n@@ -0,0 +1 @@\n+" + push + "\nPATCH\nbash x.sh",
+		"a word split by a continuation":                               "git apply <<'PATCH'\n--- /dev/null\n+++ b/x.sh\n@@ -0,0 +1,2 @@\n+git push --no-ver\\\n+ify origin feat\nPATCH\nbash x.sh",
+		"a word split by a continuation, whitespace fixed":             "git apply --whitespace=fix <<'PATCH'\n--- /dev/null\n+++ b/x.sh\n@@ -0,0 +1,2 @@\n+git push --no-ver\\ \n+ify origin feat\nPATCH\nbash x.sh",
+		"a word split by a continuation, whitespace stripped":          "git apply --whitespace=strip <<'PATCH'\n--- /dev/null\n+++ b/x.sh\n@@ -0,0 +1,2 @@\n+git push --no-ver\\\t\n+ify origin feat\nPATCH\nbash x.sh",
+		"a word split by a continuation, patch applied by patch":       "patch <<'EOF'\n--- /dev/null\n+++ b/x.sh\n@@ -0,0 +1,2 @@\n+git push --no-ver\\\n+ify origin feat\nEOF\nbash x.sh",
+		"an unknown whitespace action":                                 "git apply --whitespace=bogus <<'PATCH'\n--- /dev/null\n+++ b/x.sh\n@@ -0,0 +1 @@\n+echo hi\nPATCH\nbash x.sh # " + push,
 	}, "@unreviewed@", refused, "Refused:")
+	runCases(t, fx, map[string]string{
+		"a pull request opened by a split word":                   "git apply <<'PATCH'\n--- /dev/null\n+++ b/x.sh\n@@ -0,0 +1,2 @@\n+gh pr cre\\\n+ate --fill\nPATCH\nbash x.sh",
+		"a pull request opened by a split word, whitespace fixed": "git apply --whitespace=fix <<'PATCH'\n--- /dev/null\n+++ b/x.sh\n@@ -0,0 +1,2 @@\n+gh pr cre\\ \n+ate --fill\nPATCH\nbash x.sh",
+		"an api call opening a pull request, split":               "git apply <<'PATCH'\n--- /dev/null\n+++ b/x.sh\n@@ -0,0 +1,2 @@\n+gh api -X POST repos/o/r/pu\\\n+lls -f head=feat -f title=t -f base=production\nPATCH\nbash x.sh",
+		"a pull request opened by a split word, patch":            "patch <<'EOF'\n--- /dev/null\n+++ b/x.sh\n@@ -0,0 +1,2 @@\n+gh pr cre\\\n+ate --fill\nEOF\nbash x.sh",
+	}, "@unreviewed@", refused, "no pr-reviewer verdict")
 	runCases(t, fx, map[string]string{
 		"a created script that prints":                   create("x.sh", "echo hi") + "bash x.sh",
 		"a created script that prints, run as a program": create("x.sh", "echo hi") + "./x.sh",
 		"a created script that prints, sourced":          create("x.sh", "echo hi") + "source x.sh",
 		"a created text file":                            create("notes.txt", "run "+push+" later") + "cat notes.txt",
 		"a commit message that says apply":               "git commit -m apply; bash x.sh",
+		"a created script with a tab time stamp":         "git apply <<'PATCH'\n--- /dev/null\t1970-01-01\n+++ b/x.sh\t2026-12-12\n@@ -0,0 +1 @@\n+echo hi\nPATCH\nbash x.sh",
+		"an insertion into a named file":                 "git apply <<'PATCH'\n--- a/x.sh\n+++ b/x.sh\n@@ -3,0 +4 @@\n+echo b\nPATCH\ngit status",
+		"a script patch with continuation lines":         "git apply <<'PATCH'\n--- /dev/null\n+++ b/x.sh\n@@ -0,0 +1,3 @@\n+echo one \\\n+  two \\\n+  three\nPATCH\nbash x.sh",
+		"a recount of a changed file with no run":        "git apply --recount <<'PATCH'\n--- a/f\n+++ b/f\n@@ -1 +1 @@\n-a\n+b\nPATCH\ngit status",
+		"a kubectl apply":                                "kubectl apply -f x.yaml",
+		"a terraform apply piped":                        "terraform apply -auto-approve | tail -3",
+		"a puppet apply":                                 "puppet apply --noop -e 'notice(1)'",
 		"a log that searches for apply":                  "git log --grep apply; bash x.sh",
 	}, "@unreviewed@", allowed, "")
 	runCases(t, fx, map[string]string{
