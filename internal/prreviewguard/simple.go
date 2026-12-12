@@ -9,14 +9,10 @@ import (
 	"mvdan.cc/sh/v3/syntax"
 )
 
-// simple reads one command whose words are resolved; it reports a command that cannot fail. A leading `--`
-// is the end of the options of `time`, which the parser takes for the command.
+// simple reads one command whose words are resolved; it reports a command that cannot fail.
 func (k *walker) simple(words []string, quoted []bool, env *envFx, st *state, s *syntax.Stmt) bool {
 	if len(words) > 1 && assignment.MatchString(words[0]) {
 		env.noteWord(words[0])
-		return k.simple(words[1:], tailOf(quoted), env, st, s)
-	}
-	if len(words) > 1 && words[0] == "--" {
 		return k.simple(words[1:], tailOf(quoted), env, st, s)
 	}
 	first := baseName(words[0])
@@ -209,10 +205,17 @@ func (k *walker) defineAliases(args []string, env *envFx, st *state) {
 // a quote or a backslash in it (nil when that is not known): the flag of an alias that ends in a blank
 // survives such a word in bash. The guard looks it up as well, which bash does not.
 func (k *walker) expandAlias(name, text string, args []string, quoted []bool, env *envFx, st *state) {
-	var sb strings.Builder
 	expanded, next := k.aliasValue(text, map[string]bool{name: true})
+	k.a.expanding[name] = true
+	defer delete(k.a.expanding, name)
+	k.runWords(expanded, next, args, quoted, env, st)
+}
+
+// runWords runs the text of an alias value followed by the words after it, in the state next that the value
+// leaves, and so reads the words as bash does after an alias.
+func (k *walker) runWords(expanded string, next aliasNext, args []string, quoted []bool, env *envFx, st *state) {
+	var sb strings.Builder
 	sb.WriteString(expanded)
-	afterTime := false
 	for i, w := range args {
 		sb.WriteByte(' ')
 		keep := i < len(quoted) && quoted[i]
@@ -220,43 +223,40 @@ func (k *walker) expandAlias(name, text string, args []string, quoted []bool, en
 		if next != nextNone && !dyn {
 			if expansion, more, ok := k.aliasWord(w, nil); ok {
 				sb.WriteString(expansion)
-				next, afterTime = more, false
+				if !keep {
+					next = more
+				}
 				continue
 			}
 		}
-		if next != nextNone && !dyn && !keep {
-			switch {
-			case next >= nextAssign && rawAssignment.MatchString(w):
-				sb.WriteString(w)
-				next, afterTime = nextAssign, false
-				continue
-			case next == nextCommand && (w == "time" || w == "!"):
-				sb.WriteString(w)
-				afterTime = w == "time"
-				continue
-			case next == nextCommand && afterTime && (w == "-p" || w == "--"):
-				sb.WriteString(w)
+		if next != nextNone && !keep {
+			written := w
+			if dyn {
+				written = k.a.raw(w)
+			}
+			assign := assignPrefix.MatchString(written)
+			if more, ok := next.after(written, assign); ok && (!assign || dyn || rawAssignment.MatchString(w)) {
+				sb.WriteString(written)
+				next = more
 				continue
 			}
 		}
 		if !keep {
 			next = nextNone
 		}
-		afterTime = false
 		if dyn {
 			sb.WriteString(k.a.raw(w))
 		} else {
 			sb.WriteString(shellQuote(w))
 		}
 	}
-	k.a.expanding[name] = true
-	defer delete(k.a.expanding, name)
 	k.runInShell(sb.String(), env, st)
 }
 
 // aliasNext says how bash reads the word after an alias value. The word is looked up as an alias in every
-// state but nextNone; in nextAssign an assignment word before it leaves it so, and in nextCommand `time` and
-// `!` do as well.
+// state but nextNone. In nextAssign an assignment word before it leaves it so, in nextCommand `time` and `!`
+// do as well, and in nextTime and nextTimeOpt (after `time` and `time -p`) so do the options `-p` and `--`
+// of `time`.
 type aliasNext int
 
 const (
@@ -264,11 +264,62 @@ const (
 	nextAlias
 	nextAssign
 	nextCommand
+	nextTime
+	nextTimeOpt
 )
 
-// rawAssignment is an assignment word that can be written back unquoted without changing how a shell reads
-// the text.
-var rawAssignment = regexp.MustCompile(`^[A-Za-z_][A-Za-z0-9_]*(?:\[[A-Za-z0-9_]+\])?\+?=[^\s;&|()<>'"\\$` + "`" + `{}]*$`)
+// after is the state after the word w, which is not an alias, and whether w leaves the lookup going;
+// assign says the word is an assignment.
+func (n aliasNext) after(w string, assign bool) (aliasNext, bool) {
+	switch {
+	case n == nextTime && w == "-p":
+		return nextTimeOpt, true
+	case (n == nextTime || n == nextTimeOpt) && w == "--":
+		return nextCommand, true
+	case n >= nextCommand && w == "time":
+		return nextTime, true
+	case n >= nextCommand && w == "!":
+		return nextCommand, true
+	case n >= nextAssign && assign:
+		return nextAssign, true
+	}
+	return nextNone, false
+}
+
+var (
+	// assignPrefix is the start of a word that bash reads as an assignment.
+	assignPrefix = regexp.MustCompile(`^[A-Za-z_][A-Za-z0-9_]*(?:\[[^\]]*\])?\+?=`)
+	// rawAssignment is an assignment word that can be written back unquoted without changing how a shell
+	// reads the text.
+	rawAssignment = regexp.MustCompile(`^[A-Za-z_][A-Za-z0-9_]*(?:\[[^\]\s;&|()<>'"\\$` + "`" + `{}]+\])?\+?=[^\s;&|()<>'"\\$` + "`" + `{}]*$`)
+)
+
+// lastIsDash is true for the command of a `time` that is only `--`, which ends the options of `time`.
+func lastIsDash(stmt *syntax.Stmt) bool {
+	call, isCall := stmt.Cmd.(*syntax.CallExpr)
+	return isCall && len(call.Assigns) == 0 && len(call.Args) == 1 && call.Args[0].Lit() == "--"
+}
+
+// timeDashCall is the command of a `time` whose first word is `--`, which the parser takes for the command
+// and which is the end of the options of `time`.
+func timeDashCall(clause *syntax.TimeClause) *syntax.CallExpr {
+	if clause.Stmt == nil {
+		return nil
+	}
+	cmd := clause.Stmt.Cmd
+	for {
+		pipe, isPipe := cmd.(*syntax.BinaryCmd)
+		if !isPipe || (pipe.Op != syntax.Pipe && pipe.Op != syntax.PipeAll) {
+			break
+		}
+		cmd = pipe.X.Cmd
+	}
+	call, isCall := cmd.(*syntax.CallExpr)
+	if !isCall || len(call.Assigns) > 0 || len(call.Args) < 2 || call.Args[0].Lit() != "--" {
+		return nil
+	}
+	return call
+}
 
 // endsInBlank is true for a value after which bash also expands the next word: it ends in a space or a
 // tab, never a newline.
@@ -322,8 +373,15 @@ func (k *walker) aliasValue(value string, active map[string]bool) (expansion str
 			}
 			leaf = binary.Y
 		}
-		if clause, isTime := leaf.Cmd.(*syntax.TimeClause); isTime && clause.Stmt == nil {
-			next = nextCommand
+		if clause, isTime := leaf.Cmd.(*syntax.TimeClause); isTime {
+			switch {
+			case clause.Stmt == nil && clause.PosixFormat:
+				next = nextTimeOpt
+			case clause.Stmt == nil:
+				next = nextTime
+			case lastIsDash(clause.Stmt):
+				next = nextCommand
+			}
 		}
 		if leaf.Cmd == nil {
 			next = max(next, nextAssign)
@@ -337,9 +395,16 @@ func (k *walker) aliasValue(value string, active map[string]bool) (expansion str
 		text     string
 	}
 	var edits []edit
+	dashCalls := map[*syntax.CallExpr]bool{}
 	lastEnd := -1
 	lastNext, lastQuoted := nextNone, false
 	syntax.Walk(file, func(n syntax.Node) bool {
+		if clause, isTime := n.(*syntax.TimeClause); isTime {
+			if dash := timeDashCall(clause); dash != nil {
+				dashCalls[dash] = true
+			}
+			return true
+		}
 		call, isCall := n.(*syntax.CallExpr)
 		if !isCall {
 			return true
@@ -348,27 +413,28 @@ func (k *walker) aliasValue(value string, active map[string]bool) (expansion str
 		if len(call.Assigns) > 0 {
 			pending = nextAssign
 		}
-		afterTime := false
-		for position, word := range call.Args {
+		start := 0
+		if dashCalls[call] {
+			start = 1
+		}
+		for position := start; position < len(call.Args); position++ {
+			word := call.Args[position]
 			from, to := int(word.Pos().Offset()), int(word.End().Offset())
 			lit, plain := literalWord(word, value)
 			if pending != nextNone && plain {
 				if replaced, more, ok := k.aliasWord(lit, active); ok {
 					edits = append(edits, edit{from, to, replaced})
-					pending, afterTime = more, false
+					pending = more
 					continue
 				}
 			}
-			switch {
-			case position > 0 && pending != nextNone && quotedWord(word):
-			case pending >= nextAssign && plain && assignment.MatchString(lit):
-				pending, afterTime = nextAssign, false
-			case pending == nextCommand && plain && (lit == "time" || lit == "!"):
-				afterTime = lit == "time"
-			case pending == nextCommand && afterTime && plain && (lit == "-p" || lit == "--"):
-			default:
-				pending, afterTime = nextNone, false
+			if position > start && pending != nextNone && quotedWord(word) {
+				continue
 			}
+			if !plain {
+				lit = ""
+			}
+			pending, _ = pending.after(lit, assignPrefix.MatchString(value[from:to]))
 		}
 		if end := int(call.End().Offset()); end >= lastEnd {
 			lastEnd = end
