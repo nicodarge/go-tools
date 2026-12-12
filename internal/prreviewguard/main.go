@@ -262,8 +262,13 @@ func (r *runner) analyze(command, sessionCwd string) (entries []entry, reason st
 	masked := hintText(root.heredocMasked(command, file))
 	a.pushMentioned = pushHint(masked)
 	a.prCreateMentioned = mentionsOpening(masked)
+	a.scriptsMentioned = spellsOpeningOrBypass(masked)
+	if printed, escaped := printedEscapes(root.heredocMasked(command, file)); escaped {
+		a.scriptsMentioned = a.scriptsMentioned || spellsOpeningOrBypass(hintText(printed))
+	}
 	st := state{cwd: sessionCwd, cwdKnown: true}
 	root.stmtList(file.Stmts, &st)
+	root.settleAll()
 	return a.entries, "", false
 }
 

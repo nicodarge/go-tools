@@ -14,6 +14,7 @@ func (k *walker) simple(words []string, env *envFx, st *state, s *syntax.Stmt) b
 		return k.simple(words[1:], env, st, s)
 	}
 	first := baseName(words[0])
+	k.noteCommandWrites(words, st, s)
 	if def, ok := k.a.funcs[words[0]]; ok {
 		k.callFunc(def, st)
 	}
@@ -64,6 +65,13 @@ func (k *walker) simple(words []string, env *envFx, st *state, s *syntax.Stmt) b
 		if len(words) > 1 && (k.procSubstitution(words[1]) || (stdinLike(words[1]) && st.piped && !hasStdinRedirect(s))) {
 			giveUp("source of a script it reads from a pipe or a process substitution")
 		}
+		if operands := withoutDashes(words[1:]); len(operands) > 0 {
+			path := operands[0]
+			if stdinLike(path) {
+				path, _ = stdinFile(k, s)
+			}
+			k.noteRun(path, st, env, true)
+		}
 		return false
 	case "find":
 		k.find(words, st)
@@ -75,7 +83,7 @@ func (k *walker) simple(words []string, env *envFx, st *state, s *syntax.Stmt) b
 	case shells[first]:
 		k.shell(words, env, st, s)
 	case wrappers[first]:
-		k.wrapper(words, env, st)
+		k.wrapper(words, env, st, s)
 	case first == "gh" || first == "git":
 		k.emit(words[1:], st, env, first)
 	case first == "hub":
@@ -95,6 +103,10 @@ func (k *walker) leader(words []string, st *state, env *envFx) {
 		k.shellEscape(words, st, env)
 		return
 	}
+	if strings.Contains(words[0], "/") || words[0] == "{}" || k.a.shadowed {
+		k.noteRun(words[0], st, env, false)
+	}
+	k.noteProgramRuns(words, st, env)
 	for position := 1; position < len(words); position++ {
 		if tool := baseName(words[position]); tool == "gh" || tool == "git" {
 			k.emit(words[position+1:], st, env, tool)
@@ -229,6 +241,11 @@ func (k *walker) trap(args []string, env *envFx, st *state) {
 }
 
 func (k *walker) eval(words []string, env *envFx, st *state) {
+	for _, w := range words[1:] {
+		if hasDyn(w) {
+			k.noteDynRuns(k.a.raw(w), st, env, true)
+		}
+	}
 	k.runInShell(strings.Join(words[1:], " "), env, st)
 }
 
@@ -354,9 +371,13 @@ func (k *walker) procSubstitution(word string) bool {
 }
 
 func (k *walker) shell(words []string, env *envFx, st *state, s *syntax.Stmt) {
+	k.noteStartFiles(words, env, st)
 	for position := 1; position < len(words); position++ {
 		if shellCFlag.MatchString(words[position]) {
 			if text, ok := shellCommand(words, position); ok {
+				if hasDyn(text) {
+					k.noteDynRuns(k.a.raw(text), st, env, false)
+				}
 				k.script(text, inherit(st, env, false))
 				return
 			}
@@ -371,6 +392,47 @@ func (k *walker) shell(words []string, env *envFx, st *state, s *syntax.Stmt) {
 	if readsPipedScript(words, st, s) {
 		giveUp("a shell that runs a script it reads from a pipe")
 	}
+	k.noteShellRun(words, env, st, s)
+}
+
+// noteShellRun notes the file a shell runs: the script it is given, or the file its standard input is
+// redirected from when it reads its program from there.
+func (k *walker) noteShellRun(words []string, env *envFx, st *state, s *syntax.Stmt) {
+	if baseName(words[0]) == "busybox" && len(words) > 1 {
+		words = words[1:]
+	}
+	script, found := shellScript(words)
+	if found && !stdinLike(script) {
+		k.noteRun(script, st, env, false)
+		return
+	}
+	if path, redirected := stdinFile(k, s); redirected {
+		k.noteRun(path, st, env, false)
+	}
+}
+
+// stdinFile is the path a statement's standard input is redirected from.
+func stdinFile(k *walker, s *syntax.Stmt) (string, bool) {
+	if s == nil {
+		return "", false
+	}
+	for _, r := range s.Redirs {
+		if r.Op == syntax.RdrIn && (r.N == nil || r.N.Value == "0") && r.Word != nil {
+			return k.staticWords([]*syntax.Word{r.Word})[0], true
+		}
+	}
+	return "", false
+}
+
+// withoutDashes is the words that do not start with a dash.
+func withoutDashes(words []string) []string {
+	var out []string
+	for _, w := range words {
+		if !strings.HasPrefix(w, "-") {
+			out = append(out, w)
+		}
+	}
+	return out
 }
 
 // envText is a word of env without the -S or --split-string= it may start with: what is left is a
@@ -387,7 +449,7 @@ func startsDyn(word string) bool {
 	return isDynRune(r)
 }
 
-func (k *walker) wrapper(words []string, env *envFx, st *state) {
+func (k *walker) wrapper(words []string, env *envFx, st *state, s *syntax.Stmt) {
 	first := baseName(words[0])
 	inEnv, inExec, inSudo := first == "env", first == "exec", first == "sudo"
 	resets, preserves, viaXargs := resetters[first], false, first == "xargs"
@@ -398,6 +460,10 @@ func (k *walker) wrapper(words []string, env *envFx, st *state) {
 			env.clear = true
 		}
 	}
+	defer func() {
+		reset()
+		k.noteWrapped(words, env, st, s)
+	}()
 	for position := 1; position < len(words); position++ {
 		word := words[position]
 		if skip {
@@ -430,6 +496,7 @@ func (k *walker) wrapper(words []string, env *envFx, st *state) {
 		if shells[tool] && shellAt < 0 {
 			shellAt = position
 		}
+
 		if resetters[tool] {
 			resets = true
 		}

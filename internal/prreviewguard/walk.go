@@ -90,6 +90,7 @@ type analysis struct {
 	deadline          time.Time
 	pushMentioned     bool
 	prCreateMentioned bool
+	scriptsMentioned  bool
 	ghRepoMentioned   bool
 	cdpath            bool
 	physical          bool
@@ -103,6 +104,12 @@ type analysis struct {
 	known             map[string]string
 	parents           map[syntax.Node]syntax.Node
 	census            *census
+	writes            []fileWrite
+	runs              []*scriptRun
+	writeKeys         map[string]bool
+	runKeys           map[string]bool
+	writesOverflow    bool
+	runsOverflow      bool
 }
 
 func entryKey(h *hit, cwd string, known bool) string {
@@ -330,6 +337,7 @@ func (k *walker) inner(s *syntax.Stmt, st *state) bool {
 		k.subs(r, st)
 	}
 	k.stdinBodies(s, st)
+	k.noteRedirectWrites(s, st)
 	if s.Cmd == nil {
 		return true
 	}
@@ -601,6 +609,7 @@ func (k *walker) decl(c *syntax.DeclClause, st *state) {
 	for _, as := range c.Assigns {
 		if as.Name != nil && as.Value != nil && as.Array == nil {
 			k.commandVar(as.Name.Value, k.word(as.Value), st, env)
+			k.noteStartupFile(as.Name.Value, k.word(as.Value), st, env)
 		}
 	}
 	scoped := &envFx{}
@@ -613,6 +622,7 @@ func (k *walker) decl(c *syntax.DeclClause, st *state) {
 				// the parser keeps a quoted `NAME=value` as a plain word, but the shell assigns it.
 				scoped.note(name, value)
 				k.commandVar(name, value, st, scoped)
+				k.noteStartupFile(name, value, st, scoped)
 				k.setKnown(name)
 				words = append(words, name+"="+value)
 				continue
@@ -630,6 +640,7 @@ func (k *walker) decl(c *syntax.DeclClause, st *state) {
 			}
 			scoped.note(arg.Name.Value, value)
 			k.commandVar(arg.Name.Value, value, st, scoped)
+			k.noteStartupFile(arg.Name.Value, value, st, scoped)
 			k.setKnown(arg.Name.Value)
 			words = append(words, arg.Name.Value+"="+value)
 		}
@@ -674,6 +685,7 @@ func (k *walker) call(c *syntax.CallExpr, s *syntax.Stmt, st *state) bool {
 	for _, as := range c.Assigns {
 		if as.Name != nil && as.Value != nil && as.Array == nil {
 			k.commandVar(as.Name.Value, k.word(as.Value), st, env)
+			k.noteStartupFile(as.Name.Value, k.word(as.Value), st, env)
 		}
 	}
 	if len(c.Args) == 0 {
