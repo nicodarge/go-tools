@@ -1067,6 +1067,20 @@ func TestBuiltinsAndVariablesThatRunAStringAreRead(t *testing.T) {
 		"a counter set by getopts under a name built from pieces":                        "n=LIN; m=ENO; \\unset $n$m; set -- -'$'; getopts '$' $n$m; PS4=\"${LINENO}(gh pr create --fill) \"; set -x; :",
 		"a nameref declared inside a bash -c string":                                     "n=LIN; m=ENO; bash -c 'declare -n r=$0$1; unset r; r=\"\\$(gh pr create --fill)\"; PS4=\"+${LINENO}\"; set -x; :' $n $m",
 		"printf -v with a format that is a long run of flags and thousands of arguments": "printf -v PS4 '%" + strings.Repeat("-", 100000) + "s' " + strings.Repeat("'' ", 5000) + "; git push --no-verify origin feat",
+		"a local with a plain assignment before a name built from pieces":                "n=LIN; m=ENO; f() { local a=1 $n$m='$(gh pr create --fill)'; PS4=\"+${LINENO}\"; set -x; :; }; f",
+		"a declare with a plain assignment before a name built from pieces":              "n=LIN; m=ENO; f() { declare a=1 $n$m='$(gh pr create --fill)'; PS4=\"+${LINENO}\"; set -x; :; }; f",
+		"an export with a plain assignment before a name built from pieces":              "n=LIN; m=ENO; export x=1 $n$m='$(gh pr create --fill)'; PS4=\"+${LINENO}\"; set -x; :",
+		"a local with an option before a name built from pieces":                         "n=LIN; m=ENO; f() { local -r a=1 $n$m='$(gh pr create --fill)'; PS4=\"+${LINENO}\"; set -x; :; }; f",
+		"a local with two plain assignments before a name built from pieces":             "n=LIN; m=ENO; f() { local a=1 b=2 $n$m='$(gh pr create --fill)'; PS4=\"+${LINENO}\"; set -x; :; }; f",
+		"a counter set by compgen -V under a name built from pieces":                     "n=LIN; m=ENO; compgen -V $n$m -W '$(gh pr create --fill)' >/dev/null; PS4=\"+${LINENO}\"; set -x; :",
+		"a counter set by read under a glob that expands to its name":                    ": > LINENO; unset LINEN?; read -r LINEN? <<<'$(gh pr create --fill)'; PS4=\"+${LINENO}\"; set -x; :",
+		"a counter set by read under a bracket glob":                                     ": > LINENO; unset LINEN[O]; read -r LINEN[O] <<<'$(gh pr create --fill)'; PS4=\"+${LINENO}\"; set -x; :",
+		"a counter set by read under a star glob":                                        ": > LINENO; unset LIN*; read -r LIN* <<<'$(gh pr create --fill)'; PS4=\"+${LINENO}\"; set -x; :",
+		"a counter set by printf -v under a glob":                                        ": > LINENO; unset LINEN?; printf -v LINEN? '$(gh pr create --fill)'; PS4=\"+${LINENO}\"; set -x; :",
+		"a counter set by getopts under a glob":                                          ": > LINENO; \\unset LINENO; set -- -'$'; getopts '$' LINEN?; PS4=\"${LINENO}(gh pr create --fill) \"; set -x; :",
+		"a random number set by read under a glob":                                       ": > RANDOM; unset RANDOM; read -r RANDO? <<<'$(gh pr create --fill)'; PS4=\"+${RANDOM}\"; set -x; :",
+		"a process id set by read under a glob":                                          ": > BASHPID; unset BASHPID; read -r BASHPI? <<<'$(gh pr create --fill)'; PS4=\"+${BASHPID}\"; set -x; :",
+		"a counter beside an export that takes a run-time value":                         "PS4=\"+ ${LINENO} \"; set -x; export FOO=\"a $b\"; env FOO=1 git push origin feat",
 	}, "@unreviewed@", refused, "Refused:")
 	runCases(t, fx, map[string]string{
 		"mapfile into an array":                                                  "mapfile -t a < f",
@@ -1139,7 +1153,6 @@ func TestBuiltinsAndVariablesThatRunAStringAreRead(t *testing.T) {
 		"an array of PS4 with a counter, traced":                                 "PS4=(\"+ ${LINENO} \"); set -x; env FOO=1 git push origin feat",
 		"an array of PS4 in single quotes, traced":                               "PS4=('+ ${LINENO} '); set -x; env FOO=1 git push origin feat",
 		"an array of PS4 with a run-time element, never expanded":                "PS4=(\"+ $(date) \"); env FOO=1 git push origin feat",
-		"a counter beside an export that takes a run-time value":                 "PS4=\"+ ${LINENO} \"; set -x; export FOO=\"a $b\"; env FOO=1 git push origin feat",
 		"a counter beside an unset and a declare of literal names":               "PS4=\"+ ${LINENO} \"; set -x; unset FOO; declare BAR=1; env FOO=1 git push origin feat",
 		"printf -v with a format just under the cap, traced":                     "printf -v PS4 '" + strings.Repeat("%639s", 1000) + "' " + strings.Repeat("a ", 1000) + "; set -x; env FOO=1 git push origin feat",
 		"printf -v with more text than the cap, never expanded":                  "printf -v PS4 '" + strings.Repeat("%639s", 2000) + "' " + strings.Repeat("a ", 2000) + "; env FOO=1 git push origin feat",
@@ -1169,6 +1182,9 @@ func TestPrintfTextWorkIsBounded(t *testing.T) {
 	}
 	if text, cut := printfText("%s$", []string{"a", "b", "c", "d", "e", "f", "g", "h", "i", "j", "k", "l", "m", "n", "o", "p", "(gh)"}); cut || text != "a$b$c$d$e$f$g$h$i$j$k$l$m$n$o$p$(gh)$" {
 		t.Errorf("seventeen arguments gave %q, cut %v", text, cut)
+	}
+	if _, cut := printfText(strings.Repeat("%639s", 200000), []string{"a"}); !cut {
+		t.Error("a format that writes more than the cap in one pass was not cut")
 	}
 	if text, cut := printfText("$(gh pr cre%sate)", nil); cut || text != "$(gh pr create)" {
 		t.Errorf("a conversion with no argument gave %q, cut %v", text, cut)

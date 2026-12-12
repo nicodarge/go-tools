@@ -107,13 +107,15 @@ var counterPatterns = func() map[string][2]*regexp.Regexp {
 }()
 
 // runTimeNames matches, in the text of a command, a builtin that takes variable names given one with a
-// part built at run time (`unset ${n}ENO`, `local ${n}ENO=x`, `printf -v ${n}ENO`, `getopts o $n$m`), an
-// `eval` given a word built at run time, and a `declare`, `typeset` or `local` with `n` in an option
+// part built at run time or a glob that may expand to the name of a counter (`unset ${n}ENO`,
+// `local a=1 ${n}ENO=x`, `printf -v ${n}ENO`, `getopts o $n$m`, `read LINEN?`), `compgen -V` given such a
+// name, an `eval` given a word built at run time, and a `declare`, `typeset` or `local` with `n` in an option
 // bundle (a nameref, which can name a variable built from pieces): the variable such a command sets is not
 // known. The text is hintText, which has the quotes, backslashes, braces and `$'...'` of a spelling
 // resolved, and holds the strings of an `eval` or `bash -c` as well.
-var runTimeNames = regexp.MustCompile(`\b(?:unset|declare|typeset|local|export|readonly|read|mapfile|readarray|getopts)\b(?:[ \t]+[^\s=;&|<>$\x60]+)*[ \t]+[^\s=;&|<>]*[$\x60]` +
-	`|\bprintf\b[ \t]+(?:--[ \t]+)?-v[ \t]*[^\s=;&|<>]*[$\x60]` +
+var runTimeNames = regexp.MustCompile(`\b(?:unset|declare|typeset|local|export|readonly|read|mapfile|readarray|getopts)\b(?:[ \t]+[^\s;&|<>]+)*[ \t]+[^\s=;&|<>]*[$\x60*?\[]` +
+	`|\bcompgen\b[^;&|\n]*[ \t]-[A-Za-z]*V[^;&|\n]*[$\x60]` +
+	`|\bprintf\b[ \t]+(?:--[ \t]+)?-v[ \t]*[^\s=;&|<>]*[$\x60*?\[]` +
 	`|\beval\b[^;&|\n]*[$\x60]` +
 	`|\b(?:declare|typeset|local)\b[^;&|\n]*[ \t]-[A-Za-z]*n`)
 
@@ -599,11 +601,11 @@ func parsePrintf(format string) []printfSegment {
 
 // printfText is the text `printf format args...` writes when each conversion takes the next argument as
 // its text (the format starts over until the arguments are used); it is true when the text is longer than
-// maxPrintfText or the passes over the format took more than maxPrintfWork steps.
+// maxPrintfText.
 func printfText(format string, args []string) (string, bool) {
 	segments := parsePrintf(format)
 	var sb strings.Builder
-	next, work := 0, 0
+	next := 0
 	for {
 		used := false
 		for _, segment := range segments {
@@ -632,10 +634,9 @@ func printfText(format string, args []string) (string, bool) {
 				}
 			}
 			sb.WriteString(pad(written, segment.left, segment.width))
-		}
-		work += len(segments) + 1
-		if sb.Len() > maxPrintfText || work > maxPrintfWork {
-			return "", true
+			if sb.Len() > maxPrintfText {
+				return "", true
+			}
 		}
 		if next >= len(args) || !used {
 			break
@@ -644,12 +645,9 @@ func printfText(format string, args []string) (string, bool) {
 	return sb.String(), false
 }
 
-// maxPrintfText is the most text printfText builds, and maxPrintfWork the most steps it takes over the
-// segments of a format; a value that would take more is taken for one built at run time.
-const (
-	maxPrintfText = 1 << 20
-	maxPrintfWork = 1 << 22
-)
+// maxPrintfText is the most text printfText builds; a value that would be longer is taken for one built
+// at run time.
+const maxPrintfText = 1 << 20
 
 // padding is the side and the width a conversion spec asks for.
 func padding(spec string) (left bool, width int) {
