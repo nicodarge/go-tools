@@ -320,9 +320,9 @@ func globSpelledNarrow(flat string) bool {
 var extGlobSpelling = regexp.MustCompile(`[?*+@!]\(`)
 
 // wordNullglob is the option that makes a glob with no match vanish from the arguments, read in the hint
-// text, where quotes and backslashes are gone (a quote pair inside the word), or a `shopt` or `bash -O` operand that has
-// an expansion in it and so may spell it.
-var wordNullglob = regexp.MustCompile("nullglob|\\bshopt\\b[^\n;&|]*[$`]|\\s-O\\s*\\S*[$`]")
+// text, where quotes and backslashes are gone (a quote pair inside the word), or a `shopt`, `bash -O` or
+// `BASHOPTS=` operand that has an expansion or a glob in it and so may spell it.
+var wordNullglob = regexp.MustCompile("nullglob|\\bshopt\\b[^\n;&|]*[$`*?\\[{]|\\s-O\\s*\\S*[$`*?\\[{]|\\bBASHOPTS=\\S*[$`*?\\[{]")
 
 // pushWords and openingWords are the triggerWords a push around the hooks and a pull request spell.
 var (

@@ -105,6 +105,12 @@ func (a *analysis) addVanishing(raw string, quoted bool) string {
 	return marker
 }
 
+// hasGlob is true for a word with a glob marked in it: it may be several words, which moves the words
+// after it, and the first of them, up to the place of the value of the option before it.
+func (a *analysis) hasGlob(word string) bool {
+	return strings.IndexFunc(word, func(r rune) bool { return a.globRunes[r] }) >= 0
+}
+
 // mayVanish is true for a word made only of expansions outside quotes: it is no word when they are all
 // empty, so the word after it takes its place, as the value of an option before it. With nullglob, a word
 // with a glob in it is no word either when nothing matches.
@@ -112,7 +118,7 @@ func (a *analysis) mayVanish(word string) bool {
 	if word == "" {
 		return false
 	}
-	if a.nullglob && strings.IndexFunc(word, func(r rune) bool { return a.globRunes[r] }) >= 0 {
+	if a.nullglob && a.hasGlob(word) {
 		return true
 	}
 	for _, r := range word {

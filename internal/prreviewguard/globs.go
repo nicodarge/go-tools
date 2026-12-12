@@ -210,3 +210,18 @@ func (k *walker) markGlobs(args []*syntax.Word, words []string) (marked bool) {
 	}
 	return marked
 }
+
+// globOpens is true when a word with a marked glob may expand to words that start with a gh subcommand:
+// the text before its first part built at run time is the start of one, or is empty.
+func globOpens(word string) bool {
+	prefix := word
+	if at := strings.IndexFunc(word, isDynRune); at >= 0 {
+		prefix = word[:at]
+	}
+	for name := range ghSpellings {
+		if strings.HasPrefix(name, prefix) {
+			return true
+		}
+	}
+	return false
+}
