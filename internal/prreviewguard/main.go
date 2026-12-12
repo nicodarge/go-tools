@@ -254,7 +254,8 @@ func (r *runner) analyze(command, sessionCwd string) (entries []entry, reason st
 		}
 	}()
 	noMarkers(command)
-	file := a.parse(command)
+	a.command = command
+	file := a.parse(command, false)
 	a.file = file
 	a.shadowed = shadows(file, command)
 	root := &walker{a: a, src: command, root: true}
@@ -262,8 +263,20 @@ func (r *runner) analyze(command, sessionCwd string) (entries []entry, reason st
 	masked := hintText(root.heredocMasked(command, file))
 	a.pushMentioned = pushHint(masked)
 	a.prCreateMentioned = mentionsOpening(masked)
+	spelled := hintText(command)
+	a.callMentioned = wordPush.MatchString(spelled) || wordSendPack.MatchString(spelled) || mentionsOpening(spelled)
+	a.ourMentioned = a.ghRepoMentioned || strings.Contains(strings.ToLower(spelled), "nicodarge")
+	a.trapText = trapWord.MatchString(spelled)
+	a.homeWriteText = writesHome(spelled)
+	a.integerMentioned = integerDecl.MatchString(spelled)
 	st := state{cwd: sessionCwd, cwdKnown: true}
+	a.arithmeticText = arithmeticContext.MatchString(spelled) || a.integerMentioned
+	a.homeBare = homeWord.MatchString(spelled) || homeWord.MatchString(command)
+	if a.callMentioned && a.homeWriteText && a.arithmeticText {
+		a.textRule = textReason
+	}
 	root.stmtList(file.Stmts, &st)
+	root.trapped()
 	return a.entries, "", false
 }
 

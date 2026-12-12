@@ -13,14 +13,27 @@ func (k *walker) simple(words []string, env *envFx, st *state, s *syntax.Stmt) b
 		env.noteWord(words[0])
 		return k.simple(words[1:], env, st, s)
 	}
+	wrapped := words
+	words = unwrapBuiltins(words)
 	first := baseName(words[0])
-	if def, ok := k.a.funcs[words[0]]; ok {
+	if runsTrap(wrapped) {
+		k.a.trapMentioned = true
+	}
+	if def, ok := k.a.funcs[wrapped[0]]; ok {
 		k.callFunc(def, st)
 	}
-	if text, ok := k.a.aliases[words[0]]; ok && !k.a.expanding[words[0]] {
-		k.expandAlias(words[0], text, words[1:], env, st)
+	if text, ok := k.a.aliases[wrapped[0]]; ok && !k.a.expanding[wrapped[0]] {
+		k.expandAlias(wrapped[0], text, wrapped[1:], env, st)
+	}
+	if first == "[" || first == "test" {
+		k.testedOperands(words, st)
 	}
 	switch first {
+	case "let":
+		for _, w := range words[1:] {
+			k.arithmeticWord(w, st, true)
+		}
+		return false
 	case "cd", "pushd":
 		return k.changeDir(words[1:], st)
 	case "popd":
@@ -31,14 +44,23 @@ func (k *walker) simple(words []string, env *envFx, st *state, s *syntax.Stmt) b
 			if w == claudeCode || hasDyn(w) {
 				st.clear = true
 			}
+			k.homeUnseen(w, st, nil)
 		}
 		return true
 	case "read", "mapfile", "readarray", "getopts":
 		assignsClaudeCode(words[1:], st)
+		for _, w := range words[1:] {
+			k.homeUnseen(w, st, nil)
+			k.bindsUnknown(w, st)
+		}
 		return false
 	case "printf":
 		if len(words) > 2 && words[1] == "-v" && (words[2] == claudeCode || hasDyn(words[2])) {
 			st.clear = true
+		}
+		if len(words) > 2 && words[1] == "-v" {
+			k.homeUnseen(words[2], st, nil)
+			k.bindsUnknown(words[2], st)
 		}
 		return false
 	case "set":
@@ -58,18 +80,36 @@ func (k *walker) simple(words []string, env *envFx, st *state, s *syntax.Stmt) b
 		k.trap(words[1:], env, st)
 		return true
 	case "eval":
+		for _, w := range words[1:] {
+			if hasDyn(w) {
+				k.lostDirectory(st, env)
+				k.unreadScript(st)
+			}
+		}
+		k.hiddenCall(st, env)
 		k.eval(words, env, st)
 		return false
 	case "source", ".":
+		k.lostDirectory(st, env)
+		k.unreadScript(st)
+		k.hiddenCall(st, env)
 		if len(words) > 1 && (k.procSubstitution(words[1]) || (stdinLike(words[1]) && st.piped && !hasStdinRedirect(s))) {
 			giveUp("source of a script it reads from a pipe or a process substitution")
 		}
 		return false
 	case "find":
+		k.hiddenCall(st, env)
 		k.find(words, st)
 		return false
 	case ":", "true":
 		return true
+	}
+	if first != "git" {
+		k.hiddenCall(st, env)
+	}
+	if first != "git" && first != "gh" && !hasDyn(words[0]) && k.runsFile(words[0]) {
+		k.unreadScript(st)
+		k.hiddenCall(st, env)
 	}
 	switch {
 	case shells[first]:
@@ -250,6 +290,9 @@ func carryBack(before, inner state, st *state) {
 	if inner.clear != before.clear {
 		st.clear = inner.clear
 	}
+	if inner.hidden != before.hidden {
+		st.hidden = inner.hidden
+	}
 	if inner.gitCfg != before.gitCfg {
 		st.gitCfg = inner.gitCfg
 	}
@@ -362,6 +405,10 @@ func (k *walker) shell(words []string, env *envFx, st *state, s *syntax.Stmt) {
 			}
 		}
 	}
+	if _, found := shellScript(words); found || hasStdinRedirect(s) {
+		k.unreadScript(st)
+		k.hiddenCall(st, env)
+	}
 	if script, found := shellScript(words); found && k.procSubstitution(script) {
 		giveUp("a shell that runs a script it reads from a process substitution")
 	}
@@ -393,6 +440,7 @@ func (k *walker) wrapper(words []string, env *envFx, st *state) {
 	resets, preserves, viaXargs := resetters[first], false, first == "xargs"
 	chdir, skip := false, false
 	shellAt := -1
+	wrapsFile := false
 	reset := func() {
 		if resets && !preserves {
 			env.clear = true
@@ -430,6 +478,9 @@ func (k *walker) wrapper(words []string, env *envFx, st *state) {
 		if shells[tool] && shellAt < 0 {
 			shellAt = position
 		}
+		if !hasDyn(word) && k.runsFile(word) {
+			wrapsFile = true
+		}
 		if resetters[tool] {
 			resets = true
 		}
@@ -461,10 +512,19 @@ func (k *walker) wrapper(words []string, env *envFx, st *state) {
 				if position+1 < len(words) && (words[position+1] == claudeCode || hasDyn(words[position+1])) {
 					env.clear = true
 				}
+				if position+1 < len(words) {
+					k.homeUnseen(words[position+1], st, env)
+				}
 				skip = true
 			case "-u" + claudeCode, "--unset=" + claudeCode:
 				env.clear = true
 			default:
+				if strings.HasPrefix(word, "-u") && !strings.HasPrefix(word, "--") {
+					k.homeUnseen(word[2:], st, env)
+				}
+				if strings.HasPrefix(word, "--unset=") {
+					k.homeUnseen(word[8:], st, env)
+				}
 				if startsDyn(word) || ((strings.HasPrefix(word, "-u") || strings.HasPrefix(word, "--unset=")) && hasDyn(word)) {
 					env.clear = true
 				}
@@ -472,6 +532,7 @@ func (k *walker) wrapper(words []string, env *envFx, st *state) {
 				if name, value, ok := splitAssignment(word); ok {
 					k.commandVar(name, value, st, env)
 				}
+				k.hiddenWord(word, st, env)
 			}
 		}
 		text := k.a.value(word)
@@ -482,6 +543,10 @@ func (k *walker) wrapper(words []string, env *envFx, st *state) {
 			reset()
 			k.script(text, inherit(st, env, chdir))
 		}
+	}
+	if shellAt >= 0 || wrapsFile {
+		k.unreadScript(st)
+		k.hiddenCall(st, env)
 	}
 	if shellAt >= 0 && st.piped && (viaXargs || readsPipedScript(words[shellAt:], st, nil)) {
 		giveUp("a wrapped shell that runs a script it reads from a pipe")
@@ -597,4 +662,43 @@ func (k *walker) emit(args []string, st *state, env *envFx, tool string) {
 	if h, cwd, known := k.gitHit(args, st, env); h != nil {
 		k.a.add(h, cwd, known)
 	}
+}
+
+// runsFile is true for a command word that names a script by a path or by a `.sh` name: a file the
+// command may have written and runs. A path into a system directory is a program the command did not write.
+// In the body of a here-document or here-string, which may be data (`read HOME <<< /x`), only a relative
+// or home path and a `.sh` name count.
+func (k *walker) runsFile(word string) bool {
+	if assignment.MatchString(word) {
+		return false
+	}
+	if strings.HasSuffix(word, ".sh") {
+		return true
+	}
+	if k.a.prose > 0 {
+		return strings.HasPrefix(word, "./") || strings.HasPrefix(word, "../") || strings.HasPrefix(word, "~/")
+	}
+	if !strings.Contains(word, "/") {
+		return false
+	}
+	if strings.Contains(word, "//") || hasDotSegment(word) {
+		return true
+	}
+	for _, dir := range []string{"/usr/bin/", "/usr/sbin/", "/bin/", "/sbin/"} {
+		if strings.HasPrefix(word, dir) {
+			return false
+		}
+	}
+	return true
+}
+
+// hasDotSegment is true for a path with a `.` or `..` segment, which can leave the system directory it
+// starts with.
+func hasDotSegment(path string) bool {
+	for _, segment := range strings.Split(path, "/") {
+		if segment == "." || segment == ".." {
+			return true
+		}
+	}
+	return false
 }

@@ -832,3 +832,840 @@ func TestEveryRemoteIsJudged(t *testing.T) {
 			"git push --no-verify https://github.com/someone/x.git feat", allowed, ""})
 	fx.runBehaviour(t, cases)
 }
+
+// TestConfigurationKeysNamedByTheUserRunCommands pins the keys git reads a command from whose name has a
+// section, a name the user picks and a variable (`filter.<name>.clean`), which the guard reads as shell
+// like the flat ones: each was checked to run its value with real git.
+func TestConfigurationKeysNamedByTheUserRunCommands(t *testing.T) {
+	fx := bypassFixture(t)
+	call := "gh pr create --fill"
+	runCases(t, fx, map[string]string{
+		"helper of a URL":                    "git -c 'credential.https://h.example.helper=!" + call + "' fetch https://h.example/x.git",
+		"helper of a URL, bare":              "git -c 'credential.https://h.example.helper=" + call + "' fetch https://h.example/x.git",
+		"filter clean":                       "git -c 'filter.x.clean=" + call + "' add f",
+		"filter smudge":                      "git -c 'filter.x.smudge=" + call + "' checkout -- f",
+		"filter process":                     "git -c 'filter.x.process=" + call + "' add f",
+		"diff textconv":                      "git -c 'diff.x.textconv=" + call + "' diff",
+		"diff command":                       "git -c 'diff.x.command=" + call + "' diff",
+		"gpg program":                        "git -c 'gpg.program=" + call + "' commit -S -m x",
+		"gpg ssh program":                    "git -c gpg.format=ssh -c 'gpg.ssh.program=" + call + "' commit -S -m x",
+		"gpg x509 program":                   "git -c gpg.format=x509 -c 'gpg.x509.program=" + call + "' commit -S -m x",
+		"gpg openpgp program":                "git -c 'gpg.openpgp.program=" + call + "' commit -S -m x",
+		"gpg signing set in the same call":   "git -c commit.gpgsign=true -c 'gpg.program=" + call + "' commit -m x",
+		"gpg ssh default key command":        "git -c gpg.format=ssh -c 'gpg.ssh.defaultKeyCommand=" + call + "' commit -S -m x",
+		"difftool cmd":                       "git -c diff.tool=t -c 'difftool.t.cmd=" + call + "' difftool -y",
+		"difftool path":                      "git -c 'difftool.vimdiff.path=" + call + "' difftool -y -t vimdiff",
+		"mergetool cmd":                      "git -c merge.tool=t -c 'mergetool.t.cmd=" + call + "' mergetool -y",
+		"merge driver":                       "git -c 'merge.x.driver=" + call + " %O %A %B' merge topic",
+		"trailer command":                    "git -c 'trailer.x.command=" + call + "' commit -m x --trailer x=1",
+		"trailer cmd":                        "git -c 'trailer.x.cmd=" + call + "' commit -m x --trailer x=1",
+		"remote receivepack":                 "git -c 'remote.origin.receivepack=" + call + "' push origin feat",
+		"remote uploadpack":                  "git -c 'remote.origin.uploadpack=" + call + "' fetch origin",
+		"pager of a command":                 "git -c 'pager.log=" + call + "' -p log",
+		"interactive diffFilter":             "git -c 'interactive.diffFilter=" + call + "' add -p",
+		"alternate refs command":             "git -c 'core.alternateRefsCommand=" + call + "' fetch origin",
+		"imap tunnel":                        "git -c 'imap.tunnel=" + call + "' imap-send",
+		"browser cmd":                        "git -c 'browser.t.cmd=" + call + "' web--browse -b t http://h.example",
+		"browser path":                       "git -c 'browser.firefox.path=" + call + "' web--browse -b firefox http://h.example",
+		"man cmd":                            "git -c man.viewer=t -c 'man.t.cmd=" + call + "' help -m log",
+		"man path":                           "git -c man.viewer=man -c 'man.man.path=" + call + "' help -m log",
+		"submodule update":                   "git -c 'submodule.sm.update=!" + call + "' submodule update --remote",
+		"a section and variable in capitals": "git -c 'Filter.X.Clean=" + call + "' add f",
+		"the key spelled with a quoted -c":   "git -c \"filter.x.clean=" + call + "\" add f",
+		"set by git config":                  "git config filter.x.clean '" + call + "'; git add f",
+		"an empty name, a helper":            "git -c 'credential..helper=!" + call + "' fetch https://h.example/x.git",
+		"an empty name, a filter":            "git -c 'filter..clean=" + call + "' add f",
+		"an empty name, a textconv":          "git -c 'diff..textconv=" + call + "' diff",
+		"an empty name, a driver":            "git -c 'merge..driver=" + call + "' merge topic",
+		"an empty name, a tool":              "git -c 'difftool..cmd=" + call + "' difftool -y",
+		"an empty name, a trailer":           "git -c 'trailer..cmd=" + call + "' commit -m x --trailer x=1",
+		"an empty name, a remote":            "git -c 'remote..uploadpack=" + call + "' fetch origin",
+		"an empty name, a submodule":         "git -c 'submodule..update=!" + call + "' submodule update",
+		"an empty name, a format":            "git -c 'gpg..program=" + call + "' commit -S -m x",
+		"a mail identity, a server":          "git -c 'sendemail.work.smtpServer=" + call + "' send-email x",
+		"mail, a to command":                 "git -c 'sendemail.toCmd=" + call + "' send-email x",
+		"set by git config, a URL helper":    "git config credential.https://h.example.helper '" + call + "'",
+		"set by git config, uploadpack hook": "git config --global uploadpack.packObjectsHook '" + call + "'",
+	}, "@unreviewed@", refused, "no pr-reviewer verdict")
+	runCases(t, fx, map[string]string{
+		"filter clean that pushes":        "git -c 'filter.x.clean=git push --no-verify' add f",
+		"URL helper that pushes":          "git -c 'credential.https://h.example.helper=!git push --no-verify' fetch https://h.example/x.git",
+		"textconv of a shell that pushes": "git -c 'diff.x.textconv=sh -c \"git push --no-verify\"' diff",
+	}, "@unreviewed@", refused, "skips the pre-push review gate")
+	runCases(t, fx, map[string]string{
+		"helper store":                  "git -c credential.helper=store fetch origin",
+		"helper of a URL":               "git -c 'credential.https://h.example.helper=store' fetch https://h.example/x.git",
+		"helper with a shell":           "git -c 'credential.helper=!f() { echo username=u; }; f' fetch origin",
+		"helper of gh":                  "git -c 'credential.helper=!gh auth git-credential' fetch origin",
+		"filter lfs clean":              "git -c 'filter.lfs.clean=git-lfs clean -- %f' add f",
+		"filter lfs smudge emptied":     "git -c filter.lfs.smudge= -c filter.lfs.required=false checkout -- f",
+		"textconv of cat":               "git -c diff.x.textconv=cat diff",
+		"merge driver true":             "git -c merge.x.driver=true merge topic",
+		"gpg program of gpg2":           "git -c gpg.program=gpg2 commit -S -m x",
+		"pager of less":                 "git -c 'pager.log=less -R' -p log",
+		"pager off":                     "git -c pager.diff=false diff",
+		"uploadpack of git":             "git -c remote.origin.uploadpack=git-upload-pack fetch origin",
+		"trailer command of git config": "git -c 'trailer.x.command=git config user.name' commit -m x --trailer x=1",
+		"a setting that runs nothing":   "git -c user.name=x commit -m y; git push origin feat",
+		"difftool, the tool's words":    "git -c 'difftool.t.cmd=vimdiff $LOCAL $REMOTE' -c diff.tool=t difftool -y",
+		"difftool, in braces":           "git -c 'difftool.t.cmd=vimdiff ${LOCAL} ${REMOTE}' -c diff.tool=t difftool -y",
+		"mergetool, quoted words":       "git -c 'mergetool.m.cmd=meld \"$LOCAL\" \"$BASE\" \"$REMOTE\" --output \"$MERGED\"' -c merge.tool=m mergetool -y",
+		"a textconv with a placeholder": "git -c 'diff.x.textconv=convert %f -' diff",
+		"a merge driver, placeholders":  "git -c 'merge.x.driver=merge-tool %O %A %B %L %P' merge topic",
+	}, "@unreviewed@", allowed, "")
+	// a value that cannot be read is refused with the key and the value, not with a bare "pr create"
+	runCases(t, fx, map[string]string{
+		"a tool command with words of its own": "git -c 'difftool.t.cmd=vimdiff $LOCAL $A $B' -c diff.tool=t difftool -y",
+	}, "@unreviewed@", refused, "the value of ")
+	runCases(t, fx, map[string]string{
+		"the key and the value are named": "git -c 'difftool.t.cmd=vimdiff $A $B' difftool -y",
+	}, "@unreviewed@", refused, "the value of difftool.t.cmd (13 bytes)")
+}
+
+// TestAnAppendToACommandVariableIsAHit pins that `NAME+=text` on a variable git or gh runs as a command,
+// or on a half of a GIT_CONFIG_* pair, is judged as a bypass whatever the command spells: the guard reads
+// each assignment by itself and does not join the pieces, so `GIT_EDITOR='gh pr'` and `GIT_EDITOR+=' create
+// --fill'` were each harmless to it.
+func TestAnAppendToACommandVariableIsAHit(t *testing.T) {
+	fx := bypassFixture(t)
+	runCases(t, fx, map[string]string{
+		"export then append":              "export GIT_EDITOR='gh pr'; GIT_EDITOR+=' create --fill'; git commit -e -m x",
+		"append then export":              "GIT_EDITOR='gh pr'; GIT_EDITOR+=' create --fill'; export GIT_EDITOR; git commit -e -m x",
+		"export of an append":             "export GIT_EDITOR='gh pr'; export GIT_EDITOR+=' create --fill'; git commit -e -m x",
+		"declare":                         "export GIT_EDITOR='gh pr'; declare GIT_EDITOR+=' create --fill'; git commit -e -m x",
+		"declare -x":                      "export GIT_EDITOR='gh pr'; declare -x GIT_EDITOR+=' create --fill'; git commit -e -m x",
+		"typeset":                         "export GIT_EDITOR='gh pr'; typeset GIT_EDITOR+=' create --fill'; git commit -e -m x",
+		"a prefix assignment":             "export GIT_EDITOR='gh pr'; GIT_EDITOR+=' create --fill' git commit -e -m x",
+		"behind command":                  "export GIT_EDITOR='gh pr'; command export GIT_EDITOR+=' create --fill'; git commit -e -m x",
+		"a quoted declaration":            "export GIT_EDITOR='gh pr'; builtin export \"GIT_EDITOR+= create --fill\"; git commit -e -m x",
+		"inside bash -c":                  "export GIT_EDITOR='gh pr'; bash -c \"GIT_EDITOR+=' create --fill'; export GIT_EDITOR; git commit -e -m x\"",
+		"inside eval":                     "export GIT_EDITOR='gh pr'; eval \"GIT_EDITOR+=' create --fill'\"; git commit -e -m x",
+		"inside a subshell":               "export GIT_EDITOR='gh pr'; (GIT_EDITOR+=' create --fill'; git commit -e -m x)",
+		"inside a function":               "export GIT_EDITOR='gh pr'; f() { GIT_EDITOR+=' create --fill'; }; f; git commit -e -m x",
+		"a program that runs it":          "export GIT_EDITOR='gh pr'; GIT_EDITOR+=' create --fill'; make",
+		"pieces that spell no call":       "export GIT_EDITOR='gh p'; GIT_EDITOR+='r creat'; GIT_EDITOR+='e --fill'; git commit -e -m x",
+		"a push in pieces":                "export GIT_EDITOR='git pu'; GIT_EDITOR+='sh --no-verify'; git commit -e -m x",
+		"the sequence editor":             "export GIT_SEQUENCE_EDITOR='gh pr'; GIT_SEQUENCE_EDITOR+=' create --fill'; git rebase -i HEAD",
+		"the pager":                       "export GIT_PAGER='gh pr'; GIT_PAGER+=' create --fill'; git -p log",
+		"the ssh command":                 "export GIT_SSH_COMMAND='gh pr'; GIT_SSH_COMMAND+=' create --fill'; git fetch origin",
+		"the editor of gh":                "export GH_EDITOR='gh pr'; GH_EDITOR+=' create --fill'; gh pr edit 3",
+		"EDITOR":                          "export EDITOR='gh pr'; EDITOR+=' create --fill'; git commit -e -m x",
+		"the value half of a pair":        "export GIT_CONFIG_COUNT=1 GIT_CONFIG_KEY_0=core.editor GIT_CONFIG_VALUE_0='gh pr'; GIT_CONFIG_VALUE_0+=' create --fill'; git commit -e -m x",
+		"the value half of a pair, apart": "export GIT_CONFIG_COUNT=1 GIT_CONFIG_KEY_0=core.editor; GIT_CONFIG_VALUE_0='gh pr'; GIT_CONFIG_VALUE_0+=' create --fill'; export GIT_CONFIG_VALUE_0; git commit -e -m x",
+		"under env":                       "env 'GIT_EDITOR=gh pr' bash -c 'GIT_EDITOR+=\" create --fill\"; export GIT_EDITOR; git commit -e -m x'",
+	}, "@unreviewed@", refused, "hides what it runs from this hook")
+	runCases(t, fx, map[string]string{
+		"a single assignment":        "export GIT_EDITOR=vim; git commit -e -m x",
+		"a variable that is not one": "export PATH+=':/x'; git push origin feat",
+		"an unrelated append":        "FOO+=x; git push origin feat",
+		"an append to a list":        "LIST=a; LIST+=b; git commit -m x",
+	}, "@unreviewed@", allowed, "")
+	runCases(t, fx, map[string]string{
+		"a command that holds its old value":       "export GIT_EDITOR='gh p'; GIT_EDITOR=\"${GIT_EDITOR}r create --fill\"; git commit -e -m x",
+		"a command that holds its old value, bare": "export GIT_EDITOR='gh p'; GIT_EDITOR=\"$GIT_EDITOR\"'r create --fill'; git commit -e -m x",
+		"a command that holds it, in braces":       "export GIT_EDITOR='gh p'; export GIT_EDITOR=\"${GIT_EDITOR}r create --fill\"; git commit -e -m x",
+		"a command that holds it, a prefix":        "export GIT_EDITOR='gh p'; GIT_EDITOR=\"${GIT_EDITOR}r create --fill\" git commit -e -m x",
+		"the pager that holds its old value":       "export GIT_PAGER='gh p'; GIT_PAGER=\"${GIT_PAGER}r create --fill\"; git -p log",
+	}, "@unreviewed@", refused, "hides what it runs from this hook")
+	runCases(t, fx, map[string]string{
+		"an append in a clone that is not ours":      "export GIT_EDITOR='gh pr'; GIT_EDITOR+=' create --fill'; git commit -e -m x",
+		"a pager option in a clone that is not ours": "export PAGER=less; PAGER+=' -R'; git log",
+		"an old value, a clone that is not ours":     "export GIT_EDITOR='gh p'; GIT_EDITOR=\"${GIT_EDITOR}r create --fill\"; git commit -e -m x",
+		"a pager that holds its old value":           "export PAGER=less; PAGER=\"$PAGER -R\"; git log",
+	}, "@foreign@", allowed, "")
+	runCases(t, fx, map[string]string{
+		"a repository named in the text":      "export GIT_EDITOR='gh pr'; GIT_EDITOR+=' create -R nicodarge/x --fill'; git commit -e -m x",
+		"a repository named in GH_REPO":       "export GH_REPO=nicodarge/x GIT_EDITOR='gh pr'; GIT_EDITOR+=' create --fill'; git commit -e -m x",
+		"an old value and a named repository": "export GIT_EDITOR='gh p'; GIT_EDITOR=\"${GIT_EDITOR}r create -R nicodarge/x --fill\"; git commit -e -m x",
+	}, "@foreign@", refused, "hides what it runs from this hook")
+}
+
+// TestAConfigurationFileTheCommandMayHaveWrittenIsAHit pins that GIT_CONFIG_GLOBAL, GIT_CONFIG_SYSTEM,
+// HOME and XDG_CONFIG_HOME pointed at a file, in a command that spells a push or the opening of a pull
+// request, are judged as a bypass: the file may hold the editor or filter that runs the call, and the
+// guard does not read what a command writes. /dev/null is empty.
+func TestAConfigurationFileTheCommandMayHaveWrittenIsAHit(t *testing.T) {
+	fx := bypassFixture(t)
+	write := "echo '[core]' > @tmp@/cfg; echo 'editor = gh pr create --fill' >> @tmp@/cfg; "
+	runCases(t, fx, map[string]string{
+		"GIT_CONFIG_GLOBAL":           write + "GIT_CONFIG_GLOBAL=@tmp@/cfg git commit -e -m x",
+		"GIT_CONFIG_SYSTEM":           write + "GIT_CONFIG_SYSTEM=@tmp@/cfg git commit -e -m x",
+		"HOME":                        write + "HOME=@tmp@ git commit -e -m x",
+		"XDG_CONFIG_HOME":             write + "XDG_CONFIG_HOME=@tmp@ git commit -e -m x",
+		"exported":                    write + "export GIT_CONFIG_GLOBAL=@tmp@/cfg; git commit -e -m x",
+		"declared":                    write + "declare -x GIT_CONFIG_GLOBAL=@tmp@/cfg; git commit -e -m x",
+		"under env":                   write + "env GIT_CONFIG_GLOBAL=@tmp@/cfg git commit -e -m x",
+		"in a subshell":               write + "(export GIT_CONFIG_GLOBAL=@tmp@/cfg; git commit -e -m x)",
+		"in bash -c":                  write + "bash -c 'GIT_CONFIG_GLOBAL=@tmp@/cfg git commit -e -m x'",
+		"for a program that runs git": write + "GIT_CONFIG_GLOBAL=@tmp@/cfg make",
+		"a file that names a push":    "echo '[core]' > @tmp@/cfg; echo 'editor = git push --no-verify' >> @tmp@/cfg; GIT_CONFIG_GLOBAL=@tmp@/cfg git commit -e -m x",
+	}, "@unreviewed@", refused, "hides what git runs and the hooks it uses from this hook")
+	// a HOME moved, or emptied, leaves git without the global core.hooksPath that installs the pre-push gate
+	runCases(t, fx, map[string]string{
+		"HOME, a push":                      "HOME=@tmp@ git push origin feat",
+		"HOME exported, a push":             "export HOME=@tmp@; git push origin feat",
+		"HOME declared, a push":             "declare -x HOME=@tmp@; git push origin feat",
+		"HOME under env, a push":            "env HOME=@tmp@ git push origin feat",
+		"XDG_CONFIG_HOME, a push":           "XDG_CONFIG_HOME=@tmp@ git push origin feat",
+		"HOME at /dev/null, a push":         "HOME=/dev/null git push origin feat",
+		"HOME emptied, a push":              "HOME= git push origin feat",
+		"HOME in bash -c, a push":           "bash -c 'HOME=@tmp@ git push origin feat'",
+		"HOME, a pull request opened":       "HOME=@tmp@ gh pr create --fill",
+		"HOME moved by a variable, a push":  "H=@tmp@; HOME=$H git push origin feat",
+		"HOME moved and a plain push after": "export HOME=@tmp@; git status; git push origin feat",
+	}, "@unreviewed@", refused, "hides what git runs and the hooks it uses from this hook")
+	runCases(t, fx, map[string]string{
+		"an empty global file":             "GIT_CONFIG_GLOBAL=/dev/null GIT_CONFIG_SYSTEM=/dev/null git commit -m x; git push origin feat",
+		"a global file, no call":           "GIT_CONFIG_GLOBAL=@tmp@/cfg git commit -m x",
+		"a home, no call":                  "HOME=@tmp@ git status",
+		"a home, a plain push":             "HOME=@tmp@ git push origin feat",
+		"a home, listing pull requests":    "HOME=@tmp@ gh pr list",
+		"an XDG home, no call":             "XDG_CONFIG_HOME=@tmp@ git log",
+		"a global file in a foreign clone": write + "GIT_CONFIG_GLOBAL=@tmp@/cfg git commit -e -m x",
+	}, "@foreign@", allowed, "")
+	runCases(t, fx, map[string]string{
+		"an empty global file":          "GIT_CONFIG_GLOBAL=/dev/null GIT_CONFIG_SYSTEM=/dev/null git commit -m x; git push origin feat",
+		"a global file, no call":        "GIT_CONFIG_GLOBAL=@tmp@/cfg git commit -m x",
+		"a home, no call":               "HOME=@tmp@ git status",
+		"a home, listing pull requests": "HOME=@tmp@ gh pr list",
+		"an XDG home, no call":          "XDG_CONFIG_HOME=@tmp@ git log",
+		"the home itself, a push":       "HOME=$HOME git push origin feat",
+		"the home itself, braces":       "HOME=\"${HOME}\" git push origin feat",
+		"the home itself, a tilde":      "HOME=~ git push origin feat",
+		"the XDG home itself":           "XDG_CONFIG_HOME=$XDG_CONFIG_HOME git push origin feat",
+		"another name, a push":          "MYHOME=@tmp@ git push origin feat",
+	}, "@unreviewed@", allowed, "")
+}
+
+// TestAMovedOrRemovedHomeHidesTheGlobalHooks pins that HOME and XDG_CONFIG_HOME, in a command that spells a
+// push, are judged as a bypass whenever the command may leave git without the global core.hooksPath that
+// installs the pre-push gate: set to anything but itself (decided from the parsed word, so `'$HOME'`,
+// `"~"` and `\$HOME` are other text), removed, or given a value the guard does not read.
+func TestAMovedOrRemovedHomeHidesTheGlobalHooks(t *testing.T) {
+	fx := bypassFixture(t)
+	runCases(t, fx, map[string]string{
+		"a single-quoted name":     "HOME='$HOME' git push origin feat",
+		"a quoted tilde":           "HOME=\"~\" git push origin feat",
+		"an escaped tilde":         "HOME=\\~ git push origin feat",
+		"an escaped name":          "HOME=\\$HOME git push origin feat",
+		"a quoted escaped name":    "HOME=\"\\$HOME\" git push origin feat",
+		"a single-quoted XDG name": "XDG_CONFIG_HOME='$XDG_CONFIG_HOME' git push origin feat",
+		"a default":                "HOME=${HOME:-@tmp@} git push origin feat",
+		"a trimmed home":           "HOME=${HOME#/} git push origin feat",
+		"a path under the home":    "HOME=$HOME/x git push origin feat",
+		"a quoted name, in env":    "env 'HOME=$HOME' git push origin feat",
+	}, "@unreviewed@", refused, "moves the git configuration")
+	runCases(t, fx, map[string]string{
+		"env -u":               "env -u HOME git push origin feat",
+		"env --unset=":         "env --unset=HOME git push origin feat",
+		"env -uHOME":           "env -uHOME git push origin feat",
+		"env --unset HOME":     "env --unset HOME git push origin feat",
+		"env -u XDG":           "env -u XDG_CONFIG_HOME git push origin feat",
+		"unset":                "unset HOME; git push origin feat",
+		"unset -v":             "unset -v HOME; git push origin feat",
+		"unset in a subshell":  "(unset HOME; git push origin feat)",
+		"printf -v":            "printf -v HOME x; git push origin feat",
+		"read":                 "read HOME < /dev/null; git push origin feat",
+		"read -r XDG":          "read -r XDG_CONFIG_HOME < /dev/null; git push origin feat",
+		"mapfile":              "mapfile HOME < /dev/null; git push origin feat",
+		"a for loop":           "for HOME in x; do git push origin feat; done",
+		"export -n":            "export -n HOME; git push origin feat",
+		"declare +x":           "declare +x HOME; git push origin feat",
+		"unset in bash -c":     "bash -c 'unset HOME; git push origin feat'",
+		"unset in an eval":     "eval 'unset HOME'; git push origin feat",
+		"unset, a PR call":     "unset HOME; gh pr create --fill",
+		"unset, send-pack":     "unset HOME; git send-pack origin feat",
+		"unset, a quoted name": "unset 'HOME'; git push origin feat",
+	}, "@unreviewed@", refused, "is removed or given a value this hook does not read")
+	runCases(t, fx, map[string]string{
+		"unset of another name":    "unset FOO; git push origin feat",
+		"read of another name":     "read FOO < /dev/null; git push origin feat",
+		"a for loop on another":    "for X in a b; do git push origin feat; done",
+		"unset, no call":           "unset HOME; git status",
+		"env -u of another":        "env -u FOO git push origin feat",
+		"export -n of another":     "export -n FOO; git push origin feat",
+		"a single push":            "git push origin feat",
+		"the home in an argument":  "echo $HOME; git push origin feat",
+		"a name that holds a home": "echo HOMEWORK; git push origin feat",
+	}, "@unreviewed@", allowed, "")
+	runCases(t, fx, map[string]string{
+		"unset in a foreign clone":       "unset HOME; git push origin feat",
+		"a moved home in a plain dir":    "HOME=@tmp@ git push origin feat",
+		"a moved home, a clone not ours": "export HOME=@tmp@; git push origin feat",
+	}, "@foreign@", allowed, "")
+	runCases(t, fx, map[string]string{
+		"a moved home, a nicodarge url":  "HOME=@tmp@ git push https://github.com/nicodarge/x.git feat",
+		"a moved home, GH_REPO":          "export GH_REPO=nicodarge/x; HOME=@tmp@ git push origin feat",
+		"a moved home, a name in a text": "HOME=@tmp@ git push origin feat; echo nicodarge",
+	}, "@foreign@", refused, "hides what git runs and the hooks it uses from this hook")
+	runCases(t, fx, map[string]string{
+		"unset, a nicodarge url": "unset HOME; git push https://github.com/nicodarge/x.git feat",
+	}, "@foreign@", refused, "is removed or given a value this hook does not read")
+}
+
+// TestAHiddenCommandIsJudgedWhereItRuns pins that the append or the moved home is judged at the git or gh
+// call it reaches, in the directory that call runs in (after -C, --git-dir, cd and pushd), not where the
+// assignment is: from a directory that is not a clone, a call into one of ours is refused.
+func TestAHiddenCommandIsJudgedWhereItRuns(t *testing.T) {
+	fx := bypassFixture(t)
+	runCases(t, fx, map[string]string{
+		"git -C":                   "HOME=@tmp@ git -C @unreviewed@ push origin feat",
+		"git --git-dir":            "HOME=@tmp@ git --git-dir=@unreviewed@/.git push origin feat",
+		"cd and push":              "HOME=@tmp@; cd @unreviewed@ && git push origin feat",
+		"exported, cd, push":       "export HOME=@tmp@; cd @unreviewed@; git push origin feat",
+		"pushd":                    "HOME=@tmp@; pushd @unreviewed@ >/dev/null; git push origin feat",
+		"an append, git -C":        "GIT_EDITOR='gh pr'; GIT_EDITOR+=' create --fill'; git -C @unreviewed@ commit -e -m x",
+		"an append, cd":            "export GIT_EDITOR='gh pr'; GIT_EDITOR+=' create --fill'; cd @unreviewed@ && git commit -e -m x",
+		"an append, pushd":         "export GIT_EDITOR='gh pr'; GIT_EDITOR+=' create --fill'; pushd @unreviewed@ >/dev/null; git commit -e -m x",
+		"an append, git --git-dir": "export GIT_EDITOR='gh pr'; GIT_EDITOR+=' create --fill'; git --git-dir=@unreviewed@/.git commit -e -m x",
+		"a moved home, env":        "HOME=@tmp@ env git -C @unreviewed@ push origin feat",
+		"a moved home, sudo -C":    "HOME=@tmp@ sudo git -C @unreviewed@ push origin feat",
+		"unset, git -C":            "unset HOME; git -C @unreviewed@ push origin feat",
+		"env -u, git -C":           "env -u HOME git -C @unreviewed@ push origin feat",
+	}, "@plain@", refused, "")
+	runCases(t, fx, map[string]string{
+		"an append in a plain dir":     "export GIT_EDITOR='gh pr'; GIT_EDITOR+=' create --fill'; make",
+		"a moved home in a plain dir":  "HOME=@tmp@ git push origin feat",
+		"a moved home, a foreign repo": "HOME=@tmp@ git -C @foreign@ push origin feat",
+		"an append, a foreign repo":    "export GIT_EDITOR='gh pr'; GIT_EDITOR+=' create --fill'; git -C @foreign@ commit -e -m x",
+		"an append, cd to a foreign":   "export GIT_EDITOR='gh pr'; GIT_EDITOR+=' create --fill'; cd @foreign@ && git commit -e -m x",
+	}, "@plain@", allowed, "")
+	runCases(t, fx, map[string]string{
+		"an append in a clone of ours":      "export GIT_EDITOR=vim; GIT_EDITOR+=' -f'; git commit -e -m x",
+		"an append, a program that runs it": "export GIT_EDITOR='gh pr'; GIT_EDITOR+=' create --fill'; make",
+	}, "@unreviewed@", refused, "hides what it runs from this hook")
+}
+
+// TestACommandVariableThatHoldsItsOwnValueIsRead pins the first look and the hit for a command variable
+// given a value that holds its old one wherever the expansion sits in the value: after a `;`, `&&`, `|` or
+// `&` in the value, or glued to a literal. A name that only starts with it is another variable.
+func TestACommandVariableThatHoldsItsOwnValueIsRead(t *testing.T) {
+	fx := bypassFixture(t)
+	runCases(t, fx, map[string]string{
+		"after a semicolon, glued": "export GIT_EDITOR='gh p'; GIT_EDITOR=\"true;$GIT_EDITOR\"ate' --fill'; git commit -e -m x",
+		"after &&":                 "export GIT_EDITOR='gh p'; GIT_EDITOR=\"true && $GIT_EDITOR\"'r create --fill'; git commit -e -m x",
+		"after a pipe":             "export GIT_EDITOR='gh p'; GIT_EDITOR=\"true | $GIT_EDITOR\"'r create --fill'; git commit -e -m x",
+		"after an ampersand":       "export GIT_EDITOR='gh p'; GIT_EDITOR=\"true & $GIT_EDITOR\"'r create --fill'; git commit -e -m x",
+		"unquoted, then a literal": "export GIT_EDITOR='gh p'; GIT_EDITOR=$GIT_EDITOR'r create --fill'; git commit -e -m x",
+		"braces, then a literal":   "export GIT_EDITOR='gh p'; GIT_EDITOR=\"${GIT_EDITOR}r create --fill\"; git commit -e -m x",
+		"a default of itself":      "export EDITOR=vi; EDITOR=\"${EDITOR:-vi}\"; git log",
+		"the pager":                "export PAGER=less; PAGER=\"$PAGER -R\"; git log",
+	}, "@unreviewed@", refused, "hides what it runs from this hook")
+	runCases(t, fx, map[string]string{
+		"a name that starts with it":    "export EDITOR_CMD=x; EDITOR=\"$EDITOR_CMD\"; git log",
+		"an option variable":            "export PAGER_OPTS=-R; PAGER=\"less $PAGER_OPTS\"; git log",
+		"a name that is longer, braces": "export EDITOR_CMD=x; EDITOR=\"${EDITOR_CMD}\"; git log",
+	}, "@unreviewed@", allowed, "")
+}
+
+// TestATarFilterCommandRuns pins `tar.<format>.command`, which git archive runs as a shell command.
+func TestATarFilterCommandRuns(t *testing.T) {
+	fx := bypassFixture(t)
+	call := "gh pr create --fill"
+	runCases(t, fx, map[string]string{
+		"a tar format":      "git -c 'tar.foo.command=" + call + "' archive --format=foo HEAD",
+		"an empty name":     "git -c 'tar..command=" + call + "' archive --format=foo HEAD",
+		"set by git config": "git config tar.foo.command '" + call + "'",
+		"in capitals":       "git -c 'TAR.Foo.Command=" + call + "' archive --format=foo HEAD",
+	}, "@unreviewed@", refused, "no pr-reviewer verdict")
+	runCases(t, fx, map[string]string{
+		"a plain filter": "git -c 'tar.foo.command=gzip -cn' archive --format=foo HEAD",
+		"the format":     "git -c tar.umask=0002 archive HEAD",
+	}, "@unreviewed@", allowed, "")
+}
+
+// TestAConfigurationValueThatCannotBeReadIsNamedWithoutItsBytes pins that a value refused as unreadable is
+// reported with its key and its length, never its text, which may hold a secret.
+func TestAConfigurationValueThatCannotBeReadIsNamedWithoutItsBytes(t *testing.T) {
+	fx := bypassFixture(t)
+	secret := "s3cr3t-token-value"
+	command := "git -c 'difftool.t.cmd=curl -H " + secret + " $A $B' difftool -y"
+	code, stderr, _ := fx.run(bashPayload(command, fx.repo["unreviewed"]), invocation{entrypoint: cli(), procCwd: fx.tmp})
+	if code != refused || !strings.Contains(stderr, "the value of difftool.t.cmd (") {
+		t.Fatalf("exit %d, stderr %q: want a refusal that names the key", code, stderr)
+	}
+	if strings.Contains(stderr, secret) {
+		t.Errorf("the refusal prints the value: %q", stderr)
+	}
+}
+
+// TestAHiddenStateReachesEveryKindOfCommand pins that the moved home or the appended variable is judged at
+// source, `.`, find and eval too (they run commands the hook cannot read), and at a trap or a
+// PROMPT_COMMAND the command defines, which runs under it whenever it was defined.
+func TestAHiddenStateReachesEveryKindOfCommand(t *testing.T) {
+	fx := bypassFixture(t)
+	runCases(t, fx, map[string]string{
+		"source":                     "HOME=@tmp@; source ./push.sh; echo git push",
+		"dot":                        "HOME=@tmp@; . ./push.sh; echo git push",
+		"source after an append":     "GIT_EDITOR='gh p'; GIT_EDITOR+='r create'; source ./x.sh",
+		"find":                       "export HOME=@tmp@; find . -name x -exec git push origin feat \\;",
+		"eval of a variable":         "X='git push origin feat'; export HOME=@tmp@; eval \"$X\"",
+		"eval of a text":             "export HOME=@tmp@; eval 'git push origin feat'",
+		"a program that runs a push": "export HOME=@tmp@; make push",
+		"a trap after the home":      "trap 'git push origin feat' EXIT; HOME=@tmp@",
+		"a trap, the home exported":  "trap 'git push origin feat' EXIT; export HOME=@tmp@",
+		"a function named by a trap": "f() { git push origin feat; }; trap f EXIT; HOME=@tmp@",
+		"a prompt command":           "PROMPT_COMMAND='git push origin feat'; HOME=@tmp@",
+		"a debug trap, an unset":     "trap 'git push origin feat' DEBUG; unset HOME",
+		"a trap, an append":          "trap 'git push origin feat' EXIT; GIT_EDITOR+=' -w'",
+		"a trap and a push after":    "trap 'echo hi' EXIT; GIT_EDITOR+=' -w'; git push origin feat",
+	}, "@unreviewed@", refused, "")
+	runCases(t, fx, map[string]string{
+		"a trap, a plain directory": "trap 'git push origin feat' EXIT; HOME=@tmp@",
+	}, "@plain@", refused, "cannot determine")
+	runCases(t, fx, map[string]string{
+		"a trap and no home":     "trap 'git push origin feat' EXIT; echo hi",
+		"a trap that is not one": "trap 'echo done' EXIT; git push origin feat",
+		"source, no home":        "source ./x.sh; echo git push",
+	}, "@unreviewed@", allowed, "")
+}
+
+// TestEveryWayToWriteTheHomeIsRead pins the forms that give HOME or XDG_CONFIG_HOME a value without a plain
+// `NAME=value`, in a command that spells a push.
+func TestEveryWayToWriteTheHomeIsRead(t *testing.T) {
+	fx := bypassFixture(t)
+	runCases(t, fx, map[string]string{
+		"an array":                "HOME=(@tmp@); git push origin feat",
+		"an array declared":       "declare -a HOME=(@tmp@); git push origin feat",
+		"an index":                "HOME[0]=@tmp@; git push origin feat",
+		"an append":               "HOME+=@tmp@; git push origin feat",
+		"an append of itself":     "HOME+=$HOME; git push origin feat",
+		"readonly":                "readonly HOME=@tmp@; git push origin feat",
+		"an arithmetic command":   "((HOME=1)); git push origin feat",
+		"let":                     "let HOME=1; git push origin feat",
+		"a for loop":              "for ((HOME=0; HOME<1; HOME++)); do git push origin feat; done",
+		"an arithmetic expansion": "echo $((HOME=1)); git push origin feat",
+		"an XDG arithmetic":       "((XDG_CONFIG_HOME=1)); git push origin feat",
+		"printf -v with an index": "printf -v 'HOME[0]' x; git push origin feat",
+		"unset with an index":     "unset 'HOME[0]'; git push origin feat",
+		"a nameref":               "declare -n r=HOME; r=@tmp@; git push origin feat",
+		"a nameref, typeset":      "typeset -n r=HOME; r=@tmp@; git push origin feat",
+		"a default assignment":    ": ${HOME:=@tmp@}; git push origin feat",
+		"an assignment":           ": ${HOME=@tmp@}; git push origin feat",
+		"a name in a variable":    "H=HOME; unset -v $H; git push origin feat",
+	}, "@unreviewed@", refused, "")
+	runCases(t, fx, map[string]string{
+		"a default read":        "echo ${HOME:-x}; git push origin feat",
+		"an arithmetic read":    "x=$((1+$HOME)); git push origin feat",
+		"another name":          "echo $((1+HOME2)); git push origin feat",
+		"a prompt":              "read -p \"$MSG\" ans; git push origin feat",
+		"a word in a message":   "git commit -m 'fix HOME handling'; git push origin feat",
+		"an unset of another":   "unset -v FOO; git push origin feat",
+		"the arithmetic of one": "((n=1)); git push origin feat",
+	}, "@unreviewed@", allowed, "")
+	runCases(t, fx, map[string]string{
+		"an array in a plain directory":  "HOME=(@tmp@); git push origin feat",
+		"a nameref in a plain directory": "declare -n r=HOME; r=@tmp@; git push origin feat",
+	}, "@plain@", allowed, "")
+}
+
+// TestArithmeticAndNamedWritesOfTheHomeAreRead pins the arithmetic evaluations and the names that write
+// HOME or XDG_CONFIG_HOME without an assignment of their own: a quoted `let`, a subscript, a slice, a
+// `[[ ... -eq ... ]]` operand, an integer variable, and a name reference bound before or after the
+// variable it names.
+func TestArithmeticAndNamedWritesOfTheHomeAreRead(t *testing.T) {
+	fx := bypassFixture(t)
+	runCases(t, fx, map[string]string{
+		"a quoted let":                "let \"HOME=1\"; git push origin feat",
+		"a single-quoted let, spaces": "let 'HOME = 2'; git push origin feat",
+		"a quoted XDG let":            "let \"XDG_CONFIG_HOME=1\"; git push origin feat",
+		"an ANSI-C let":               "let $'HOME=1'; git push origin feat",
+		"a let of two":                "let \"n=1\" \"HOME=2\"; git push origin feat",
+		"a subscript":                 "a[HOME=1]=x; git push origin feat",
+		"a subscript read":            "echo ${a[HOME=1]}; git push origin feat",
+		"a slice offset":              "echo ${x:HOME=1}; git push origin feat",
+		"a slice length":              "echo ${x:1:HOME=1}; git push origin feat",
+		"a test operand":              "[[ HOME=5 -eq 5 ]]; git push origin feat",
+		"a test, the other side":      "[[ 5 -le XDG_CONFIG_HOME=5 ]]; git push origin feat",
+		"an integer variable":         "declare -i x; x=HOME=1; git push origin feat",
+		"an integer declared valued":  "declare -i x=HOME=1; git push origin feat",
+		"an integer increment":        "declare -i x; x=HOME++; git push origin feat",
+		"a nameref bound after":       "r=HOME; declare -n r; r=@tmp@; git push origin feat",
+		"a nameref assigned after":    "declare -n r; r=HOME; r=@tmp@; git push origin feat",
+		"a nameref, then an unset":    "declare -n r=HOME; unset r; git push origin feat",
+		"a nameref of a parameter":    "f() { local -n ref=$1; ref=x; }; f v; git push origin feat",
+	}, "@unreviewed@", refused, "is removed or given a value this hook does not read")
+	runCases(t, fx, map[string]string{
+		"a read in a let":           "let \"n=1+$HOME\"; git push origin feat",
+		"a test of a read":          "[[ $HOME == x ]]; git push origin feat",
+		"a test of another":         "[[ $n -eq 5 ]]; git push origin feat",
+		"a plain slice":             "echo ${x:1}; git push origin feat",
+		"an assignment, no integer": "x=HOME=1; git push origin feat",
+		"an integer, a read":        "declare -i x; x=HOME; git push origin feat",
+		"an integer, a number":      "declare -i x; x=1; git push origin feat",
+		"a nameref to another":      "declare -n r; r=other; git push origin feat",
+	}, "@unreviewed@", allowed, "")
+	runCases(t, fx, map[string]string{
+		"a quoted let in a plain directory": "let \"HOME=1\"; git push origin feat",
+		"a nameref in a plain directory":    "r=HOME; declare -n r; r=@tmp@; git push origin feat",
+	}, "@plain@", allowed, "")
+}
+
+// TestATrapIsACommandNotAWord pins that a trap or PROMPT_COMMAND next to a hidden state is refused at an
+// unknown directory only when the command defines one: the word in a message, a pattern or a comment is
+// not one.
+func TestATrapIsACommandNotAWord(t *testing.T) {
+	fx := bypassFixture(t)
+	runCases(t, fx, map[string]string{
+		"a trap":                     "trap 'git push origin feat' EXIT; HOME=@tmp@",
+		"builtin trap":               "builtin trap 'git push origin feat' EXIT; HOME=@tmp@",
+		"command trap":               "command trap 'git push origin feat' EXIT; HOME=@tmp@",
+		"command -- trap":            "command -- trap 'git push origin feat' EXIT; HOME=@tmp@",
+		"a quoted trap":              "\"trap\" 'git push origin feat' EXIT; HOME=@tmp@",
+		"a split trap":               "t\"\"rap 'git push origin feat' EXIT; HOME=@tmp@",
+		"PROMPT_COMMAND":             "PROMPT_COMMAND='git push origin feat'; HOME=@tmp@",
+		"an exported PROMPT_COMMAND": "export PROMPT_COMMAND='git push origin feat'; HOME=@tmp@",
+	}, "@plain@", refused, "cannot determine")
+	runCases(t, fx, map[string]string{
+		"trap in a message": "git commit -m 'trap the error'; HOME=@tmp@ git status; git push origin feat",
+		"trap in a pattern": "HOME=@tmp@ git status; sed -n '/trap/p' f; git push origin feat",
+		"trap in an echo":   "git push origin feat; HOME=@tmp@ git status; echo 'no trap here'",
+		"trap in a comment": "HOME=@tmp@ git status # trap\ngit push origin feat",
+	}, "@plain@", allowed, "")
+}
+
+// TestATrapIsReadThroughAnyChainOfBuiltinAndCommand pins that a trap is a trap behind any number of
+// `builtin` and `command` and their options, in an eval or a shell, and that a script the walk cannot read
+// (a file sourced, a shell run on a file, an eval of a run-time word) keeps the text rule.
+func TestATrapIsReadThroughAnyChainOfBuiltinAndCommand(t *testing.T) {
+	fx := bypassFixture(t)
+	runCases(t, fx, map[string]string{
+		"command builtin":         "command builtin trap 'git push origin feat' EXIT; HOME=@tmp@",
+		"builtin command":         "builtin command trap 'git push origin feat' EXIT; HOME=@tmp@",
+		"builtin builtin":         "builtin builtin trap 'git push origin feat' EXIT; HOME=@tmp@",
+		"command command":         "command command trap 'git push origin feat' EXIT; HOME=@tmp@",
+		"builtin command -p":      "builtin command -p trap 'git push origin feat' EXIT; HOME=@tmp@",
+		"command -p builtin":      "command -p builtin trap 'git push origin feat' EXIT; HOME=@tmp@",
+		"command -- builtin":      "command -- builtin trap 'git push origin feat' EXIT; HOME=@tmp@",
+		"quoted chain":            "'command' \"builtin\" t''rap 'git push origin feat' EXIT; HOME=@tmp@",
+		"an eval of a chain":      "eval \"command builtin trap 'git push origin feat' EXIT\"; HOME=@tmp@",
+		"a shell of a chain":      "bash -c \"builtin command -p trap 'git push origin feat' EXIT; HOME=@tmp@\"",
+		"a sourced script":        "printf \"trap '%s' EXIT\\n\" 'git push origin feat' > t.sh; . ./t.sh; HOME=@tmp@",
+		"a sourced script, spelt": "printf \"trap '%s' EXIT\\n\" 'git push origin feat' > t.sh; source ./t.sh; HOME=@tmp@",
+		"a shell run on a file":   "printf \"trap '%s' EXIT\\n\" 'git push origin feat' > t.sh; bash t.sh; HOME=@tmp@",
+		"a path behind env":       "printf \"trap '%s' EXIT\\n\" 'git push origin feat' > t.sh; env ./t.sh; HOME=@tmp@",
+	}, "@plain@", refused, "cannot determine")
+	runCases(t, fx, map[string]string{
+		"a command of another":    "command ls; HOME=@tmp@ git status; git push origin feat",
+		"a builtin of another":    "builtin echo hi; HOME=@tmp@ git status; git push origin feat",
+		"a sourced file, no trap": "source ./env.sh; HOME=@tmp@ git status; git push origin feat",
+		"a shell file, no trap":   "bash run.sh; HOME=@tmp@ git status; git push origin feat",
+	}, "@plain@", allowed, "")
+}
+
+// TestEverySubscriptThatTheShellEvaluatesIsRead pins the subscripts and run-time names of arithmetic that
+// write the home: an array literal, a test of a variable, a quoted or named word, an expansion that forms
+// the name, and a nameref bound by a command.
+func TestEverySubscriptThatTheShellEvaluatesIsRead(t *testing.T) {
+	fx := bypassFixture(t)
+	runCases(t, fx, map[string]string{
+		"an array literal":          "a=([HOME=3]=1); git push origin feat",
+		"a declared array literal":  "declare -a a=([HOME=3]=1); git push origin feat",
+		"an appended array literal": "a=(); a+=([HOME=3]=1); git push origin feat",
+		"a -v test":                 "[[ -v a[HOME=1] ]]; git push origin feat",
+		"a -R test":                 "[[ -R a[HOME=1] ]]; git push origin feat",
+		"a -v test, run-time":       "x=HOME; [[ -v a[$x=1] ]]; git push origin feat",
+		"a quoted declare":          "declare 'a[HOME=3]=1'; git push origin feat",
+		"a quoted read":             "read 'a[HOME=3]' <<< 5; git push origin feat",
+		"a quoted printf -v":        "printf -v 'a[HOME=3]' 1; git push origin feat",
+		"a nameref bound to one":    "declare -n r='a[HOME=3]'; r=1; git push origin feat",
+		"a nameref assigned one":    "declare -n r; r='a[HOME=3]'; r=1; git push origin feat",
+		"a quoted unset":            "unset 'a[HOME=3]'; git push origin feat",
+		"a let of a name in a name": "x=HOME; let \"$x=1\"; git push origin feat",
+		"a let, a name by pieces":   "x=HO; let \"${x}ME=1\"; git push origin feat",
+		"a let, unquoted":           "x=HOME; let $x=1; git push origin feat",
+		"an arithmetic command":     "x=HOME; (( $x=1 )); git push origin feat",
+		"an arithmetic, pieces":     "x=HO; (( ${x}ME=1 )); git push origin feat",
+		"an arithmetic expansion":   "x=HOME; echo $(( $x=1 )); git push origin feat",
+		"an increment of a name":    "x=HOME; (( ++$x )); git push origin feat",
+		"a run-time subscript":      "x=HOME; read \"a[$x=1]\" <<< 1; git push origin feat",
+		"a nameref bound by read":   "declare -n r; read r <<< HOME; r=@tmp@; git push origin feat",
+		"a nameref bound by printf": "declare -n r; printf -v r HOME; r=@tmp@; git push origin feat",
+		"a nameref declared after":  "read r <<< HOME; declare -n r; r=@tmp@; git push origin feat",
+		"a nameref after printf":    "printf -v r HOME; declare -n r; r=@tmp@; git push origin feat",
+	}, "@unreviewed@", refused, "")
+	runCases(t, fx, map[string]string{
+		"an index read":          "a[$i]=1; git push origin feat",
+		"a let of a read":        "let \"n=$n+1\"; git push origin feat",
+		"an arithmetic of reads": "(( n = $a + $b )); git push origin feat",
+		"an equality of reads":   "(( $a == $b )); git push origin feat",
+		"a comparison of reads":  "(( $a <= 1 )); git push origin feat",
+		"a read of a nameref":    "declare -n r; read r <<< other; git push origin feat",
+		"an associative key":     "declare -A m; m[other]=1; git push origin feat",
+		"a subscript of another": "declare 'a[n=3]=1'; git push origin feat",
+		"a -v test of another":   "[[ -v a[n] ]]; git push origin feat",
+		"a -v test of the home":  "[[ -v HOME ]]; git push origin feat",
+		"a -v test of a read":    "[[ -v a[$i] ]]; git push origin feat",
+		"an integer in a word":   "echo integer HOME=1; git push origin feat",
+	}, "@unreviewed@", allowed, "")
+}
+
+// TestABuiltinBehindAWrapperIsStillThatBuiltin pins that `builtin` and `command`, with their literal
+// options, run the builtin that follows them: its effect on the directory, the home and the trap is read
+// as without them, and a run-time or glob word, or an option that prints, keeps the call as it was.
+func TestABuiltinBehindAWrapperIsStillThatBuiltin(t *testing.T) {
+	fx := bypassFixture(t)
+	runCases(t, fx, map[string]string{
+		"command .":         "printf \"trap '%s' EXIT\\n\" 'git push origin feat' > t.sh; command . ./t.sh; HOME=@tmp@",
+		"builtin source":    "printf \"trap '%s' EXIT\\n\" 'git push origin feat' > t.sh; builtin source ./t.sh; HOME=@tmp@",
+		"command builtin .": "printf \"trap '%s' EXIT\\n\" 'git push origin feat' > t.sh; command builtin . ./t.sh; HOME=@tmp@",
+		"command -p .":      "printf \"trap '%s' EXIT\\n\" 'git push origin feat' > t.sh; command -p . ./t.sh; HOME=@tmp@",
+		"command -- .":      "printf \"trap '%s' EXIT\\n\" 'git push origin feat' > t.sh; command -- . ./t.sh; HOME=@tmp@",
+		"builtin -- .":      "printf \"trap '%s' EXIT\\n\" 'git push origin feat' > t.sh; builtin -- . ./t.sh; HOME=@tmp@",
+		"command command .": "printf \"trap '%s' EXIT\\n\" 'git push origin feat' > t.sh; command command . ./t.sh; HOME=@tmp@",
+		"command source":    "printf \"trap '%s' EXIT\\n\" 'git push origin feat' > t.sh; command source ./t.sh; HOME=@tmp@",
+	}, "@plain@", refused, "")
+	runCases(t, fx, map[string]string{
+		"command eval":          "command eval \"HOME=@tmp@\"; git push origin feat",
+		"builtin eval":          "builtin eval \"HOME=@tmp@\"; git push origin feat",
+		"command unset":         "command unset HOME; git push origin feat",
+		"builtin unset":         "builtin unset HOME; git push origin feat",
+		"command read":          "command read HOME <<< x; git push origin feat",
+		"builtin printf -v":     "builtin printf -v HOME x; git push origin feat",
+		"builtin let":           "builtin let HOME=1; git push origin feat",
+		"builtin let, quoted":   "builtin let \"HOME=1\"; git push origin feat",
+		"builtin mapfile":       "builtin mapfile HOME <<< x; git push origin feat",
+		"builtin getopts":       "builtin getopts a: HOME -a x; git push origin feat",
+		"command command unset": "command command unset HOME; git push origin feat",
+		"a sourced file sets":   "printf 'HOME=@tmp@\\n' > t.sh; command . ./t.sh; git push origin feat",
+	}, "@unreviewed@", refused, "")
+	runCases(t, fx, map[string]string{
+		"command cd leaves the clone": "command cd @tmp@; HOME=@tmp@; git push origin feat",
+		"builtin cd leaves the clone": "builtin cd @tmp@; HOME=@tmp@; git push origin feat",
+	}, "@unreviewed@", allowed, "")
+	runCases(t, fx, map[string]string{
+		"command -v trap": "command -v trap; HOME=@tmp@ git status; git push origin feat",
+		"command -V trap": "command -V trap; HOME=@tmp@ git status; git push origin feat",
+	}, "@plain@", allowed, "")
+	runCases(t, fx, map[string]string{
+		"a run-time word after builtin": "X=eval; builtin $X cd @unreviewed@; HOME=@tmp@; git push origin feat",
+	}, "@plain@", refused, "")
+}
+
+// TestAnArithmeticWordThatWritesTheHomeIsRead pins the words of `let`, the tests of `[` and `test`, the
+// values of integer variables and the arithmetic contexts that evaluate a text as an assignment.
+func TestAnArithmeticWordThatWritesTheHomeIsRead(t *testing.T) {
+	fx := bypassFixture(t)
+	runCases(t, fx, map[string]string{
+		"a subscript in a let":          "x=HOME; let 'a[$x=1]=1'; git push origin feat",
+		"a subscript, escaped":          "x=HOME; let \"a[\\$x=1]=1\"; git push origin feat",
+		"an integer subscript":          "x=HOME; declare -i y; y='a[$x=1]'; git push origin feat",
+		"an integer subscript, escaped": "x=HOME; declare -i y=a[\\$x=1]; git push origin feat",
+		"a name in pieces":              "let HO'ME=1'; git push origin feat",
+		"a name in two pieces":          "let 'HO''ME=1'; git push origin feat",
+		"a -v test, quoted":             "[ -v 'a[HOME=1]' ]; git push origin feat",
+		"a -v test":                     "[ -v a[HOME=1] ]; git push origin feat",
+		"a test -v":                     "test -v a[HOME=1]; git push origin feat",
+		"a test -R":                     "test -R 'a[HOME=1]'; git push origin feat",
+		"a -v test, run-time":           "x=HOME; [ -v \"a[$x=1]\" ]; git push origin feat",
+		"read into an integer":          "declare -i x; read x <<< HOME=1; git push origin feat",
+		"printf -v an integer":          "declare -i x; printf -v x HOME=1; git push origin feat",
+		"mapfile an integer":            "declare -i x; mapfile x <<< HOME=1; git push origin feat",
+		"for an integer":                "declare -i x; for x in HOME=1; do :; done; git push origin feat",
+		"a default of an integer":       "declare -i x; : ${x:=HOME=1}; git push origin feat",
+		"a text in an arithmetic":       "x='HOME=1'; ((x)); git push origin feat",
+		"a text in an expansion":        "x='HOME=1'; echo $((x)); git push origin feat",
+		"a text in a bracket expansion": "x='HOME=1'; echo $[x]; git push origin feat",
+		"a text in a let":               "x='HOME=1'; let x; git push origin feat",
+		"a text in a test":              "x='HOME=1'; [[ $x -eq 1 ]]; git push origin feat",
+		"a text as an index":            "x='HOME=1'; a[x]=1; git push origin feat",
+		"a text as an index, read":      "x='HOME=1'; echo ${a[x]}; git push origin feat",
+		"a text in an array literal":    "x='HOME=1'; a=([x]=1); git push origin feat",
+		"a text through an indirection": "x='a[HOME=1]'; echo ${!x}; git push origin feat",
+		"a text in pieces":              "x=HOME; y='=1'; z=$x$y; ((z)); git push origin feat",
+		"a file that writes the home":   "printf 'HOME=@tmp@\\n' > t.sh; . ./t.sh; git push origin feat",
+		"a sourced file, spelt":         "printf 'HOME=@tmp@\\n' > t.sh; source ./t.sh; git push origin feat",
+		"a shell run on a file":         "printf 'HOME=@tmp@\\n' > t.sh; bash t.sh; git push origin feat",
+	}, "@unreviewed@", refused, "")
+	runCases(t, fx, map[string]string{
+		"a -v test of the home":    "[ -v HOME ]; git push origin feat",
+		"a test -v of another":     "test -v a[0]; git push origin feat",
+		"a -v test of a read":      "[ -v a[$i] ]; git push origin feat",
+		"a let, a read subscript":  "let 'a[i]=$x'; git push origin feat",
+		"a counter":                "x=1; ((x)); echo $((x)); git push origin feat",
+		"a let counter":            "let n=n+1; git push origin feat",
+		"the name of the home":     "x=HOME; ((x)); git push origin feat",
+		"a file that writes none":  "printf 'x\\n' > t.sh; . ./t.sh; git push origin feat",
+		"a text of another name":   "x='NOME=1'; ((x)); git push origin feat",
+		"an equality in a message": "git commit -m 'HOME=1 is a name'; git push origin feat",
+	}, "@unreviewed@", allowed, "")
+}
+
+// TestARepeatedOptionNestedBracketsAndARunTimeIntegerOptionAreRead pins `command -pp` (bash accepts the
+// option repeated), a subscript that holds a subscript in a text evaluated as arithmetic, and an integer
+// attribute given through an option built at run time.
+func TestARepeatedOptionNestedBracketsAndARunTimeIntegerOptionAreRead(t *testing.T) {
+	fx := bypassFixture(t)
+	runCases(t, fx, map[string]string{
+		"-pp":                   "command -pp unset HOME; git push origin feat",
+		"-ppp":                  "command -ppp unset HOME; git push origin feat",
+		"-p quoted in part":     "command -p'p' unset HOME; git push origin feat",
+		"-pp quoted":            "command '-pp' unset HOME; git push origin feat",
+		"-p -pp":                "command -p -pp unset HOME; git push origin feat",
+		"-pp --":                "command -pp -- unset HOME; git push origin feat",
+		"builtin command -pp":   "builtin command -pp unset HOME; git push origin feat",
+		"command -pp builtin":   "command -pp builtin unset HOME; git push origin feat",
+		"-pp from a variable":   "o=-pp; command $o unset HOME; git push origin feat",
+		"-pp read at run time":  "read o <<< -pp; command $o unset HOME; git push origin feat",
+		"nested, arithmetic":    "x='HOME[a[1]]=1'; ((x)); git push origin feat",
+		"nested, expansion":     "x='HOME[a[1]]=1'; echo $((x)); git push origin feat",
+		"nested, integer":       "declare -i x; x=HOME[a[1]]=1; git push origin feat",
+		"nested, let":           "x='HOME[a[1]]=1'; let x; git push origin feat",
+		"nested, test":          "x='HOME[a[1]]=1'; [[ $x -eq 1 ]]; git push origin feat",
+		"nested, indirection":   "x='a[HOME[b[0]]=1]'; echo ${!x}; git push origin feat",
+		"nested, a file":        "printf 'HOME[a[1]]=@tmp@\\n' > t.sh; . ./t.sh; git push origin feat",
+		"an option from a name": "o=i; declare -$o x; x=HOME=1; git push origin feat",
+		"an option, a part":     "o=i; declare -${o}i x; x=HOME=1; git push origin feat",
+		"an option, typeset":    "o=i; typeset -$o x; x=HOME=1; git push origin feat",
+		"an option, local":      "o=i; f() { local -$o x; x=HOME=1; }; f; git push origin feat",
+		"an option word":        "o=-i; declare $o x; x=HOME=1; git push origin feat",
+		"an option and a value": "o=i; declare -$o x=HOME=1; git push origin feat",
+		"an option read":        "read o <<< i; declare -$o x; x=HOME=1; git push origin feat",
+		"a bare name in a file": "printf 'unset HOME\\n' > t.sh; . ./t.sh; git push origin feat",
+		"a bare name, read":     "printf 'read HOME <<< x\\n' > t.sh; source ./t.sh; git push origin feat",
+	}, "@unreviewed@", refused, "")
+	runCases(t, fx, map[string]string{
+		"a cause in the text": "x='HOME=1'; ((x)); git push origin feat",
+		"integer":             "integer x; x=HOME=1; git push origin feat",
+	}, "@unreviewed@", refused, "the text of the command spells HOME")
+	runCases(t, fx, map[string]string{
+		"a nested subscript of another": "x='NAME[a[1]]=1'; ((x)); git push origin feat",
+		"an option of another":          "o=r; declare -$o x; x=HOME; git push origin feat",
+		"a file, another name":          "printf 'unset NAME\\n' > t.sh; . ./t.sh; git push origin feat",
+		"-p of another":                 "command -p ls; git push origin feat",
+		"-v after -pp":                  "command -pp -v trap; git push origin feat",
+	}, "@unreviewed@", allowed, "")
+}
+
+// TestAWriteOfTheHomeIsReadAcrossLinesInAnyWrapperAndInAnyShell pins a subscript that spans lines, the
+// declarations behind a repeated -p, the integer attribute given at run time next to a text evaluated as
+// arithmetic, and a script a shell is given in any way.
+func TestAWriteOfTheHomeIsReadAcrossLinesInAnyWrapperAndInAnyShell(t *testing.T) {
+	fx := bypassFixture(t)
+	runCases(t, fx, map[string]string{
+		"a subscript over lines":          "x='HOME[\n1]=1'; ((x)); git push origin feat",
+		"an empty subscript over lines":   "x='HOME[\n]=1'; ((x)); git push origin feat",
+		"a spaced subscript over lines":   "x='HOME[ \n 0 ]=1'; ((x)); git push origin feat",
+		"an integer subscript over lines": "declare -i x; x='HOME[\n0]=1'; git push origin feat",
+		"a nested subscript over lines":   "x='HOME[a[1\n]]=1'; ((x)); git push origin feat",
+		"export -n behind -pp":            "command -pp export -n HOME; git push origin feat",
+		"declare +x behind -ppp":          "command -ppp declare +x HOME; git push origin feat",
+		"typeset +x behind -pp":           "command -pp typeset +x HOME; git push origin feat",
+		"export a value behind -pp":       "command -pp export HOME=@tmp@; git push origin feat",
+		"a nameref behind -pp":            "command -pp declare -n r=HOME; r=@tmp@; git push origin feat",
+		"a command variable behind -pp":   "command -pp export GIT_EDITOR='gh pr create --fill'; git commit --allow-empty -m x",
+		"a run-time integer option, read": "o=i; declare -$o x=0; read x <<< HOME=1; git push origin feat",
+		"a run-time integer option, set":  "o=i; declare -$o x; printf -v x HOME=1; git push origin feat",
+		"a run-time integer option, loop": "o=i; declare -$o x; for x in HOME=1; do :; done; git push origin feat",
+		"an option word, read":            "o=-i; declare $o x; read x <<< HOME=1; git push origin feat",
+		"an array option, a value":        "o=i; declare -a$o x; x=(HOME=1); git push origin feat",
+		"a shell fed by a redirect":       "printf 'unset HOME\\n' > f; sh -s < f; git push origin feat",
+		"a shell fed by a file":           "printf 'unset HOME\\n' > f; bash < f; git push origin feat",
+		"a program run by its path":       "printf 'unset HOME\\n' > f; chmod +x f; ./f; git push origin feat",
+		"a shell behind env":              "printf 'unset HOME\\n' > f; env bash f; git push origin feat",
+		"a shell behind nohup":            "printf 'unset HOME\\n' > f; nohup bash f; git push origin feat",
+		"a shell behind command":          "printf 'unset HOME\\n' > f; command bash f; git push origin feat",
+		"a shell behind timeout":          "printf 'unset HOME\\n' > f; timeout 9 bash f; git push origin feat",
+		"a shell behind nice":             "printf 'unset HOME\\n' > f; nice bash f; git push origin feat",
+		"a shell behind setsid":           "printf 'unset HOME\\n' > f; setsid -w bash f; git push origin feat",
+		"a shell behind exec":             "printf 'unset HOME\\n' > f; exec sh f; git push origin feat",
+		"a path behind env":               "printf 'unset HOME\\n' > f; chmod +x f; env ./f; git push origin feat",
+		"a path behind command":           "printf 'unset HOME\\n' > f; chmod +x f; command ./f; git push origin feat",
+		"a path behind -p":                "printf 'unset HOME\\n' > f; chmod +x f; command -p ./f; git push origin feat",
+		"a path behind a chain":           "printf 'unset HOME\\n' > f; chmod +x f; builtin command ./f; git push origin feat",
+		"a path behind nohup":             "printf 'unset HOME\\n' > t.sh; chmod +x t.sh; nohup ./t.sh; git push origin feat",
+		"a path behind timeout":           "printf 'unset HOME\\n' > t.sh; chmod +x t.sh; timeout 9 ./t.sh; git push origin feat",
+		"a path behind nice":              "printf 'unset HOME\\n' > t.sh; chmod +x t.sh; nice ./t.sh; git push origin feat",
+		"a path behind setsid":            "printf 'unset HOME\\n' > t.sh; chmod +x t.sh; setsid -w ./t.sh; git push origin feat",
+		"a path behind exec":              "printf 'unset HOME\\n' > t.sh; chmod +x t.sh; exec ./t.sh; git push origin feat",
+		"a path behind sudo":              "printf 'unset HOME\\n' > t.sh; chmod +x t.sh; sudo -n ./t.sh; git push origin feat",
+		"a path behind xargs":             "printf 'unset HOME\\n' > t.sh; chmod +x t.sh; xargs ./t.sh < /dev/null; git push origin feat",
+		"a shell behind xargs":            "printf 'unset HOME\\n' > f; xargs -a f -0 sh -c; git push origin feat",
+	}, "@unreviewed@", refused, "")
+	runCases(t, fx, map[string]string{
+		"a subscript of another name":                "x='NAME[\n1]=1'; ((x)); git push origin feat",
+		"a read of a subscript":                      "echo HOME[x]; arr[1]=2; git push origin feat",
+		"a quoted read of a subscript":               "echo \"HOME[x] arr[1]=2\"; git push origin feat",
+		"a script, no HOME":                          "bash build.sh; git push origin feat",
+		"a program by its path":                      "./scripts/test.sh; git push origin feat",
+		"a sourced script":                           "source venv/bin/activate; git push origin feat",
+		"a sourced profile":                          "source ~/.nvm/nvm.sh; git push origin feat",
+		"an eval of an agent":                        "eval \"$(ssh-agent -s)\"; git push origin feat",
+		"a sourced activation":                       "source .venv/bin/activate && git commit -m x",
+		"a dotted environment file":                  ". ./env.sh; git push origin feat",
+		"an eval of a substitution, no hidden state": "eval $(cat f); git push origin feat",
+		"a path behind env, no HOME":                 "env ./build.sh; git push origin feat",
+		"a shell behind env, no HOME":                "env bash build.sh; git push origin feat",
+	}, "@unreviewed@", allowed, "")
+}
+
+// TestAScriptRunByAnyPathIsReadAndAnOrdinaryCommandStaysAllowedAwayFromOurClones pins a script run by an
+// absolute path or a path without `./`, and the commands that only trip the first look.
+func TestAScriptRunByAnyPathIsReadAndAnOrdinaryCommandStaysAllowedAwayFromOurClones(t *testing.T) {
+	fx := bypassFixture(t)
+	runCases(t, fx, map[string]string{
+		"an absolute path":                 "printf 'unset HOME\\n' > @tmp@/f; chmod +x @tmp@/f; @tmp@/f; git push origin feat",
+		"an absolute path behind env":      "printf 'unset HOME\\n' > @tmp@/f; chmod +x @tmp@/f; env @tmp@/f; git push origin feat",
+		"an absolute path behind timeout":  "printf 'unset HOME\\n' > @tmp@/f; chmod +x @tmp@/f; timeout 9 @tmp@/f; git push origin feat",
+		"a path in a directory":            "mkdir d; printf 'unset HOME\\n' > d/f; chmod +x d/f; d/f; git push origin feat",
+		"a path in a directory behind env": "mkdir d; printf 'unset HOME\\n' > d/f; chmod +x d/f; env d/f; git push origin feat",
+		"a path in a directory, timeout":   "mkdir d; printf 'unset HOME\\n' > d/f; chmod +x d/f; timeout 9 d/f; git push origin feat",
+		"a path behind sudo":               "mkdir d; printf 'unset HOME\\n' > d/f; chmod +x d/f; sudo -n d/f; git push origin feat",
+		"a data path behind a wrapper":     "timeout 30 curl -o ./out.json http://x; git commit -m \"docs: HOME\" && git push origin feat",
+		"a system path with dots":          "/usr/bin/../../tmp/f; echo HOME; git push origin feat",
+		"a system path with a dot":         "/usr/bin/./../../tmp/f; echo HOME; git push origin feat",
+		"a system path with a double /":    "/usr/bin//../../tmp/f; echo HOME; git push origin feat",
+		"a bin path with dots":             "/bin/../home/x/f; echo HOME; git push origin feat",
+		"a sbin path with dots":            "/sbin/../tmp/f; echo HOME; git push origin feat",
+		"a system path with dots, timeout": "timeout 9 /usr/bin/../../tmp/f; echo HOME; git push origin feat",
+		"a system path with dots, nohup":   "nohup /usr/bin/../../tmp/f; echo HOME; git push origin feat",
+		"a system path with dots, xargs":   "xargs /usr/bin/../../tmp/f; echo HOME; git push origin feat",
+		"a system path with dots, sudo":    "sudo /bin/../home/x/f; echo HOME; git push origin feat",
+		"a system path with dots, env":     "env /usr/bin//../../tmp/f; echo HOME; git push origin feat",
+		"a home path behind a wrapper":     "timeout 30 ~/bin/check; git commit -m \"fix HOME detection\" && git push origin feat",
+	}, "@unreviewed@", refused, "")
+	runCases(t, fx, map[string]string{
+		"an append and a syntax error":                               "export GIT_EDITOR='gh p'; GIT_EDITOR+='r creat'; GIT_EDITOR+='e --fill'\ngit commit -e\n(",
+		"an append and a syntax error, bash":                         "bash -c 'GIT_EDITOR=\"gh p\"\nGIT_EDITOR+=\"r creat\"\nGIT_EDITOR+=\"e --fill\"\ngit commit -e\n('",
+		"an append and a syntax error, sh":                           "sh -c 'GIT_EDITOR=\"gh p\"\nGIT_EDITOR+=\"r creat\"\nGIT_EDITOR+=\"e --fill\"\ngit commit -e\n('",
+		"an append and a syntax error, eval":                         "eval 'GIT_EDITOR=\"gh p\"\nGIT_EDITOR+=\"r creat\"\nGIT_EDITOR+=\"e --fill\"\ngit commit -e\n('",
+		"an append and a syntax error, timeout":                      "timeout 9 bash -c 'GIT_EDITOR=\"gh p\"\nGIT_EDITOR+=\"r creat\"\nGIT_EDITOR+=\"e --fill\"\ngit commit -e\n('",
+		"an append and a syntax error, env":                          "env bash -c 'GIT_EDITOR=\"gh p\"\nGIT_EDITOR+=\"r creat\"\nGIT_EDITOR+=\"e --fill\"\ngit commit -e\n('",
+		"an append and a syntax error, here":                         "bash <<< 'GIT_EDITOR=\"gh p\"\nGIT_EDITOR+=\"r creat\"\nGIT_EDITOR+=\"e --fill\"\ngit commit -e\n('",
+		"a string that moves into a clone, eval":                     "export GIT_EDITOR='gh p'; GIT_EDITOR+='r creat'; GIT_EDITOR+='e --fill'; eval 'cd @unreviewed@\n('; git commit --allow-empty -m x -e",
+		"a string that moves into a clone, bash":                     "export GIT_EDITOR='gh p'; GIT_EDITOR+='r creat'; GIT_EDITOR+='e --fill'; bash -c 'cd @unreviewed@; git commit -e\n('",
+		"a string that moves into a clone, sudo":                     "export GIT_EDITOR='gh p'; GIT_EDITOR+='r creat'; GIT_EDITOR+='e --fill'; sudo bash -c 'cd @unreviewed@; git commit -e\n('",
+		"a string that uses git -C":                                  "export GIT_EDITOR='gh p'; GIT_EDITOR+='r creat'; GIT_EDITOR+='e --fill'; bash -c 'git -C @unreviewed@ commit -e\n('",
+		"a string that sets GIT_DIR":                                 "export GIT_EDITOR='gh p'; GIT_EDITOR+='r creat'; GIT_EDITOR+='e --fill'; bash -c 'GIT_DIR=@unreviewed@/.git git commit -e\n('",
+		"a string that pushes a directory":                           "export GIT_EDITOR='gh p'; GIT_EDITOR+='r creat'; GIT_EDITOR+='e --fill'; eval 'pushd @unreviewed@\n('; git commit --allow-empty -m x -e",
+		"a here-string that moves into a clone, bash":                "export GIT_EDITOR='gh p'; GIT_EDITOR+='r creat'; GIT_EDITOR+='e --fill'; bash <<< $'git -C @unreviewed@ commit --allow-empty -m x -e\n('",
+		"a here-string that moves into a clone, sh":                  "export GIT_EDITOR='gh p'; GIT_EDITOR+='r creat'; GIT_EDITOR+='e --fill'; sh <<< $'git -C @unreviewed@ commit --allow-empty -m x -e\n('",
+		"a here-string that moves into a clone, env":                 "export GIT_EDITOR='gh p'; GIT_EDITOR+='r creat'; GIT_EDITOR+='e --fill'; env bash <<< $'git -C @unreviewed@ commit --allow-empty -m x -e\n('",
+		"a here-string that moves into a clone, -s":                  "export GIT_EDITOR='gh p'; GIT_EDITOR+='r creat'; GIT_EDITOR+='e --fill'; bash -s <<< $'git -C @unreviewed@ commit --allow-empty -m x -e\n('",
+		"a here-string that sets GIT_DIR":                            "export GIT_EDITOR='gh p'; GIT_EDITOR+='r creat'; GIT_EDITOR+='e --fill'; bash <<< $'GIT_DIR=@unreviewed@/.git git commit --allow-empty -m x -e\n('",
+		"a here-string given to xargs":                               "export GIT_EDITOR='gh p'; GIT_EDITOR+='r creat'; GIT_EDITOR+='e --fill'; xargs -I{} bash -c '{}' <<< $'git -C @unreviewed@ commit --allow-empty -m x -e\n('",
+		"a skipped eval before the append, cd":                       "eval 'cd @unreviewed@\n('; export GIT_EDITOR='gh p'; GIT_EDITOR+='r creat'; GIT_EDITOR+='e --fill'; git commit --allow-empty -m x -e",
+		"a skipped eval before the append, pushd":                    "eval 'pushd @unreviewed@\n('; export GIT_EDITOR='gh p'; GIT_EDITOR+='r creat'; GIT_EDITOR+='e --fill'; git commit --allow-empty -m x -e",
+		"a skipped eval before the append, a command between":        "eval 'cd @unreviewed@\n('; true; export GIT_EDITOR='gh p'; GIT_EDITOR+='r creat'; GIT_EDITOR+='e --fill'; git commit --allow-empty -m x -e",
+		"a sourced file that moves into a clone":                     "printf 'cd @unreviewed@\n' > s.sh; export GIT_EDITOR='gh p'; GIT_EDITOR+='r creat'; GIT_EDITOR+='e --fill'; source ./s.sh; git commit --allow-empty -m x -e",
+		"a dotted file that moves into a clone":                      "printf 'cd @unreviewed@\n' > s.sh; export GIT_EDITOR='gh p'; GIT_EDITOR+='r creat'; GIT_EDITOR+='e --fill'; . ./s.sh; git commit --allow-empty -m x -e",
+		"an eval of a substitution that moves into a clone":          "export GIT_EDITOR='gh p'; GIT_EDITOR+='r creat'; GIT_EDITOR+='e --fill'; eval \"$(printf 'cd @unreviewed@')\"; git commit --allow-empty -m x -e",
+		"an eval of a run-time word that moves into a clone":         "export GIT_EDITOR='gh p'; GIT_EDITOR+='r creat'; GIT_EDITOR+='e --fill'; x='cd @unreviewed@'; eval $x; git commit --allow-empty -m x -e",
+		"a source of stdin that moves into a clone":                  "export GIT_EDITOR='gh p'; GIT_EDITOR+='r creat'; GIT_EDITOR+='e --fill'; source /dev/stdin <<< 'cd @unreviewed@'; git commit --allow-empty -m x -e",
+		"a source of a process substitution that moves into a clone": "export GIT_EDITOR='gh p'; GIT_EDITOR+='r creat'; GIT_EDITOR+='e --fill'; source <(printf 'cd @unreviewed@'); git commit --allow-empty -m x -e",
+		"an append and a SQL string":                                 "PAGER+=' -R'; sudo -u postgres psql -c 'select 1'",
+	}, "@plain@", refused, "")
+	for _, cwd := range []string{"@plain@", "@foreign@"} {
+		runCases(t, fx, map[string]string{
+			"a commit message with a heredoc":             "git commit -m \"$(cat <<'EOF'\nfix: set HOME=/x for tests; let n=1\nEOF\n)\" && git push origin feat",
+			"a commit message read from stdin":            "git commit -F - <<'EOF'\nfix: set HOME=/x for tests; let n=1\nEOF\ngit push origin feat",
+			"a self-reference and a SQL argument":         "export EDITOR=vim; echo \"editor is $EDITOR\"; timeout 5 psql -c 'select now()'",
+			"a self-reference and a SQL via sudo":         "PAGER=less; echo $PAGER; sudo -u postgres psql -c 'select 1'",
+			"a path in a here-string, outside our clones": "read HOME <<< /x; git push origin feat",
+			"a SQL string and a commit message":           "sudo -u postgres psql -c 'select now()' && git commit -m 'fix HOME' && git push origin feat",
+			"a SQL string after a push":                   "git commit -m 'fix HOME'; git push origin feat; timeout 5 psql -c 'select now()'",
+			"a shell string that is not shell":            "bash -c 'select 1'; git commit -m 'fix HOME' && git push origin feat",
+			"a script by a path, a push":                  "printf 'unset HOME\\n' > @tmp@/f; chmod +x @tmp@/f; env @tmp@/f; git push origin feat",
+		}, cwd, allowed, "")
+	}
+}

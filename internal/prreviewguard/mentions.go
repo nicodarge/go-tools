@@ -143,6 +143,15 @@ func mentionsPullRequest(flat string) bool {
 // a parser fault never blocks an ordinary Bash call; a command that parses is read only when it is true.
 func mentions(command string) bool {
 	flat := hintText(command)
+	if appendedCommandVar.MatchString(flat) || selfReferencing(flat) || selfReferencing(command) || configHomeTouched(flat, command) {
+		return true
+	}
+	return mentionsCall(flat, command)
+}
+
+// mentionsCall is the first look of a command that spells a pull request, a push or a git or gh call the
+// guard reads, without the clauses for a command variable that holds its old value and a moved home.
+func mentionsCall(flat, command string) bool {
 	if mentionsPullRequest(flat) || wordSendPack.MatchString(flat) || (wordHub.MatchString(flat) && wordPullReq.MatchString(flat)) {
 		return true
 	}

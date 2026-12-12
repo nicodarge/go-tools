@@ -37,6 +37,7 @@ type state struct {
 	ghRepoSet bool
 	piped     bool
 	dead      bool
+	hidden    string
 }
 
 const ambiguousRepo = ""
@@ -54,6 +55,9 @@ func merge(a, b state) state {
 		out.cwd = ""
 	}
 	out.clear = a.clear || b.clear
+	if out.hidden == "" {
+		out.hidden = b.hidden
+	}
 	out.gitCfg = a.gitCfg || b.gitCfg
 	out.gitAlias = a.gitAlias || b.gitAlias
 	out.gitDir = a.gitDir || b.gitDir
@@ -92,6 +96,22 @@ type analysis struct {
 	pushMentioned     bool
 	prCreateMentioned bool
 	ghRepoMentioned   bool
+	callMentioned     bool
+	trapMentioned     bool
+	trapUnread        bool
+	homeWriteText     bool
+	homeBare          bool
+	textRule          string
+	command           string
+	wholeKnown        bool
+	wholeCall         bool
+	arithmeticText    bool
+	trapText          bool
+	integerMentioned  bool
+	namerefs          map[string]bool
+	homeNamed         map[string]bool
+	hiddenReason      string
+	ourMentioned      bool
 	cdpath            bool
 	physical          bool
 	home              string
@@ -250,15 +270,58 @@ func parseShell(text string, deadline time.Time) (*syntax.File, error) {
 	return nil, nil
 }
 
-func (a *analysis) parse(text string) *syntax.File {
+// harmlessWhenUnread is true for a script string given to another command that does not parse and holds
+// nothing the guard looks for, in a command whose old first look (a pull request, a push or a git or gh
+// call, the one production reads) is false: `select 1` given to psql next to a `+=` of a command
+// variable. The string's own text decides, so a `+=` or a moved home in it keeps the refusal.
+func (a *analysis) harmlessWhenUnread(text string) bool {
+	if !a.wholeKnown {
+		a.wholeKnown = true
+		a.wholeCall = mentionsCall(hintText(a.command), a.command)
+	}
+	return !a.wholeCall && !pushHint(hintText(text)) && !mentions(text)
+}
+
+// parse reads text; a command that does not parse is refused, but a script string given to another
+// command (nested) that is harmless when unread is skipped, and the file is nil.
+func (a *analysis) parse(text string, nested bool) *syntax.File {
 	file, err := parseShell(text, a.deadline)
 	if errors.Is(err, errTooManyExtGlobs) {
 		giveUp("the extended globs and single quotes of the command would take more than %d bytes of padding to read", maxExtGlobPadding)
 	}
 	if err != nil {
+		if nested && a.harmlessWhenUnread(text) {
+			return nil
+		}
 		giveUp("the command does not parse (%v)", err)
 	}
 	return file
+}
+
+// skipped is the reading of a script string that was not parsed. What it runs may change the directory
+// or the repository (`cd`, `git -C`, `GIT_DIR=`): when it runs in the current shell (here), the calls
+// after it run at a directory that is not known; and while the state is hidden, it is judged as a call at
+// a directory that is not known, refused in every directory.
+func (k *walker) skipped(st *state, here bool) {
+	if here {
+		st.cwdKnown = false
+	}
+	if st.hidden == "" && k.a.textFallback() == "" {
+		return
+	}
+	unknown := *st
+	unknown.cwdKnown = false
+	k.hiddenCall(&unknown, &envFx{})
+}
+
+// runParsed reads text as the script string it is, or marks it skipped.
+func (k *walker) runParsed(text string, st *state, here bool) {
+	file := k.a.parse(text, true)
+	if file == nil {
+		k.skipped(st, here)
+		return
+	}
+	k.nested(text).stmtList(file.Stmts, st)
 }
 
 func (k *walker) tick() {
@@ -283,7 +346,7 @@ func (k *walker) runScript(text string, st *state) {
 		giveUp("shell strings nested too deeply")
 	}
 	raw := k.a.value(text)
-	k.nested(raw).stmtList(k.a.parse(raw).Stmts, st)
+	k.runParsed(raw, st, true)
 }
 
 // script reads text as a script run by a child shell: nothing it does reaches the caller's state.
@@ -317,6 +380,44 @@ func (k *walker) subs(node syntax.Node, st *state) {
 			inner.piped = false
 			k.stmtList(x.Stmts, &inner)
 			return false
+		case *syntax.ParamExp:
+			if x.Param != nil && x.Exp != nil && (x.Exp.Op == syntax.AssignUnset || x.Exp.Op == syntax.AssignUnsetOrNull) {
+				k.homeUnseen(x.Param.Value, st, nil)
+			}
+			if x.Index != nil {
+				k.arithmeticHome(x.Index, st)
+			}
+			if x.Slice != nil {
+				k.arithmeticHome(x.Slice.Offset, st)
+				k.arithmeticHome(x.Slice.Length, st)
+			}
+		case *syntax.Assign:
+			if x.Index != nil {
+				k.arithmeticHome(x.Index, st)
+			}
+		case *syntax.ArrayElem:
+			if x.Index != nil {
+				k.arithmeticHome(x.Index, st)
+			}
+		case *syntax.UnaryTest:
+			if x.Op == syntax.TsVarSet || x.Op == syntax.TsRefVar {
+				k.testedSubscript(x.X, st)
+			}
+		case *syntax.BinaryTest:
+			switch x.Op {
+			case syntax.TsEql, syntax.TsNeq, syntax.TsLeq, syntax.TsGeq, syntax.TsLss, syntax.TsGtr:
+				k.arithmeticHome(x.X, st)
+				k.arithmeticHome(x.Y, st)
+			}
+		case *syntax.ArithmExp, *syntax.ArithmCmd, *syntax.LetClause, *syntax.CStyleLoop:
+			k.arithmeticHome(n, st)
+			if clause, ok := n.(*syntax.LetClause); ok {
+				for _, expr := range clause.Exprs {
+					if w, ok := expr.(*syntax.Word); ok {
+						k.arithmeticWord(k.word(w), st, true)
+					}
+				}
+			}
 		case *syntax.Stmt:
 			return false
 		}
@@ -489,6 +590,9 @@ func (k *walker) forClause(c *syntax.ForClause, st *state) {
 	if loop, ok := c.Loop.(*syntax.WordIter); ok && loop.Name != nil && loop.Name.Value == claudeCode {
 		st.clear = true
 	}
+	if loop, ok := c.Loop.(*syntax.WordIter); ok && loop.Name != nil {
+		k.homeUnseen(loop.Name.Value, st, nil)
+	}
 	start := *st
 	body := start
 	k.stmtList(c.Do, &body)
@@ -546,6 +650,7 @@ type envFx struct {
 	gitDir    bool
 	ghRepo    string
 	ghRepoSet bool
+	hidden    string
 }
 
 func (e *envFx) note(name, value string) {
@@ -584,6 +689,9 @@ func splitAssignment(word string) (name, value string, ok bool) {
 
 func fold(e *envFx, st *state) {
 	st.clear = st.clear || e.clear
+	if st.hidden == "" {
+		st.hidden = e.hidden
+	}
 	st.gitCfg = st.gitCfg || e.gitCfg
 	st.gitAlias = st.gitAlias || e.gitAlias
 	st.gitDir = st.gitDir || e.gitDir
@@ -627,7 +735,11 @@ func (k *walker) decl(c *syntax.DeclClause, st *state) {
 	env := k.assignEnv(c.Assigns)
 	for _, as := range c.Assigns {
 		if as.Name != nil && as.Value != nil && as.Array == nil {
-			k.commandVar(as.Name.Value, k.word(as.Value), st, env)
+			value := k.word(as.Value)
+			k.commandVar(as.Name.Value, value, st, env)
+			k.hiddenAssign(as.Name.Value, as.Append, value, as.Value, st, env)
+		} else if as.Name != nil {
+			k.hiddenAssign(as.Name.Value, as.Append, "", nil, st, env)
 		}
 	}
 	scoped := &envFx{}
@@ -636,10 +748,14 @@ func (k *walker) decl(c *syntax.DeclClause, st *state) {
 		switch {
 		case arg.Name == nil:
 			word := k.word(arg.Value)
+			if strings.IndexByte(word, '[') > 0 {
+				k.homeUnseen(word, st, scoped)
+			}
 			if name, value, ok := splitAssignment(word); ok {
 				// the parser keeps a quoted `NAME=value` as a plain word, but the shell assigns it.
 				scoped.note(name, value)
 				k.commandVar(name, value, st, scoped)
+				k.hiddenWord(word, st, scoped)
 				k.setKnown(name)
 				words = append(words, name+"="+value)
 				continue
@@ -657,6 +773,7 @@ func (k *walker) decl(c *syntax.DeclClause, st *state) {
 			}
 			scoped.note(arg.Name.Value, value)
 			k.commandVar(arg.Name.Value, value, st, scoped)
+			k.hiddenAssign(arg.Name.Value, arg.Append, value, arg.Value, st, scoped)
 			k.setKnown(arg.Name.Value)
 			words = append(words, arg.Name.Value+"="+value)
 		}
@@ -669,11 +786,25 @@ func (k *walker) decl(c *syntax.DeclClause, st *state) {
 		}
 		return flagged && runTime
 	}
+	unexport := func(flag string) {
+		flagged := false
+		for _, x := range words {
+			flagged = flagged || x == flag
+		}
+		if flagged {
+			for _, x := range words {
+				k.homeUnseen(x, st, scoped)
+			}
+		}
+	}
 	switch c.Variant.Value {
 	case "export":
 		scoped.clear = scoped.clear || names("-n")
+		unexport("-n")
 	case "declare", "typeset", "local":
+		k.namerefHome(words, st, scoped)
 		scoped.clear = scoped.clear || names("+x")
+		unexport("+x")
 	}
 	fold(env, st)
 	fold(scoped, st)
@@ -700,7 +831,11 @@ func (k *walker) call(c *syntax.CallExpr, s *syntax.Stmt, st *state) bool {
 	env := k.assignEnv(c.Assigns)
 	for _, as := range c.Assigns {
 		if as.Name != nil && as.Value != nil && as.Array == nil {
-			k.commandVar(as.Name.Value, k.word(as.Value), st, env)
+			value := k.word(as.Value)
+			k.commandVar(as.Name.Value, value, st, env)
+			k.hiddenAssign(as.Name.Value, as.Append, value, as.Value, st, env)
+		} else if as.Name != nil {
+			k.hiddenAssign(as.Name.Value, as.Append, "", nil, st, env)
 		}
 	}
 	if len(c.Args) == 0 {
@@ -730,9 +865,7 @@ func (k *walker) declThroughAWord(c *syntax.CallExpr, words []string, st *state)
 	index := 0
 	for index < len(words) && !hasDyn(words[index]) && (words[index] == "builtin" || words[index] == "command") {
 		index++
-		for index < len(words) && (words[index] == "-p" || words[index] == "--") {
-			index++
-		}
+		index = skipWrapperOptions(words, index)
 	}
 	if index+1 >= len(words) || hasDyn(words[index]) || !declarationBuiltins[words[index]] {
 		return
@@ -742,5 +875,5 @@ func (k *walker) declThroughAWord(c *syntax.CallExpr, words []string, st *state)
 		giveUp("a declaration whose arguments cannot be read")
 	}
 	text := words[index] + " " + k.src[start:end]
-	k.nested(text).stmtList(k.a.parse(text).Stmts, st)
+	k.runParsed(text, st, false)
 }

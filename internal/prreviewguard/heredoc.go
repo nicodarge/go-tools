@@ -597,6 +597,10 @@ func (k *walker) readAsShell(r *syntax.Redirect, st *state, reading bodyReading)
 		if !reading.data && reading.refusesUnparsed(heredoc, raw) {
 			reading.cannotRead(err)
 		}
+		if !reading.data && !reading.program {
+			inner := *st
+			k.skipped(&inner, false)
+		}
 		return
 	}
 	defer func() {
