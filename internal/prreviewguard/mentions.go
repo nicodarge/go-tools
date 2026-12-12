@@ -198,7 +198,7 @@ func mentions(command string) bool {
 var triggerWords = []string{"gh", "git", "hub", "pr", "create", "new", "ready", "push", "send-pack", "api", "pulls", "graphql", "pull-request",
 	"--no-verify", "--no-verif", "--no-veri", "--no-ver", "--no-ve", "--no-v"}
 
-var globToken = regexp.MustCompile(`[A-Za-z0-9_*?\[\]!^-]+`)
+var globToken = regexp.MustCompile(`[A-Za-z0-9_*?\[\]!^:=.-]+`)
 
 const maxGlobToken = 48
 
@@ -257,9 +257,25 @@ func classEnd(pattern string, open int) (int, bool) {
 		index++
 	}
 	for ; index < len(pattern); index++ {
+		if end, ok := posixGroupEnd(pattern, index); ok {
+			index = end
+			continue
+		}
 		if pattern[index] == ']' {
 			return index, true
 		}
+	}
+	return 0, false
+}
+
+// posixGroupEnd is the index of the last character of the `[:class:]`, `[=c=]` or `[.c.]` group that
+// opens at text[open], which sits inside a bracket expression and does not close it.
+func posixGroupEnd(text string, open int) (int, bool) {
+	if open+3 >= len(text) || text[open] != '[' || !strings.ContainsRune(":=.", rune(text[open+1])) {
+		return 0, false
+	}
+	if end := strings.Index(text[open+2:], text[open+1:open+2]+"]"); end >= 0 {
+		return open + 2 + end + 1, true
 	}
 	return 0, false
 }
@@ -271,6 +287,9 @@ func inClass(class string, c byte) bool {
 	}
 	found := false
 	for index := 0; index < len(class); index++ {
+		if _, ok := posixGroupEnd(class, index); ok {
+			return true
+		}
 		if index+2 < len(class) && class[index+1] == '-' {
 			found = found || (class[index] <= c && c <= class[index+2])
 			index += 2
@@ -285,16 +304,22 @@ func inClass(class string, c byte) bool {
 // `p?sh`, `g[i]t`, `cr*e`. A word that only has a glob character in it, as the code of a program has
 // them, expands to none.
 func globSpelled(flat string) bool {
-	return globSpelledBy(flat, false)
+	return globSpelledAmong(flat, triggerWords, false)
 }
 
 // globSpelledNarrow is globSpelled for a shell command, where `p*` and `n*` are everyday words: a token
 // with a `*` counts only when two of its characters are literal.
 func globSpelledNarrow(flat string) bool {
-	return globSpelledBy(flat, true)
+	return globSpelledAmong(flat, triggerWords, true)
 }
 
-func globSpelledBy(flat string, narrow bool) bool {
+// pushWords and openingWords are the triggerWords a push around the hooks and a pull request spell.
+var (
+	pushWords    = []string{"push", "send-pack", "--no-verify", "--no-verif", "--no-veri", "--no-ver", "--no-ve", "--no-v"}
+	openingWords = []string{"pr", "create", "new", "ready", "pulls", "graphql", "pull-request", "hub"}
+)
+
+func globSpelledAmong(flat string, words []string, narrow bool) bool {
 	for _, token := range globToken.FindAllString(flat, -1) {
 		if len(token) > maxGlobToken || !strings.ContainsAny(token, "*?[") || strings.Trim(token, "*?[]!^") == "" {
 			continue
@@ -302,7 +327,7 @@ func globSpelledBy(flat string, narrow bool) bool {
 		if narrow && strings.Contains(token, "*") && len(strings.Trim(token, "*?[]!^")) < 2 {
 			continue
 		}
-		for _, word := range triggerWords {
+		for _, word := range words {
 			if globMatches(strings.ToLower(token), word) {
 				return true
 			}

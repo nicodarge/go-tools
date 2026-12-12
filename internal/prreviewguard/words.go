@@ -102,6 +102,33 @@ func (a *analysis) value(s string) string {
 	return a.written(s, true)
 }
 
+// opaque is value with every expansion the walk of the syntax tree reaches itself (a command
+// substitution, a parameter, an arithmetic expansion) written as a `0`, so that what is left is the text
+// only a re-reading can see: a quoted `$(...)`, or one a variable holds.
+func (a *analysis) opaque(s string) string {
+	if !hasDyn(s) {
+		return s
+	}
+	var sb strings.Builder
+	for _, r := range s {
+		if !isDynRune(r) {
+			sb.WriteRune(r)
+			continue
+		}
+		if text, ok := a.ansi[dynIndex(r)]; ok {
+			if a.ansiCut[dynIndex(r)] {
+				giveUp("a $'...' cut short by a NUL, next to a push or a pull request, which a shell may read otherwise")
+			}
+			sb.WriteString(text)
+		} else {
+			sb.WriteByte('0')
+		}
+	}
+	out := sb.String()
+	noMarkers(out)
+	return out
+}
+
 func (a *analysis) written(s string, decoded bool) string {
 	if !hasDyn(s) {
 		return s

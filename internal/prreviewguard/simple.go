@@ -1,6 +1,7 @@
 package prreviewguard
 
 import (
+	"slices"
 	"strings"
 	"unicode/utf8"
 
@@ -102,10 +103,30 @@ func (k *walker) leader(words []string, st *state, env *envFx) {
 		}
 	}
 	for position, w := range words[1:] {
-		if hasDyn(w) {
+		if hasDyn(w) && !k.globOnly(w, words[position+2:]) {
 			k.dynamicCall(words[position+2:])
 		}
 	}
+}
+
+// ghSpellings are the words a call that opens a pull request or pushes is made of.
+var ghSpellings = setOf("pr", "api", "alias", "create", "new", "ready", "push", "send-pack", "pull-request")
+
+// globOnly is true for a word that is only unquoted globs which cannot spell gh, git or hub, followed by
+// no word that opens a pull request or pushes: the argument of a command such as `make *est *`.
+func (k *walker) globOnly(w string, rest []string) bool {
+	for _, r := range w {
+		if isDynRune(r) && !k.a.globRunes[r] {
+			return false
+		}
+	}
+	pattern := k.a.raw(w)
+	for _, name := range []string{"gh", "git", "hub"} {
+		if globMatches(pattern, name) {
+			return false
+		}
+	}
+	return !slices.ContainsFunc(rest, func(word string) bool { return ghSpellings[word] })
 }
 
 // escapes are the words with which an interpreter that reads a here-document (psql, mysql, sqlite3,

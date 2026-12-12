@@ -197,7 +197,7 @@ func (k *walker) ghHit(args []string) *hit {
 			undo = true
 		case ghValueFlags[arg]:
 			skipValue = arg
-		case strings.HasPrefix(arg, "-") && hasDyn(cutAt(arg, "=")):
+		case strings.HasPrefix(arg, "-") && !strings.HasPrefix(arg, "-R") && !strings.HasPrefix(arg, "-H") && hasDyn(cutAt(arg, "=")):
 			if blindAt < 0 {
 				blindAt = len(positionals)
 			}

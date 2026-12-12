@@ -260,8 +260,10 @@ func (r *runner) analyze(command, sessionCwd string) (entries []entry, reason st
 	root := &walker{a: a, src: command, root: true}
 	a.constVars = root.constants(file)
 	masked := hintText(root.heredocMasked(command, file))
-	a.pushMentioned = pushHint(masked)
-	a.prCreateMentioned = mentionsOpening(masked)
+	a.evaluator = evaluators.MatchString(command)
+	a.pushMentioned = pushHint(masked) || globSpelledAmong(masked, pushWords, true)
+	a.prCreateMentioned = mentionsOpening(masked) || globSpelledAmong(masked, openingWords, true) ||
+		(wordPullReq.MatchString(masked) && globSpelledNarrow(masked))
 	st := state{cwd: sessionCwd, cwdKnown: true}
 	root.stmtList(file.Stmts, &st)
 	return a.entries, "", false

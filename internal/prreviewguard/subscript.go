@@ -12,9 +12,23 @@ import (
 // it even when the text came from a single-quoted word.
 var substitutedSubscript = regexp.MustCompile("(?s)\\[.*(?:\\$\\(|`)")
 
+// maxSubscriptBytes bounds the text of subscripts one command has read again.
+const maxSubscriptBytes = 256 << 10
+
+type subscriptKey struct {
+	text  string
+	named bool
+	st    state
+}
+
+// evaluators are the spellings of an arithmetic evaluation, which resolves a name with a subscript and so
+// runs the substitution a variable, an argument or a quoted word carries into it.
+var evaluators = regexp.MustCompile(`\(\(|\$\[|\blet\b|\s-(?:eq|ne|lt|le|gt|ge)\b|\s-v\b|\$\{[^}]*:[^-=?+}]`)
+
 // subscript reads text that bash evaluates as an arithmetic expression when it is a name with a
 // subscript (`a[$(cmd)]`): the substitutions in it run in a subshell started from st. named is true
-// when text is the subscript itself, without the name and the brackets.
+// when text is the subscript itself, without the name and the brackets. The text is what only a
+// re-reading can see (opaque): the expansions the walk of the syntax tree reaches are not in it.
 func (k *walker) subscript(text string, named bool, st *state) {
 	if !strings.Contains(text, "$(") && !strings.Contains(text, "`") {
 		return
@@ -22,15 +36,24 @@ func (k *walker) subscript(text string, named bool, st *state) {
 	if !named && !substitutedSubscript.MatchString(text) {
 		return
 	}
+	key := subscriptKey{text, named, *st}
+	if k.a.subscripted[key] {
+		return
+	}
+	if k.a.subscripted == nil {
+		k.a.subscripted = map[subscriptKey]bool{}
+	}
+	k.a.subscripted[key] = true
+	k.a.subscriptBytes += len(text)
+	if k.a.subscriptBytes > maxSubscriptBytes {
+		giveUp("more than %d bytes of subscripts to read again", maxSubscriptBytes)
+	}
 	k.a.depth++
 	defer func() { k.a.depth-- }()
 	if k.a.depth > maxDepth {
 		giveUp("subscripts nested too deeply")
 	}
-	if nesting(text) > maxNesting {
-		giveUp("more than %d brackets are open at once", maxNesting)
-	}
-	word, err := syntax.NewParser(syntax.Variant(syntax.LangBash)).Document(strings.NewReader(text))
+	word, err := parseDocument(text, k.a.deadline)
 	if err != nil {
 		giveUp("a subscript that bash evaluates does not parse (%v)", err)
 	}
@@ -43,7 +66,8 @@ var arithmeticTests = map[syntax.BinTestOperator]bool{syntax.TsEql: true, syntax
 
 // evaluated reads a node that holds text bash evaluates as an arithmetic expression: the subscript of an
 // assignment, of an array element and of a parameter expansion, the operand of `[[ -v ]]` and of its
-// arithmetic comparisons, and the value an assignment gives a name with a subscript in it.
+// arithmetic comparisons, the value an assignment gives a name with a subscript in it, and, when the
+// command evaluates arithmetic anywhere, each word that may reach the evaluation.
 func (k *walker) evaluated(n syntax.Node, st *state) {
 	switch x := n.(type) {
 	case *syntax.Assign:
@@ -63,6 +87,10 @@ func (k *walker) evaluated(n syntax.Node, st *state) {
 		k.subscriptWord(x.Value, st)
 	case *syntax.ParamExp:
 		k.subscriptOf(x.Index, st)
+	case *syntax.Word:
+		if k.a.evaluator {
+			k.subscriptWord(x, st)
+		}
 	case *syntax.UnaryTest:
 		if x.Op == syntax.TsVarSet {
 			k.testOperand(x.X, st)
@@ -75,11 +103,21 @@ func (k *walker) evaluated(n syntax.Node, st *state) {
 	}
 }
 
-// subscriptOf reads the text of an index expression, as it is written.
+// subscriptOf reads the words of an index expression.
 func (k *walker) subscriptOf(index syntax.ArithmExpr, st *state) {
-	if index != nil {
-		k.subscript(k.slice(index), true, st)
+	if index == nil {
+		return
 	}
+	syntax.Walk(index, func(n syntax.Node) bool {
+		switch x := n.(type) {
+		case *syntax.CmdSubst, *syntax.ProcSubst:
+			return false
+		case *syntax.Word:
+			k.subscript(k.a.opaque(k.word(x)), true, st)
+			return false
+		}
+		return true
+	})
 }
 
 // testOperand reads an operand of `[[ ]]` the way the shell hands it to the arithmetic evaluator.
@@ -94,8 +132,9 @@ func (k *walker) subscriptWord(w *syntax.Word, st *state) {
 	if w == nil {
 		return
 	}
-	if source := k.slice(w); strings.Contains(source, "[") || strings.Contains(source, "$'") {
-		k.subscript(k.a.value(k.word(w)), false, st)
+	source := k.slice(w)
+	if strings.Contains(source, "[") && (strings.Contains(source, "$(") || strings.ContainsAny(source, "`\\") || strings.Contains(source, "$'")) {
+		k.subscript(k.a.opaque(k.word(w)), false, st)
 	}
 }
 
@@ -114,7 +153,7 @@ func (k *walker) builtinSubscripts(words []string, st *state) {
 		return
 	}
 	args := words[index+1:]
-	read := func(text string) { k.subscript(k.a.value(text), false, st) }
+	read := func(text string) { k.subscript(k.a.opaque(text), false, st) }
 	switch words[index] {
 	case "printf":
 		for position := 0; position < len(args) && strings.HasPrefix(args[position], "-") && args[position] != "--"; position++ {

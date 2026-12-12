@@ -124,7 +124,14 @@ func (k *walker) globWord(w *syntax.Word) string {
 	var sb, run strings.Builder
 	flushRun := func() {
 		if run.Len() > 0 {
-			sb.WriteString(k.a.addDyn(run.String()))
+			marker := k.a.addDyn(run.String())
+			if k.a.globRunes == nil {
+				k.a.globRunes = map[rune]bool{}
+			}
+			for _, r := range marker {
+				k.a.globRunes[r] = true
+			}
+			sb.WriteString(marker)
 			run.Reset()
 		}
 	}
@@ -159,26 +166,35 @@ func (k *walker) globWord(w *syntax.Word) string {
 // (`*.go`, `src/*`) is left as written, and so is one after a command whose arguments are text
 // (`sudo rm *`) when no gh or git comes first. It reports whether it marked a word.
 func (k *walker) markGlobs(args []*syntax.Word, words []string) (marked bool) {
+	isGit := func(word string) bool {
+		name := baseName(word)
+		return name == "gh" || name == "git" || name == "hub" || hasDyn(word)
+	}
+	first := baseName(words[0])
+	gitLike := slices.ContainsFunc(words, isGit) || wrappers[first] || shells[first] || first == "find" || first == "eval"
 	ghCall := slices.ContainsFunc(words, func(word string) bool {
 		name := baseName(word)
 		return name == "gh" || name == "hub" || hasDyn(word)
 	})
 	stop := len(args)
 	for index, word := range words {
-		name := baseName(word)
-		if name == "gh" || name == "git" || name == "hub" || hasDyn(word) {
+		if isGit(word) {
 			break
 		}
-		if printers[name] {
+		if printers[baseName(word)] {
 			stop = index + 1
 			break
 		}
 	}
 	for index := 1; index < stop; index++ {
-		if globbed(args[index]) && globSpells(args[index], ghCall) {
-			words[index] = k.globWord(args[index])
-			marked = true
+		if !globbed(args[index]) || !globSpells(args[index], ghCall) {
+			continue
 		}
+		if !gitLike && strings.Trim(globPattern(args[index]), "*?[]!^") == "" {
+			continue
+		}
+		words[index] = k.globWord(args[index])
+		marked = true
 	}
 	return marked
 }

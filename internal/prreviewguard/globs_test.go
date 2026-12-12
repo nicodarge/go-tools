@@ -1,6 +1,10 @@
 package prreviewguard
 
-import "testing"
+import (
+	"fmt"
+	"strings"
+	"testing"
+)
 
 // TestGlobsInGhAndGitWordsAreRunTimeText pins the unquoted globs that expand to a gh or git word, or to
 // the option of a push around the hooks, in a call that would otherwise read as harmless.
@@ -37,6 +41,30 @@ func TestGlobsInGhAndGitWordsAreRunTimeText(t *testing.T) {
 	runCases(t, fx, map[string]string{
 		"a glob create in a foreign clone": "gh pr cr?ate --fill",
 	}, "@foreign@", refused, "Refused:")
+	runCases(t, fx, map[string]string{
+		"a POSIX class in the verb":               "gh pr cre[[:alpha:]]te --fill",
+		"a POSIX class that is the whole verb":    "gh pr [[:lower:]]reate --fill",
+		"a POSIX class in the subcommand":         "gh p[[:lower:]] create --fill",
+		"an equivalence class in the verb":        "gh pr cre[[=a=]]te --fill",
+		"a collating symbol in the verb":          "gh pr cre[[.a.]]te --fill",
+		"a POSIX class in --no-verify":            "git push --no-ver[[:lower:]]fy origin feat",
+		"a POSIX class in a configuration key":    "git config core.hooksPat[[:lower:]] /x",
+		"a glob send-pack":                        "git s?nd-pack /x feat",
+		"a glob send-pack with a ? at the end":    "git send-pa?k /x feat",
+		"a glob send-pack with a star":            "git s*pack /x feat",
+		"a glob send-pack, a short prefix":        "git sen* /x feat",
+		"a glob hub command":                      "h?b pull-request -m x",
+		"a glob hub command with a leading ?":     "?ub pull-request -m x",
+		"a glob hub command with a bracket":       "h[u]b pull-request -m x",
+		"a glob hub command behind env":           "env h?b pull-request -m x",
+		"a glob hub command behind sudo":          "sudo h?b pull-request -m x",
+		"a head glued to a variable":              "gh pr create -H$X --fill",
+		"a head glued to a quoted variable":       "gh pr create -H\"$X\" --fill",
+		"a head glued to a substitution":          "gh pr create -H$(git branch --show-current) --fill",
+		"a head glued to a variable after a flag": "gh pr create --fill -H$B",
+		"a head glued to a braced variable":       "gh pr create -H${X} --fill",
+		"a head glued to a glob":                  "gh pr create -t x -H* --fill",
+	}, "@reviewed@", refused, "Refused:")
 }
 
 // TestEverydayGlobsStayAllowed pins the globs that cannot spell a gh or git word, or that follow a
@@ -44,20 +72,24 @@ func TestGlobsInGhAndGitWordsAreRunTimeText(t *testing.T) {
 func TestEverydayGlobsStayAllowed(t *testing.T) {
 	fx := bypassFixture(t)
 	runCases(t, fx, map[string]string{
-		"git add of a source glob":            "git add *.go",
-		"git add of a directory glob":         "git add src/p*",
-		"git diff of a quoted glob":           "git diff -- '*.md'",
-		"git log of a path glob":              "git log -- src/*",
-		"gh pr view":                          "gh pr view 12",
-		"a branch glob in a push":             "git push origin feat-*",
-		"ls of a glob before git status":      "ls g* && git status",
-		"rm of globs before a push":           "sudo rm -rf * ; git push origin feat",
-		"echo of globs":                       "echo p* r* n*",
-		"a loop over a glob":                  "for f in r*; do echo $f; done",
-		"a quoted glob":                       "git log --grep='cr?ate' --oneline",
-		"a glob in a commit message":          "git commit -m 'fix: gh pr cr?ate is read' && git push origin feat",
-		"find with a quoted glob":             "find . -name 'p*' -print",
-		"a variable command with a path glob": "$CC main.c src/*.c",
+		"git add of a source glob":             "git add *.go",
+		"git add of a directory glob":          "git add src/p*",
+		"git diff of a quoted glob":            "git diff -- '*.md'",
+		"git log of a path glob":               "git log -- src/*",
+		"gh pr view":                           "gh pr view 12",
+		"a branch glob in a push":              "git push origin feat-*",
+		"ls of a glob before git status":       "ls g* && git status",
+		"rm of globs before a push":            "sudo rm -rf * ; git push origin feat",
+		"echo of globs":                        "echo p* r* n*",
+		"a loop over a glob":                   "for f in r*; do echo $f; done",
+		"a quoted glob":                        "git log --grep='cr?ate' --oneline",
+		"a glob in a commit message":           "git commit -m 'fix: gh pr cr?ate is read' && git push origin feat",
+		"find with a quoted glob":              "find . -name 'p*' -print",
+		"a variable command with a path glob":  "$CC main.c src/*.c",
+		"a glob that spells a word, twice":     "npm *est *",
+		"two globs after make":                 "make *est *est",
+		"two prefixes after cp":                "cp pu* ne* /tmp/d",
+		"git with an option built at run time": "git -$X status",
 	}, "@unreviewed@", allowed, "")
 }
 
@@ -92,9 +124,44 @@ func TestSubscriptsAreRunAsShell(t *testing.T) {
 		"a variable fed to read":                "x='a[$(gh pr create --fill)]'; read \"$x\" <<< y",
 		"a variable fed to declare":             "x='a[$(gh pr create --fill)]'; declare \"$x=1\"",
 		"a variable fed to [[ -eq":              "x='a[$(gh pr create --fill)]'; [[ $x -eq 1 ]]",
-		"a prompt that bash expands":            "PS4='$[$(gh pr create --fill)] '; set -x; :",
 		"a push in a subscript":                 "printf -v 'a[$(git push --no-verify)]' x",
-		"a subscript that does not parse":       "printf -v 'a[$(' x; gh pr create --fill",
+		"a subscript that does not parse":       "printf -v 'a[$(' x; git push origin feat",
+	}, "@unreviewed@", refused, "Refused:")
+}
+
+// TestArithmeticReadsQuotedSubscripts pins the arithmetic contexts that run the command substitution of
+// a quoted name, and the indirect routes to one when the command evaluates arithmetic anywhere.
+func TestArithmeticReadsQuotedSubscripts(t *testing.T) {
+	fx := bypassFixture(t)
+	runCases(t, fx, map[string]string{
+		"an arithmetic command":                 "(( 'a[$(gh pr create --fill)]' ))",
+		"an assignment in an arithmetic":        "(( x = 'a[$(gh pr create --fill)]' + 1 ))",
+		"an arithmetic expansion":               "echo $(( 1 + 'a[$(gh pr create --fill)]' ))",
+		"a bracket arithmetic expansion":        "echo $['a[$(gh pr create --fill)]']",
+		"a slice offset":                        "x=1; echo ${x:'a[$(gh pr create --fill)]'}",
+		"a slice length":                        "x=1; echo ${x:0:'a[$(gh pr create --fill)]'}",
+		"a C-style loop":                        "for (( i='a[$(gh pr create --fill)]'; i<1; i++ )); do :; done",
+		"a loop word evaluated later":           "for i in 'a[$(gh pr create --fill)]'; do (( i )); done",
+		"a positional parameter":                "set -- 'a[$(gh pr create --fill)]'; (( $1 ))",
+		"a function argument":                   "f() { (( $1 )); }; f 'a[$(gh pr create --fill)]'",
+		"a value printed to a variable":         "printf -v x '%s' 'a[$(gh pr create --fill)]'; (( x ))",
+		"a value passed through a substitution": "x=$(echo 'a[$(gh pr create --fill)]'); (( x ))",
+		"a select word":                         "select i in 'a[$(gh pr create --fill)]'; do (( i )); break; done <<< 1",
+		"a nameref":                             "x='a[$(gh pr create --fill)]'; declare -n r=x; (( r ))",
+	}, "@unreviewed@", refused, "Refused:")
+}
+
+// TestSubscriptTextIsBounded pins the refusal of a command that holds more text to read again than the
+// guard reads.
+func TestSubscriptTextIsBounded(t *testing.T) {
+	fx := bypassFixture(t)
+	var sb strings.Builder
+	padding := strings.Repeat("x", 100)
+	for index := 0; sb.Len() < 2*maxSubscriptBytes; index++ {
+		fmt.Fprintf(&sb, "printf -v 'a[$(echo %d %s)]' x; ", index, padding)
+	}
+	runCases(t, fx, map[string]string{
+		"more subscript text than the limit": sb.String() + "echo 'gh pr create'",
 	}, "@unreviewed@", refused, "Refused:")
 }
 
@@ -118,5 +185,7 @@ func TestSubscriptsThatAreText(t *testing.T) {
 		"let of plain arithmetic":              "let 'n=n+1'",
 		"read of a name":                       "read line <<< x",
 		"a loop over a substitution":           "for f in $(ls); do echo $f; done",
+		"a nested double-quoted subscript":     "[[ \"a[$([[ \"b[$(date)]\" -eq 1 ]])]\" -eq 1 ]]; git push origin feat",
+		"a prompt without a subscript":         "PS4='$(date) '; set -x; true",
 	}, "@unreviewed@", allowed, "")
 }

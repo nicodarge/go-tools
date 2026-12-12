@@ -2,6 +2,7 @@ package prreviewguard
 
 import (
 	"fmt"
+	"runtime"
 	"strings"
 	"time"
 
@@ -12,6 +13,7 @@ const (
 	maxSteps   = 400000
 	maxDepth   = 64
 	maxEntries = 128
+	maxHeap    = 1 << 30
 )
 
 // unreadable is the panic value of a command the guard cannot resolve: a refusal, not a crash.
@@ -103,6 +105,10 @@ type analysis struct {
 	known             map[string]string
 	parents           map[syntax.Node]syntax.Node
 	census            *census
+	subscripted       map[subscriptKey]bool
+	subscriptBytes    int
+	evaluator         bool
+	globRunes         map[rune]bool
 }
 
 func entryKey(h *hit, cwd string, known bool) string {
@@ -215,11 +221,34 @@ func parseShell(text string, deadline time.Time) (*syntax.File, error) {
 	if nesting(text) > maxNesting {
 		return nil, fmt.Errorf("more than %d brackets are open at once", maxNesting)
 	}
+	return parseBefore(deadline, func() (*syntax.File, error) {
+		file, err := syntax.NewParser(syntax.Variant(syntax.LangBash)).Parse(strings.NewReader(text), "")
+		if err == nil {
+			err = misreadHeredoc(file, text)
+		}
+		return file, err
+	})
+}
+
+// parseDocument parses text the way a here-document body is: the text of a word whose quotes are literal
+// and whose expansions are read, as bash reads the subscript of a name once the word is expanded.
+func parseDocument(text string, deadline time.Time) (*syntax.Word, error) {
+	if nesting(text) > maxNesting {
+		return nil, fmt.Errorf("more than %d brackets are open at once", maxNesting)
+	}
+	return parseBefore(deadline, func() (*syntax.Word, error) {
+		return syntax.NewParser(syntax.Variant(syntax.LangBash)).Document(strings.NewReader(text))
+	})
+}
+
+// parseBefore runs parse and gives up on it at the deadline.
+func parseBefore[T any](deadline time.Time, parse func() (T, error)) (T, error) {
+	var none T
 	if !time.Now().Before(deadline) {
 		giveUp("%s", errDeadline)
 	}
 	type parsed struct {
-		file *syntax.File
+		tree T
 		err  error
 	}
 	done := make(chan parsed, 1)
@@ -229,21 +258,18 @@ func parseShell(text string, deadline time.Time) (*syntax.File, error) {
 				done <- parsed{err: fmt.Errorf("the parser failed (%v)", recovered)}
 			}
 		}()
-		file, err := syntax.NewParser(syntax.Variant(syntax.LangBash)).Parse(strings.NewReader(text), "")
-		if err == nil {
-			err = misreadHeredoc(file, text)
-		}
-		done <- parsed{file, err}
+		tree, err := parse()
+		done <- parsed{tree, err}
 	}()
 	timer := time.NewTimer(time.Until(deadline))
 	defer timer.Stop()
 	select {
 	case result := <-done:
-		return result.file, result.err
+		return result.tree, result.err
 	case <-timer.C:
 		giveUp("%s", errDeadline)
 	}
-	return nil, nil
+	return none, nil
 }
 
 func (a *analysis) parse(text string) *syntax.File {
@@ -261,6 +287,13 @@ func (k *walker) tick() {
 	}
 	if k.a.steps%256 == 0 && time.Now().After(k.a.deadline) {
 		giveUp("%s", errDeadline)
+	}
+	if k.a.steps%4096 == 0 {
+		var memory runtime.MemStats
+		runtime.ReadMemStats(&memory)
+		if memory.HeapAlloc > maxHeap {
+			giveUp("the command takes too much memory to read")
+		}
 	}
 }
 
@@ -612,7 +645,7 @@ func (k *walker) decl(c *syntax.DeclClause, st *state) {
 		case arg.Name == nil:
 			word := k.word(arg.Value)
 			if evaluatesDeclared[c.Variant.Value] && strings.Contains(word, "=") {
-				k.subscript(k.a.value(word), false, st)
+				k.subscript(k.a.opaque(word), false, st)
 			}
 			if name, value, ok := splitAssignment(word); ok {
 				// the parser keeps a quoted `NAME=value` as a plain word, but the shell assigns it.
