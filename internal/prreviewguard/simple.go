@@ -82,6 +82,7 @@ func (k *walker) simple(words []string, env *envFx, st *state, s *syntax.Stmt) b
 	case "eval":
 		for _, w := range words[1:] {
 			if hasDyn(w) {
+				k.lostDirectory(st, env)
 				k.unreadScript(st)
 			}
 		}
@@ -89,6 +90,7 @@ func (k *walker) simple(words []string, env *envFx, st *state, s *syntax.Stmt) b
 		k.eval(words, env, st)
 		return false
 	case "source", ".":
+		k.lostDirectory(st, env)
 		k.unreadScript(st)
 		k.hiddenCall(st, env)
 		if len(words) > 1 && (k.procSubstitution(words[1]) || (stdinLike(words[1]) && st.piped && !hasStdinRedirect(s))) {

@@ -158,9 +158,8 @@ func (k *walker) hide(reason string, st *state, env *envFx) {
 	}
 }
 
-// hiddenCall adds the bypass hit of a command that runs while what git or gh runs is hidden, in the
-// directory it runs in; a git command adds it itself, with the directory its -C and --git-dir leave.
-func (k *walker) hiddenCall(st *state, env *envFx) {
+// hiddenAt is the reason the state is hidden for a command, or "".
+func (k *walker) hiddenAt(st *state, env *envFx) string {
 	reason := env.hidden
 	if reason == "" {
 		reason = st.hidden
@@ -168,7 +167,22 @@ func (k *walker) hiddenCall(st *state, env *envFx) {
 	if reason == "" {
 		reason = k.a.textFallback()
 	}
-	if reason != "" {
+	return reason
+}
+
+// lostDirectory leaves the calls after a script the walk does not follow at a directory that is not
+// known while the state is already hidden (before the script's own text hides it): the script may have
+// changed the directory or the repository.
+func (k *walker) lostDirectory(st *state, env *envFx) {
+	if k.hiddenAt(st, env) != "" {
+		st.cwdKnown = false
+	}
+}
+
+// hiddenCall adds the bypass hit of a command that runs while what git or gh runs is hidden, in the
+// directory it runs in; a git command adds it itself, with the directory its -C and --git-dir leave.
+func (k *walker) hiddenCall(st *state, env *envFx) {
+	if reason := k.hiddenAt(st, env); reason != "" {
 		k.a.add(&hit{action: actionBypass, argv: []string{"hidden"}, ours: k.a.ourMentioned, reason: reason}, st.cwd, st.cwdKnown && !st.gitDir && !env.gitDir)
 	}
 }
