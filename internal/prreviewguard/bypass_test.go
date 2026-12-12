@@ -1399,3 +1399,94 @@ func TestEverySubscriptThatTheShellEvaluatesIsRead(t *testing.T) {
 		"an integer in a word":   "echo integer HOME=1; git push origin feat",
 	}, "@unreviewed@", allowed, "")
 }
+
+// TestABuiltinBehindAWrapperIsStillThatBuiltin pins that `builtin` and `command`, with their literal
+// options, run the builtin that follows them: its effect on the directory, the home and the trap is read
+// as without them, and a run-time or glob word, or an option that prints, keeps the call as it was.
+func TestABuiltinBehindAWrapperIsStillThatBuiltin(t *testing.T) {
+	fx := bypassFixture(t)
+	runCases(t, fx, map[string]string{
+		"command .":         "printf \"trap '%s' EXIT\\n\" 'git push origin feat' > t.sh; command . ./t.sh; HOME=@tmp@",
+		"builtin source":    "printf \"trap '%s' EXIT\\n\" 'git push origin feat' > t.sh; builtin source ./t.sh; HOME=@tmp@",
+		"command builtin .": "printf \"trap '%s' EXIT\\n\" 'git push origin feat' > t.sh; command builtin . ./t.sh; HOME=@tmp@",
+		"command -p .":      "printf \"trap '%s' EXIT\\n\" 'git push origin feat' > t.sh; command -p . ./t.sh; HOME=@tmp@",
+		"command -- .":      "printf \"trap '%s' EXIT\\n\" 'git push origin feat' > t.sh; command -- . ./t.sh; HOME=@tmp@",
+		"builtin -- .":      "printf \"trap '%s' EXIT\\n\" 'git push origin feat' > t.sh; builtin -- . ./t.sh; HOME=@tmp@",
+		"command command .": "printf \"trap '%s' EXIT\\n\" 'git push origin feat' > t.sh; command command . ./t.sh; HOME=@tmp@",
+		"command source":    "printf \"trap '%s' EXIT\\n\" 'git push origin feat' > t.sh; command source ./t.sh; HOME=@tmp@",
+	}, "@plain@", refused, "")
+	runCases(t, fx, map[string]string{
+		"command eval":          "command eval \"HOME=@tmp@\"; git push origin feat",
+		"builtin eval":          "builtin eval \"HOME=@tmp@\"; git push origin feat",
+		"command unset":         "command unset HOME; git push origin feat",
+		"builtin unset":         "builtin unset HOME; git push origin feat",
+		"command read":          "command read HOME <<< x; git push origin feat",
+		"builtin printf -v":     "builtin printf -v HOME x; git push origin feat",
+		"builtin let":           "builtin let HOME=1; git push origin feat",
+		"builtin let, quoted":   "builtin let \"HOME=1\"; git push origin feat",
+		"builtin mapfile":       "builtin mapfile HOME <<< x; git push origin feat",
+		"builtin getopts":       "builtin getopts a: HOME -a x; git push origin feat",
+		"command command unset": "command command unset HOME; git push origin feat",
+		"a sourced file sets":   "printf 'HOME=@tmp@\\n' > t.sh; command . ./t.sh; git push origin feat",
+	}, "@unreviewed@", refused, "")
+	runCases(t, fx, map[string]string{
+		"command cd leaves the clone": "command cd @tmp@; HOME=@tmp@; git push origin feat",
+		"builtin cd leaves the clone": "builtin cd @tmp@; HOME=@tmp@; git push origin feat",
+	}, "@unreviewed@", allowed, "")
+	runCases(t, fx, map[string]string{
+		"command -v trap": "command -v trap; HOME=@tmp@ git status; git push origin feat",
+		"command -V trap": "command -V trap; HOME=@tmp@ git status; git push origin feat",
+	}, "@plain@", allowed, "")
+	runCases(t, fx, map[string]string{
+		"a run-time word after builtin": "X=eval; builtin $X cd @unreviewed@; HOME=@tmp@; git push origin feat",
+	}, "@plain@", refused, "")
+}
+
+// TestAnArithmeticWordThatWritesTheHomeIsRead pins the words of `let`, the tests of `[` and `test`, the
+// values of integer variables and the arithmetic contexts that evaluate a text as an assignment.
+func TestAnArithmeticWordThatWritesTheHomeIsRead(t *testing.T) {
+	fx := bypassFixture(t)
+	runCases(t, fx, map[string]string{
+		"a subscript in a let":          "x=HOME; let 'a[$x=1]=1'; git push origin feat",
+		"a subscript, escaped":          "x=HOME; let \"a[\\$x=1]=1\"; git push origin feat",
+		"an integer subscript":          "x=HOME; declare -i y; y='a[$x=1]'; git push origin feat",
+		"an integer subscript, escaped": "x=HOME; declare -i y=a[\\$x=1]; git push origin feat",
+		"a name in pieces":              "let HO'ME=1'; git push origin feat",
+		"a name in two pieces":          "let 'HO''ME=1'; git push origin feat",
+		"a -v test, quoted":             "[ -v 'a[HOME=1]' ]; git push origin feat",
+		"a -v test":                     "[ -v a[HOME=1] ]; git push origin feat",
+		"a test -v":                     "test -v a[HOME=1]; git push origin feat",
+		"a test -R":                     "test -R 'a[HOME=1]'; git push origin feat",
+		"a -v test, run-time":           "x=HOME; [ -v \"a[$x=1]\" ]; git push origin feat",
+		"read into an integer":          "declare -i x; read x <<< HOME=1; git push origin feat",
+		"printf -v an integer":          "declare -i x; printf -v x HOME=1; git push origin feat",
+		"mapfile an integer":            "declare -i x; mapfile x <<< HOME=1; git push origin feat",
+		"for an integer":                "declare -i x; for x in HOME=1; do :; done; git push origin feat",
+		"a default of an integer":       "declare -i x; : ${x:=HOME=1}; git push origin feat",
+		"a text in an arithmetic":       "x='HOME=1'; ((x)); git push origin feat",
+		"a text in an expansion":        "x='HOME=1'; echo $((x)); git push origin feat",
+		"a text in a bracket expansion": "x='HOME=1'; echo $[x]; git push origin feat",
+		"a text in a let":               "x='HOME=1'; let x; git push origin feat",
+		"a text in a test":              "x='HOME=1'; [[ $x -eq 1 ]]; git push origin feat",
+		"a text as an index":            "x='HOME=1'; a[x]=1; git push origin feat",
+		"a text as an index, read":      "x='HOME=1'; echo ${a[x]}; git push origin feat",
+		"a text in an array literal":    "x='HOME=1'; a=([x]=1); git push origin feat",
+		"a text through an indirection": "x='a[HOME=1]'; echo ${!x}; git push origin feat",
+		"a text in pieces":              "x=HOME; y='=1'; z=$x$y; ((z)); git push origin feat",
+		"a file that writes the home":   "printf 'HOME=@tmp@\\n' > t.sh; . ./t.sh; git push origin feat",
+		"a sourced file, spelt":         "printf 'HOME=@tmp@\\n' > t.sh; source ./t.sh; git push origin feat",
+		"a shell run on a file":         "printf 'HOME=@tmp@\\n' > t.sh; bash t.sh; git push origin feat",
+	}, "@unreviewed@", refused, "")
+	runCases(t, fx, map[string]string{
+		"a -v test of the home":    "[ -v HOME ]; git push origin feat",
+		"a test -v of another":     "test -v a[0]; git push origin feat",
+		"a -v test of a read":      "[ -v a[$i] ]; git push origin feat",
+		"a let, a read subscript":  "let 'a[i]=$x'; git push origin feat",
+		"a counter":                "x=1; ((x)); echo $((x)); git push origin feat",
+		"a let counter":            "let n=n+1; git push origin feat",
+		"the name of the home":     "x=HOME; ((x)); git push origin feat",
+		"a file that writes none":  "printf 'x\\n' > t.sh; . ./t.sh; git push origin feat",
+		"a text of another name":   "x='NOME=1'; ((x)); git push origin feat",
+		"an equality in a message": "git commit -m 'HOME=1 is a name'; git push origin feat",
+	}, "@unreviewed@", allowed, "")
+}

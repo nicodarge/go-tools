@@ -98,6 +98,8 @@ type analysis struct {
 	callMentioned     bool
 	trapMentioned     bool
 	trapUnread        bool
+	homeWriteText     bool
+	arithmeticText    bool
 	trapText          bool
 	integerMentioned  bool
 	namerefs          map[string]bool
@@ -351,6 +353,13 @@ func (k *walker) subs(node syntax.Node, st *state) {
 			}
 		case *syntax.ArithmExp, *syntax.ArithmCmd, *syntax.LetClause, *syntax.CStyleLoop:
 			k.arithmeticHome(n, st)
+			if clause, ok := n.(*syntax.LetClause); ok {
+				for _, expr := range clause.Exprs {
+					if w, ok := expr.(*syntax.Word); ok {
+						k.arithmeticWord(k.word(w), st, true)
+					}
+				}
+			}
 		case *syntax.Stmt:
 			return false
 		}

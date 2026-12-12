@@ -245,8 +245,13 @@ func (k *walker) hiddenAssign(name string, appended bool, value string, w *synta
 	if k.a.namerefs[name] && (hasDyn(value) || namedHome(k.a.raw(value))) {
 		k.homeUnseen("HOME", st, env)
 	}
-	if k.a.integerMentioned && arithmeticWrite.MatchString(k.a.raw(value)) {
-		k.homeUnseen("HOME", st, env)
+	if k.a.integerMentioned || k.a.arithmeticText {
+		if arithmeticWrite.MatchString(k.a.raw(value)) {
+			k.homeUnseen("HOME", st, env)
+		}
+	}
+	if k.a.integerMentioned {
+		k.arithmeticWord(value, st, false)
 	}
 	switch {
 	case (appended || (commandVars[name] && k.holdsOwn(name, value))) && (commandVars[name] || configPairVar.MatchString(name)):
@@ -298,12 +303,89 @@ func runsTrap(words []string) bool {
 		case "builtin", "command":
 			for position+1 < len(words) && strings.HasPrefix(words[position+1], "-") {
 				position++
+				if words[position] == "-v" || words[position] == "-V" {
+					return false
+				}
 			}
 		default:
 			return false
 		}
 	}
 	return false
+}
+
+// unwrapBuiltins drops the `builtin` and `command` in front of a builtin that simple reads, with their
+// literal options `-p` and `--`, so that it is read as the shell runs it. A run-time or glob word, any
+// other option (`-v` and `-V` print), another command or nothing after them leaves the call as it is, on
+// the wrapper path.
+func unwrapBuiltins(words []string) []string {
+	position := 0
+	for position < len(words) && (words[position] == "builtin" || words[position] == "command") {
+		position++
+		for position < len(words) && (words[position] == "-p" || words[position] == "--") {
+			position++
+		}
+		if position >= len(words) || strings.HasPrefix(words[position], "-") || hasDyn(words[position]) || strings.ContainsAny(words[position], "*?[{~") {
+			return words
+		}
+	}
+	if !shellBuiltins[words[position]] {
+		return words
+	}
+	return words[position:]
+}
+
+// shellBuiltins are the builtins that simple reads for what they change in the shell (`builtin cd`, `command
+// source`): a command behind `builtin` or `command` that is not one stays on the wrapper path.
+var shellBuiltins = setOf("cd", "pushd", "popd", "unset", "read", "mapfile", "readarray", "getopts", "printf", "set", "shopt", "alias", "trap", "eval", "source", ".", "let")
+
+// arithmeticContext is a command that holds an arithmetic evaluation or an indirection, where a text such
+// as `HOME=1` in a value is evaluated as an assignment: `((`, `$((`, `$[`, `let`, a comparison operator, a
+// subscript, an integer variable, `${!x}`.
+var arithmeticContext = regexp.MustCompile(`\(\(|\(\s*\[|\$\[|\blet\b|\s-(?:eq|ne|lt|le|gt|ge)\s|[A-Za-z0-9_\]]\[|\$\{!|(?m:^|[;&|({])\s*integer\b|\b(?:declare|typeset|local)\s+(?:-[A-Za-z]+\s+)*-[A-Za-z]*i`)
+
+// unreadScript notes a script the walk cannot read (a file sourced or run by a shell, an eval of a
+// run-time word): it may set a trap, and, in a command that spells a push or a pull request open and a
+// write of HOME in its text, it may be the file that writes it.
+func (k *walker) unreadScript(st *state, env *envFx) {
+	k.a.trapUnread = true
+	if k.a.homeWriteText {
+		k.homeUnseen("HOME", st, env)
+	}
+}
+
+// arithmeticWord reads a resolved word the shell evaluates as arithmetic (a word of `let`, the value of an
+// integer variable): with names, a bare HOME or XDG_CONFIG_HOME in it may be assigned; always, an
+// expansion that forms the name of what it assigns and a subscript that does.
+func (k *walker) arithmeticWord(word string, st *state, names bool) {
+	if names {
+		for _, name := range arithmeticName.FindAllString(word, -1) {
+			k.homeUnseen(name, st, nil)
+		}
+	}
+	marked := strings.Map(func(r rune) rune {
+		if isDynRune(r) {
+			return 1
+		}
+		return r
+	}, word)
+	if runTimeName.MatchString(marked) {
+		k.homeUnseen("HOME", st, nil)
+	}
+	if index := strings.IndexByte(word, '['); index >= 0 {
+		k.subscriptHome(word[index:], st, nil)
+	}
+}
+
+// testedOperands reads the operand of `-v` and `-R` in `[` and `test`: its subscript is evaluated.
+func (k *walker) testedOperands(words []string, st *state) {
+	for position := 1; position+1 < len(words); position++ {
+		if words[position] == "-v" || words[position] == "-R" {
+			if index := strings.IndexByte(words[position+1], '['); index > 0 {
+				k.subscriptHome(words[position+1][index:], st, nil)
+			}
+		}
+	}
 }
 
 // trapped adds, at the end of the command, the hit of a hidden state a trap or PROMPT_COMMAND may run
@@ -384,16 +466,6 @@ var (
 	integerDecl     = regexp.MustCompile(`\b(?:declare|typeset|local)\s+(?:-[A-Za-z]+\s+)*-[A-Za-z]*i|(?m:^|[;&|({])\s*integer\b`)
 	arithmeticWrite = regexp.MustCompile(`(?:(?:\+\+|--)\s*(?:HOME|XDG_CONFIG_HOME)\b|\b(?:HOME|XDG_CONFIG_HOME)(?:\[[^\]]*\])?\s*(?:\+\+|--|(?:[-+*/%&|^]|<<|>>)?=(?:[^=]|$)))`)
 )
-
-// firstOperand is the first word that is not an option.
-func firstOperand(words []string) string {
-	for _, w := range words {
-		if !strings.HasPrefix(w, "-") {
-			return w
-		}
-	}
-	return ""
-}
 
 // namerefHome hides the hooks of a push when `declare -n r=HOME` makes a name of the variable that a later
 // assignment may write.

@@ -266,8 +266,13 @@ func (r *runner) analyze(command, sessionCwd string) (entries []entry, reason st
 	a.callMentioned = wordPush.MatchString(spelled) || wordSendPack.MatchString(spelled) || mentionsOpening(spelled)
 	a.ourMentioned = a.ghRepoMentioned || strings.Contains(strings.ToLower(spelled), "nicodarge")
 	a.trapText = trapWord.MatchString(spelled)
+	a.homeWriteText = arithmeticWrite.MatchString(spelled)
 	a.integerMentioned = integerDecl.MatchString(spelled)
 	st := state{cwd: sessionCwd, cwdKnown: true}
+	a.arithmeticText = arithmeticContext.MatchString(spelled)
+	if a.callMentioned && a.homeWriteText && a.arithmeticText {
+		root.homeUnseen("HOME", &st, nil)
+	}
 	root.stmtList(file.Stmts, &st)
 	root.trapped()
 	return a.entries, "", false

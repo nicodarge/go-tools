@@ -13,17 +13,27 @@ func (k *walker) simple(words []string, env *envFx, st *state, s *syntax.Stmt) b
 		env.noteWord(words[0])
 		return k.simple(words[1:], env, st, s)
 	}
+	wrapped := words
+	words = unwrapBuiltins(words)
 	first := baseName(words[0])
-	if runsTrap(words) {
+	if runsTrap(wrapped) {
 		k.a.trapMentioned = true
 	}
-	if def, ok := k.a.funcs[words[0]]; ok {
+	if def, ok := k.a.funcs[wrapped[0]]; ok {
 		k.callFunc(def, st)
 	}
-	if text, ok := k.a.aliases[words[0]]; ok && !k.a.expanding[words[0]] {
-		k.expandAlias(words[0], text, words[1:], env, st)
+	if text, ok := k.a.aliases[wrapped[0]]; ok && !k.a.expanding[wrapped[0]] {
+		k.expandAlias(wrapped[0], text, wrapped[1:], env, st)
+	}
+	if first == "[" || first == "test" {
+		k.testedOperands(words, st)
 	}
 	switch first {
+	case "let":
+		for _, w := range words[1:] {
+			k.arithmeticWord(w, st, true)
+		}
+		return false
 	case "cd", "pushd":
 		return k.changeDir(words[1:], st)
 	case "popd":
@@ -70,17 +80,17 @@ func (k *walker) simple(words []string, env *envFx, st *state, s *syntax.Stmt) b
 		k.trap(words[1:], env, st)
 		return true
 	case "eval":
-		k.hiddenCall(st, env)
 		for _, w := range words[1:] {
 			if hasDyn(w) {
-				k.a.trapUnread = true
+				k.unreadScript(st, env)
 			}
 		}
+		k.hiddenCall(st, env)
 		k.eval(words, env, st)
 		return false
 	case "source", ".":
+		k.unreadScript(st, env)
 		k.hiddenCall(st, env)
-		k.a.trapUnread = true
 		if len(words) > 1 && (k.procSubstitution(words[1]) || (stdinLike(words[1]) && st.piped && !hasStdinRedirect(s))) {
 			giveUp("source of a script it reads from a pipe or a process substitution")
 		}
@@ -390,7 +400,8 @@ func (k *walker) shell(words []string, env *envFx, st *state, s *syntax.Stmt) {
 		}
 	}
 	if _, found := shellScript(words); found {
-		k.a.trapUnread = true
+		k.unreadScript(st, env)
+		k.hiddenCall(st, env)
 	}
 	if script, found := shellScript(words); found && k.procSubstitution(script) {
 		giveUp("a shell that runs a script it reads from a process substitution")
