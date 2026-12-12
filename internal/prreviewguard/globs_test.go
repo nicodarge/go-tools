@@ -390,3 +390,34 @@ func TestSubscriptsThatAreText(t *testing.T) {
 		"a prompt without a subscript":         "PS4='$(date) '; set -x; true",
 	}, "@unreviewed@", allowed, "")
 }
+
+// TestNestedAndRunTimeBraceWordsShiftTheSubcommand pins brace words that bash expands to words which take the next word as an option value: a nested brace whose inner pair is not the first, and a part built at run time inside or after the braces.
+func TestNestedAndRunTimeBraceWordsShiftTheSubcommand(t *testing.T) {
+	fx := bypassFixture(t)
+	runCases(t, fx, map[string]string{
+		"brace 1":  "gh -R {a,-R,{,}} y pr create",
+		"brace 2":  "gh -R {a,{-R,{,}}} y pr create",
+		"brace 3":  "gh -R {a,-R,{,}{,}} y pr create",
+		"brace 4":  "git -C {a,-C,{,}} y push --no-verify origin feat",
+		"brace 5":  "git -C {a,-C,{,}} /x push --no-verify origin feat",
+		"brace 6":  "gh -R {a,\"-R\",{,}} y pr create",
+		"brace 7":  "d=' push'; git -C a/{$d,x} --no-verify origin feat",
+		"brace 8":  "d=' pr create'; gh -R a/{$d,x} --fill",
+		"brace 9":  "gh -R a/{$(echo ' pr create'),x} --fill",
+		"brace 10": "d=' push'; git -C a/{x,y}$d --no-verify origin feat",
+		"brace 11": "set -- a push; git -C a/{\"$@\",x} --no-verify origin feat",
+		"brace 12": "d=' push'; git -C ./{$d,x} --no-verify origin feat",
+		"brace 13": "IFS=x; d=axpush; git -C a/{$d,x} --no-verify origin feat",
+		"brace 14": "d=' push'; git -C a/{{$d,y},x} --no-verify origin feat",
+	}, "@unreviewed@", refused, "Refused:")
+	runCases(t, fx, map[string]string{
+		"brace 15":        "git -C a/{x,{y,z}} push origin feat",
+		"brace 16":        "git -C a/{x,y} push origin feat",
+		"brace 17":        "git -C ~/Project/{a,b} push origin feat",
+		"brace 18":        "d=x; git -C \"$d\"/{a,b} push origin feat",
+		"brace 19":        "gh -R a/{x,y} pr list",
+		"brace relaxed 1": "git push origin feat-{a,b}",
+		"brace relaxed 2": "git -c user.name={a,b} status",
+		"brace relaxed 3": "gh --repo={a,-R} y pr create",
+	}, "@unreviewed@", allowed, "")
+}

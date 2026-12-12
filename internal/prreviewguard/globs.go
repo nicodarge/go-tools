@@ -126,12 +126,7 @@ func lastBracketClose(w *syntax.Word) (part, offset int) {
 // follows it.
 func (k *walker) globWord(w *syntax.Word) string {
 	if text, ok := k.braceWord(w, false); ok {
-		for _, r := range text {
-			if k.a.globRunes == nil {
-				k.a.globRunes = map[rune]bool{}
-			}
-			k.a.globRunes[r] = true
-		}
+		k.a.register(&k.a.globRunes, text)
 		return text
 	}
 	closePart, closeOffset := lastBracketClose(w)
@@ -139,12 +134,7 @@ func (k *walker) globWord(w *syntax.Word) string {
 	flushRun := func() {
 		if run.Len() > 0 {
 			marker := k.a.addDyn(run.String())
-			if k.a.globRunes == nil {
-				k.a.globRunes = map[rune]bool{}
-			}
-			for _, r := range marker {
-				k.a.globRunes[r] = true
-			}
+			k.a.register(&k.a.globRunes, marker)
 			sb.WriteString(marker)
 			run.Reset()
 		}

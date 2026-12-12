@@ -413,22 +413,32 @@ func (k *walker) braceWord(w *syntax.Word, keepPrefix bool) (string, bool) {
 			text.WriteByte('x')
 		}
 	}
-	found := braceExpansion.FindStringIndex(text.String())
+	flat := text.String()
+	found := braceExpansion.FindStringIndex(flat)
 	if found == nil {
 		return "", false
 	}
+	// a match is the innermost brace pair; the expansion starts at the first unescaped brace before it
+	for position := 0; position < found[0]; position++ {
+		if flat[position] == '\\' {
+			position++
+		} else if flat[position] == '{' {
+			found[0] = position
+			break
+		}
+	}
 	var sb strings.Builder
 	start := int(w.Pos().Offset())
-	if keepPrefix {
-		for index, part := range w.Parts {
-			lit, ok := part.(*syntax.Lit)
-			if !ok || found[0] >= starts[index]+len(lit.Value) {
-				continue
+	opens := len(w.Parts)
+	for index, part := range w.Parts {
+		if lit, ok := part.(*syntax.Lit); ok && found[0] < starts[index]+len(lit.Value) {
+			opens = index
+			if keepPrefix {
+				offset := found[0] - starts[index]
+				k.writeParts(&sb, w.Parts[:index], false)
+				sb.WriteString(unescapeBare(lit.Value[:offset]))
+				start = int(lit.Pos().Offset()) + offset
 			}
-			offset := found[0] - starts[index]
-			k.writeParts(&sb, w.Parts[:index], false)
-			sb.WriteString(unescapeBare(lit.Value[:offset]))
-			start = int(lit.Pos().Offset()) + offset
 			break
 		}
 	}
@@ -437,14 +447,42 @@ func (k *walker) braceWord(w *syntax.Word, keepPrefix bool) (string, bool) {
 		raw = k.src[start:end]
 	}
 	marker := k.a.addDyn(raw)
-	if k.a.braced == nil {
-		k.a.braced = map[rune]bool{}
+	k.a.register(&k.a.braced, marker)
+	sb.WriteString(marker)
+	if keepPrefix && expandsAtRunTime(w.Parts[min(opens, len(w.Parts)):]) {
+		// the braced marker stands for several words, so the slash rule treats the text after it as
+		// unreadable; a part built at run time inside or after the braces must keep it open
+		sb.WriteString(k.a.addDyn(raw))
+	}
+	return sb.String(), true
+}
+
+// register notes each rune of a marker in the set of markers that stand for several words.
+func (a *analysis) register(set *map[rune]bool, marker string) {
+	if *set == nil {
+		*set = map[rune]bool{}
 	}
 	for _, r := range marker {
-		k.a.braced[r] = true
+		(*set)[r] = true
 	}
-	sb.WriteString(marker)
-	return sb.String(), true
+}
+
+// expandsAtRunTime is true when a part is an expansion or a substitution outside quotes, or a quoted
+// expansion that spreads into several words or none.
+func expandsAtRunTime(parts []syntax.WordPart) bool {
+	for _, part := range parts {
+		switch p := part.(type) {
+		case *syntax.ParamExp, *syntax.CmdSubst, *syntax.ArithmExp, *syntax.ProcSubst:
+			return true
+		case *syntax.DblQuoted:
+			for _, inner := range p.Parts {
+				if exp, ok := inner.(*syntax.ParamExp); ok && spreadsAtEmpty(exp) {
+					return true
+				}
+			}
+		}
+	}
+	return false
 }
 
 func (k *walker) word(w *syntax.Word) string {
