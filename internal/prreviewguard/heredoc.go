@@ -252,6 +252,9 @@ func namesBuiltinThatSwaps(words []string) bool {
 			if strings.HasPrefix(word, "-v") {
 				return true
 			}
+			if !strings.HasPrefix(word, "-") || word == "--" {
+				break
+			}
 		}
 	case "read", "getopts", "let", "local", "readonly", "declare", "typeset":
 		return namesAVariableThatSwaps(words[1:])

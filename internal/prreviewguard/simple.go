@@ -1,6 +1,8 @@
 package prreviewguard
 
 import (
+	"path/filepath"
+	"regexp"
 	"strings"
 	"unicode/utf8"
 
@@ -15,7 +17,7 @@ func (k *walker) simple(words []string, env *envFx, st *state, s *syntax.Stmt) b
 	}
 	first := baseName(words[0])
 	k.noteCommandWrites(words, st, s)
-	k.noteUse(words, st)
+	k.noteUse(words, env, st)
 	if def, ok := k.a.funcs[words[0]]; ok {
 		k.callFunc(def, st)
 	}
@@ -284,7 +286,7 @@ func carryBack(before, inner state, st *state) {
 
 // stdinLike is true for a shell script argument that names the shell's own standard input.
 func stdinLike(script string) bool {
-	return script == "-" || script == "/dev/stdin" || strings.HasPrefix(script, "/dev/fd/") || strings.HasPrefix(script, "/proc/")
+	return script == "-" || script == "/dev/stdin" || strings.HasPrefix(script, "/dev/fd/") || (strings.HasPrefix(script, "/proc/") && !unknownDirectory.MatchString(filepath.Clean(script)))
 }
 
 // shellScript is the script file a shell is given after its options; found is false when it reads its
@@ -371,7 +373,28 @@ func (k *walker) procSubstitution(word string) bool {
 	return hasDyn(word) && strings.HasPrefix(k.a.raw(word), "<(")
 }
 
+// shellNoExec is true for a shell given -n, which reads its script and runs none of it.
+func shellNoExec(words []string) bool {
+	valueOptions := setOf("-o", "+o", "-O", "+O", "--rcfile", "--init-file")
+	for position := 1; position < len(words); position++ {
+		switch word := words[position]; {
+		case word == "--" || !strings.HasPrefix(word, "-") && !strings.HasPrefix(word, "+"):
+			return false
+		case valueOptions[word]:
+			position++
+		case shortOptions.MatchString(word) && strings.Contains(word, "n") && word[0] == '-':
+			return true
+		}
+	}
+	return false
+}
+
+var shortOptions = regexp.MustCompile(`^[-+][A-Za-z]+$`)
+
 func (k *walker) shell(words []string, env *envFx, st *state, s *syntax.Stmt) {
+	if shellNoExec(words) {
+		return
+	}
 	k.noteStartFiles(words, env, st)
 	for position := 1; position < len(words); position++ {
 		if shellCFlag.MatchString(words[position]) {

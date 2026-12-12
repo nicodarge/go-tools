@@ -6,6 +6,7 @@ import (
 	"regexp"
 	"slices"
 	"strings"
+	"unicode/utf8"
 
 	"mvdan.cc/sh/v3/syntax"
 )
@@ -31,12 +32,14 @@ const (
 const anyPath = string(rune(dynBase))
 
 var (
-	echoFlags     = regexp.MustCompile(`^-[neE]+$`)
-	dynPathTokens = regexp.MustCompile("[\\s\"'$()<>;&|`]+")
-	sedInPlace    = regexp.MustCompile(`^-[A-Za-z]*i|^--in-place`)
-	perlInPlace   = regexp.MustCompile(`^-[nplasSTtuUvwWx0-9]*i`)
-	sedWrites     = regexp.MustCompile(`(?:^|[;{}\s0-9$])w\s+\S|[/|#,:][gpiIeEmM0-9]*w[^/|#,:]*$`)
-	cluster       = regexp.MustCompile(`^-[A-Za-z]+$`)
+	echoFlags        = regexp.MustCompile(`^-[neE]+$`)
+	dynPathTokens    = regexp.MustCompile("[\\s\"'$()<>;&|`]+")
+	decimal          = regexp.MustCompile(`^(?:0|-?[1-9][0-9]*)$`)
+	unknownDirectory = regexp.MustCompile(`^/proc/[^/]*/(?:cwd|root)(?:/|$)`)
+	sedInPlace       = regexp.MustCompile(`^-[A-Za-z]*i|^--in-place`)
+	perlInPlace      = regexp.MustCompile(`^-[nplasSTtuUvwWx0-9]*i`)
+	sedWrites        = regexp.MustCompile(`(?:^|[;{}\s0-9$])w\s+\S|[/|#,:][gpiIeEmM0-9]*w[^/|#,:]*$`)
+	cluster          = regexp.MustCompile(`^-[A-Za-z]+$`)
 )
 
 // writerNames are the commands whose operands may be written files.
@@ -113,6 +116,17 @@ func (a *analysis) noteLink(link fileLink) {
 	a.generation++
 }
 
+// under maps a path that is inside the directory from to the same place inside the directory to, for a
+// directory that is moved, copied or linked.
+func under(from, to, path fileWrite) (fileWrite, bool) {
+	inside, insideKnown := resolveFile(path.path, path.cwd, path.cwdKnown)
+	root, rootKnown := resolveFile(from.path, from.cwd, from.cwdKnown)
+	if !insideKnown || !rootKnown || !strings.HasPrefix(inside, root+"/") {
+		return fileWrite{}, false
+	}
+	return fileWrite{path: to.path + "/" + inside[len(root)+1:], cwd: to.cwd, cwdKnown: to.cwdKnown}, true
+}
+
 // copySourceWritten is true when another write may have put the file a copy is made from there.
 func (a *analysis) copySourceWritten(copy *fileWrite) bool {
 	source := &scriptRun{path: copy.copyOf, st: state{cwd: copy.cwd, cwdKnown: copy.cwdKnown}}
@@ -142,6 +156,12 @@ func (a *analysis) reaches(w *fileWrite, run *scriptRun) bool {
 				seen = append(seen, link.source)
 			case couldBeSame(&link.source, at):
 				seen = append(seen, link.target)
+			default:
+				if moved, ok := under(link.target, link.source, seen[index]); ok {
+					seen = append(seen, moved)
+				} else if moved, ok := under(link.source, link.target, seen[index]); ok {
+					seen = append(seen, moved)
+				}
 			}
 		}
 	}
@@ -246,7 +266,9 @@ func (k *walker) noteWrapped(words []string, env *envFx, st *state, s *syntax.St
 			k.noteStartupFile(variable, value, from, env)
 		case strings.HasPrefix(word, "-") || durationWord.MatchString(word) || wrappers[name] || hasDyn(word):
 		case shells[name]:
-			k.noteShellRun(words[index:], env, from, s)
+			if !shellNoExec(words[index:]) {
+				k.noteShellRun(words[index:], env, from, s)
+			}
 			return
 		case name == "source" || word == ".":
 			if operands := withoutDashes(words[index+1:]); len(operands) > 0 {
@@ -258,7 +280,7 @@ func (k *walker) noteWrapped(words []string, env *envFx, st *state, s *syntax.St
 			return
 		case strings.Contains(word, "/"):
 			k.noteRun(word, from, env, false)
-			if !pathOperandWrappers[baseName(words[0])] {
+			if !pathOperandWrappers[baseName(words[0])] && !strings.HasPrefix(words[index-1], "-") {
 				return
 			}
 		case printers[name] || readers[name] || writerNames[name] || name == "git" || name == "gh" || name == "hub":
@@ -279,6 +301,8 @@ func (k *walker) noteDynRuns(raw string, st *state, env *envFx, inPlace bool) {
 
 func resolveFile(path, cwd string, known bool) (string, bool) {
 	switch {
+	case strings.HasPrefix(path, "~") || unknownDirectory.MatchString(filepath.Clean(path)):
+		return "", false
 	case filepath.IsAbs(path):
 		return filepath.Clean(path), true
 	case known:
@@ -305,6 +329,9 @@ func couldBeSame(w *fileWrite, r *scriptRun) bool {
 // settle reads what the writes noted since the last time say a run may hold. st is the state the run
 // changes when it is a source, and nil when the run is settled after the command has been read.
 func (k *walker) settle(run *scriptRun, st *state) {
+	if k.a.collectOnly {
+		return
+	}
 	if run.matched == nil {
 		run.matched = map[int]bool{}
 	}
@@ -325,18 +352,11 @@ func (k *walker) settle(run *scriptRun, st *state) {
 			continue
 		}
 		if !w.known || hasDyn(w.text) {
-			if k.a.scriptsMentioned {
-				giveUp("a file this command writes with a text the hook cannot read is run as a script (%s), and the command mentions "+
-					"opening a pull request or a way around the hooks; write the text out with echo, printf or a here-document, "+
-					"or run the calls without a script file", run.path)
-			}
+			k.judgeSpelled(spelled{opens: k.a.scriptsOpens, bypass: k.a.scriptsBypass}, &run.st, &run.env)
 			continue
 		}
 		if raw := k.a.value(w.text); run.opaque || foreignShebang(raw) {
-			if scriptSpells(raw) {
-				giveUp("a file this command writes and runs with a program of another language than shell (%s) spells a pull request "+
-					"or a way around the hooks; run the calls without a script file", run.path)
-			}
+			k.judgeSpelled(spellsIn(raw), &run.st, &run.env)
 			continue
 		}
 		run.texts = append(run.texts, w.text)
@@ -510,10 +530,11 @@ func echoText(args []string) (string, bool) {
 // printfText is what printf prints for a format of literal text, `%s`, `%b` and `%%` over arguments,
 // with the escapes of the format and of the `%b` operands decoded as bash does.
 func printfText(args []string) (string, bool) {
+	options := true
 	if len(args) > 0 && args[0] == "--" {
-		args = args[1:]
+		args, options = args[1:], false
 	}
-	if len(args) == 0 || hasDyn(args[0]) || strings.HasPrefix(args[0], "-") {
+	if len(args) == 0 || hasDyn(args[0]) || options && strings.HasPrefix(args[0], "-") {
 		return "", false
 	}
 	format, operands := args[0], args[1:]
@@ -546,7 +567,7 @@ func printfText(args []string) (string, bool) {
 		switch format[index] {
 		case '%':
 			pieces = append(pieces, piece{text: "%"})
-		case 's', 'b':
+		case 's', 'b', 'c', 'd':
 			pieces = append(pieces, piece{conversion: format[index]})
 			conversions++
 		default:
@@ -573,6 +594,18 @@ func printfText(args []string) (string, bool) {
 						return "", false
 					}
 					operand = decoded
+				}
+				switch p.conversion {
+				case 'c':
+					first, size := utf8.DecodeRuneInString(operand)
+					if size == 0 || first == utf8.RuneError {
+						return "", false
+					}
+					operand = operand[:size]
+				case 'd':
+					if !decimal.MatchString(operand) {
+						return "", false
+					}
 				}
 				sb.WriteString(operand)
 				used++
@@ -631,7 +664,7 @@ func (k *walker) readerOf(s *syntax.Stmt) readerKind {
 			return readsProgram
 		case shells[name]:
 			return readsShell
-		case inertCommands[name] || readers[name]:
+		case inertCommands[name] || readers[name] || name == "git" || name == "gh" || name == "hub":
 			return readsData
 		}
 		return readsProgram

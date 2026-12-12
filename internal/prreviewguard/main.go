@@ -13,6 +13,7 @@ import (
 	"fmt"
 	"io"
 	"os"
+	"regexp"
 	"strings"
 	"sync/atomic"
 	"time"
@@ -166,12 +167,12 @@ func (r *runner) run(stdin io.Reader, stdout, stderr io.Writer, cwd string, reco
 	if len(command) > maxCommandBytes {
 		return refuse(stderr, fmt.Sprintf("the command is %d bytes, which exceeds the %d bytes the guard reads; split it into smaller commands or write its text to a file.", len(command), maxCommandBytes))
 	}
-	if !mentions(command) {
-		return exitAllowed
-	}
 	sessionCwd, _ := object["cwd"].(string)
 	if sessionCwd == "" || !isDir(sessionCwd) {
 		sessionCwd = cwd
+	}
+	if !mentions(command) && !r.writesSpelledText(command, sessionCwd) {
+		return exitAllowed
 	}
 	if message := r.judge(command, sessionCwd); message != "" {
 		return refuse(stderr, message)
@@ -236,14 +237,22 @@ func (k *walker) heredocMasked(command string, file *syntax.File) string {
 	return string(masked)
 }
 
-// analyze reads the command and returns every pull-request call and push bypass it makes with the
-// directory each runs in; the reason is set instead when the command cannot be resolved.
-func (r *runner) analyze(command, sessionCwd string) (entries []entry, reason string, heredoc bool) {
-	a := &analysis{keys: map[string]bool{}, funcs: map[string]funcDef{}, aliases: map[string]string{},
+// messageArgument is the quoted text of an option that only carries a message, which says what a commit or
+// a pull request is about and runs nothing.
+var messageArgument = regexp.MustCompile(`(?:^|\s)(?:-[a-zA-Z]*m|--message|--title|-t|--body|-b)[\s=](?:'[^']*'|"[^"]*")`)
+
+func (r *runner) newAnalysis(command string) *analysis {
+	return &analysis{keys: map[string]bool{}, funcs: map[string]funcDef{}, aliases: map[string]string{},
 		expanding: map[string]bool{}, known: map[string]string{}, home: r.home(), deadline: r.deadline,
 		ghRepoMentioned: strings.Contains(command, "GH_REPO"),
 		cdpath:          r.getenv("CDPATH") != "" || strings.Contains(command, "CDPATH"),
 		physical:        strings.Contains(command, "SHELLOPTS")}
+}
+
+// analyze reads the command and returns every pull-request call and push bypass it makes with the
+// directory each runs in; the reason is set instead when the command cannot be resolved.
+func (r *runner) analyze(command, sessionCwd string) (entries []entry, reason string, heredoc bool) {
+	a := r.newAnalysis(command)
 	defer func() {
 		if recovered := recover(); recovered != nil {
 			give, ok := recovered.(unreadable)
@@ -262,9 +271,11 @@ func (r *runner) analyze(command, sessionCwd string) (entries []entry, reason st
 	masked := hintText(root.heredocMasked(command, file))
 	a.pushMentioned = pushHint(masked)
 	a.prCreateMentioned = mentionsOpening(masked)
-	a.scriptsMentioned = spellsOpeningOrBypass(masked)
-	for _, printed := range printedVariants(root.heredocMasked(command, file)) {
-		a.scriptsMentioned = a.scriptsMentioned || spellsOpeningOrBypass(hintText(printed))
+	scriptText := messageArgument.ReplaceAllString(root.heredocMasked(command, file), " ")
+	for _, text := range append([]string{scriptText}, printedVariants(scriptText)...) {
+		flat := hintText(text)
+		a.scriptsOpens = a.scriptsOpens || mentionsOpening(flat)
+		a.scriptsBypass = a.scriptsBypass || spellsBypass(flat)
 	}
 	st := state{cwd: sessionCwd, cwdKnown: true}
 	root.stmtList(file.Stmts, &st)

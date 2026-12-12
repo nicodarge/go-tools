@@ -1,18 +1,22 @@
 package prreviewguard
 
 import (
+	"fmt"
 	"path/filepath"
 	"slices"
 	"strings"
 	"unicode/utf8"
+
+	"mvdan.cc/sh/v3/syntax"
 )
 
 // A file that spells a pull request to open or a way around the hooks is a script the guard cannot read
 // as one unless a shell runs it: any other command may run a file (an interpreter, make, npm, a tool
 // that takes a program or a hook as an option), and the list of them is not one the guard can hold. So
-// such a write is refused when any other command of the command may run it, and the commands that are
-// known not to (readers, the commands that only move or change a file, git and gh, which are judged on
-// their own) and the shells (read as the script they run) are the ones that do not count.
+// such a write is judged, as if what it spells were typed there, in the state of every other command of
+// the command that may run it; the commands that are known not to (readers, the commands that only move
+// or change a file, git and gh calls that are plain, which are judged on their own) and the shells (read
+// as the script they run) are the ones that do not count.
 
 const maxUses = 512
 
@@ -27,36 +31,113 @@ const (
 type cmdUse struct {
 	words []string
 	st    state
+	env   envFx
 	name  string
 	kind  useKind
 }
 
-// inertCommands are the commands that cannot run a file given to them as an operand or as an option.
-var inertCommands = setOf("cat", "head", "tail", "less", "more", "tac", "nl", "grep", "egrep", "fgrep", "rg", "ls", "stat",
+// inertCommands are the commands that cannot run a file given to them as an operand or as an option,
+// as long as none of their words is evaluated (see evaluating).
+var inertCommands = setOf("cat", "head", "tail", "more", "tac", "nl", "grep", "egrep", "fgrep", "rg", "ls", "stat",
 	"file", "wc", "diff", "cmp", "sha1sum", "sha256sum", "sha512sum", "md5sum", "cksum", "chmod", "chown", "chgrp", "rm",
 	"rmdir", "mkdir", "touch", "mktemp", "cp", "mv", "ln", "install", "tee", "dd", "curl", "wget", "echo", "printf", "true",
-	"false", ":", "test", "[", "[[", "cd", "pushd", "popd", "pwd", "export", "unset", "set", "shopt", "read", "readonly",
+	"false", ":", "test", "[", "cd", "pushd", "popd", "pwd", "export", "unset", "set", "shopt", "read", "readonly",
 	"local", "declare", "typeset", "let", "sleep", "date", "basename", "dirname", "realpath", "readlink", "which", "type",
-	"git", "gh", "hub", "sed", "cut", "tr", "uniq", "jq", "id", "whoami", "uname", "hostname", "exit", "return", "wait", "kill",
+	"cut", "tr", "uniq", "jq", "id", "whoami", "uname", "hostname", "exit", "return", "wait", "kill",
 	"mkfifo", "sync", "umask", "ulimit", "hash", "trap", "alias", "unalias", "source", ".")
+
+// evaluators are the builtins that evaluate a word they are given as an arithmetic expression or a
+// subscript, which may run a command (`let 'a[$(cmd)]=1'`, `test -v 'a[`cmd`]'`).
+var evaluators = setOf("let", "test", "[", "declare", "typeset", "read", "unset", "export", "set", "local", "readonly", "printf")
 
 // wellKnownRuns are the files that something runs on its own, or that a tool takes as its program.
 var wellKnownRuns = setOf(".bashrc", ".bash_profile", ".bash_login", ".bash_logout", ".profile", ".zshenv", ".zshrc",
-	".zprofile", ".zlogin", ".envrc", ".gitconfig", ".pre-commit-config.yaml", "Makefile", "makefile", "GNUmakefile",
-	"package.json", "conftest.py", "sitecustomize.py", "usercustomize.py", "setup.py", "Rakefile", "justfile", "Justfile",
-	"build.rs", "pom.xml", "git", "gh", "hub")
+	".zprofile", ".zlogin", ".bash_aliases", ".envrc", ".gitconfig", ".gitattributes", ".pre-commit-config.yaml", "Makefile",
+	"makefile", "GNUmakefile", "package.json", "conftest.py", "sitecustomize.py", "usercustomize.py", "setup.py", "Rakefile",
+	"justfile", "Justfile", "build.rs", "pom.xml", "lefthook.yml", "lefthook.yaml", "Taskfile.yml", "Taskfile.yaml", "tox.ini",
+	"git", "gh", "hub")
 
+// gitHooks are the names of the files git runs from a hooks directory.
+var gitHooks = setOf("applypatch-msg", "pre-applypatch", "post-applypatch", "pre-commit", "pre-merge-commit",
+	"prepare-commit-msg", "commit-msg", "post-commit", "pre-rebase", "post-checkout", "post-merge", "pre-push", "pre-receive",
+	"update", "proc-receive", "post-receive", "post-update", "reference-transaction", "push-to-checkout", "pre-auto-gc",
+	"post-rewrite", "sendemail-validate", "fsmonitor-watchman", "p4-changelist", "p4-prepare-changelist", "p4-post-changelist",
+	"p4-pre-submit", "post-index-change")
+
+// wellKnownRun is true for a path that something runs on its own or reads as a program: a file of a
+// hooks directory (by a git hook's name, or any name when part of the path is built at run time), a tool's
+// own configuration, a startup file, a build file.
 func wellKnownRun(path string) bool {
+	slash := filepath.ToSlash(path)
 	clean := filepath.ToSlash(filepath.Clean(path))
+	if strings.HasSuffix(clean, ".sample") {
+		return false
+	}
 	if wellKnownRuns[baseName(clean)] {
 		return true
 	}
-	return strings.HasPrefix(clean, ".git/hooks/") || strings.Contains(clean, "/.git/hooks/") ||
-		strings.HasSuffix(clean, "/.git/config") || clean == ".git/config"
+	parts := strings.Split(clean, "/")
+	for index, part := range parts {
+		switch {
+		case part == ".husky" && index+1 < len(parts):
+			return true
+		case part == "hooks" && index+1 < len(parts) && (gitHooks[parts[index+1]] || index > 0 && hasDyn(parts[index-1])):
+			return true
+		}
+	}
+	if hasDyn(slash) && strings.Contains(slash, "/hooks/") {
+		return true
+	}
+	for _, suffix := range []string{".git/hooks", ".git/config", ".git/info/attributes", ".config/git/config", ".config/git/attributes",
+		".config/gh/config.yml", ".config/gh/hosts.yml", ".ssh/config", ".ssh/rc", ".claude/settings.json", ".claude/settings.local.json"} {
+		if clean == suffix || strings.HasSuffix(clean, "/"+suffix) || strings.Contains(clean, "/"+suffix+"/") ||
+			strings.HasPrefix(clean, suffix+"/") {
+			return true
+		}
+	}
+	return false
+}
+
+// plainSubcommand is true for a git, gh or hub call whose subcommand only reads, stores or sends what it
+// is given, as the guard reads it; a call that sets configuration inline is not.
+func plainSubcommand(tool string, args []string) bool {
+	plain := gitPlain
+	if tool != "git" {
+		plain = ghPlain
+	}
+	for index := 0; index < len(args); index++ {
+		word := args[index]
+		switch {
+		case tool == "git" && (word == "-c" || strings.HasPrefix(word, "-c") && len(word) > 2 && word[2] != '='):
+			return false
+		case word == "-C" || word == "--git-dir" || word == "--work-tree" || word == "--namespace" || word == "-R" || word == "--repo":
+			index++
+		case strings.HasPrefix(word, "-"):
+		default:
+			return plain[word] || tool == "hub" && word == "pull-request"
+		}
+	}
+	return false
+}
+
+// evaluating is true for a builtin one of whose words is evaluated and may hold a command.
+func evaluating(name string, args []string) bool {
+	if !evaluators[name] {
+		return false
+	}
+	for _, arg := range args {
+		if hasDyn(arg) || strings.Contains(arg, "$(") || strings.ContainsAny(arg, "`[") {
+			return true
+		}
+	}
+	return false
 }
 
 // noteUse notes a command that may run a file.
-func (k *walker) noteUse(words []string, st *state) {
+func (k *walker) noteUse(words []string, env *envFx, st *state) {
+	if k.a.dataBody {
+		return
+	}
 	index := wrappedAt(words)
 	if index >= len(words) {
 		return
@@ -64,13 +145,21 @@ func (k *walker) noteUse(words []string, st *state) {
 	word := words[index]
 	name := baseName(word)
 	use := cmdUse{words: words[index:], st: *st, name: name, kind: useOther}
+	if env != nil {
+		use.env = *env
+	}
 	switch {
 	case hasDyn(word):
 	case shells[name] || name == "source" || name == ".":
 		return
 	case strings.Contains(word, "/"):
 		use.kind = useSlash
-	case inertCommands[name] && !k.a.shadowed:
+	case k.a.shadowed:
+	case name == "git" || name == "gh" || name == "hub":
+		if plainSubcommand(name, words[index+1:]) {
+			return
+		}
+	case inertCommands[name] && !evaluating(name, words[index+1:]):
 		return
 	}
 	if len(k.a.uses) >= maxUses {
@@ -80,22 +169,78 @@ func (k *walker) noteUse(words []string, st *state) {
 	k.a.uses = append(k.a.uses, use)
 }
 
-// scriptSpells is true for a text that spells a pull request to open or a way around the hooks: what
-// the guard refuses in a script, not a plain push, which is judged where it is run.
-func scriptSpells(text string) bool {
-	flat := hintText(text)
-	if mentionsPullRequest(flat) || wordSendPack.MatchString(flat) || spellsBypass(flat) ||
-		(wordGit.MatchString(flat) && configHint.MatchString(flat)) ||
-		(wordAlias.MatchString(flat) && (wordGH.MatchString(flat) || pushHint(flat))) {
-		return true
+// noteEvaluation notes a let, arithmetic, test or declaration command that evaluates a word holding a
+// substitution or a subscript, which may run a command (`let 'a[$(cmd)]=1'`).
+func (k *walker) noteEvaluation(node syntax.Node, st *state) {
+	start, end := int(node.Pos().Offset()), int(node.End().Offset())
+	if k.a.dataBody || start < 0 || start > end || end > len(k.src) {
+		return
 	}
-	return mentionsProgram(text) && !plainPushOnly(text)
+	text := k.src[start:end]
+	body := strings.TrimSuffix(strings.TrimPrefix(strings.TrimSpace(text), "[["), "]]")
+	if !strings.Contains(body, "$(") && !strings.ContainsAny(body, "`[") {
+		return
+	}
+	if len(k.a.uses) >= maxUses {
+		k.a.usesOverflow = true
+		return
+	}
+	k.a.uses = append(k.a.uses, cmdUse{words: strings.Fields(text), st: *st, name: "an evaluated expression", kind: useOther})
 }
+
+// spelled is what a text spells that the guard refuses somewhere: a pull request to open, and a way
+// around the hooks (which only a clone of ours refuses).
+type spelled struct {
+	opens, bypass bool
+}
+
+func (s spelled) any() bool { return s.opens || s.bypass }
+
+// spellsIn is what a text spells: a plain push is not a bypass, which is judged where it is run.
+func spellsIn(text string) spelled {
+	flat := hintText(text)
+	opens := mentionsPullRequest(flat)
+	bypass := wordSendPack.MatchString(flat) || spellsBypass(flat) ||
+		(wordGit.MatchString(flat) && configHint.MatchString(flat)) ||
+		(wordAlias.MatchString(flat) && wordGH.MatchString(flat)) ||
+		(mentionsProgram(text) && !opens && !plainPushOnly(text))
+	return spelled{opens: opens, bypass: bypass}
+}
+
+// scriptSpells is true for a text that spells a pull request to open or a way around the hooks.
+func scriptSpells(text string) bool { return spellsIn(text).any() }
 
 // plainPushOnly is true for a text whose only mention is a push with no way around the hooks in it.
 func plainPushOnly(text string) bool {
 	flat := hintText(text)
 	return wordPush.MatchString(flat) && !spellsBypass(flat) && !mentionsPullRequest(flat) && !globSpelled(flat)
+}
+
+// judgeSpelled judges what a file spells as if it were typed where a command that may run it runs: a
+// pull request to open counts where the typed call is refused, a way around the hooks where the clone is
+// one of ours, as it does for a shell that runs the text.
+func (k *walker) judgeSpelled(what spelled, st *state, env *envFx) {
+	if !what.any() {
+		return
+	}
+	key := fmt.Sprintf("%v|%+v|%+v", what, *st, env)
+	if k.a.judged[key] {
+		return
+	}
+	if k.a.judged == nil {
+		k.a.judged = map[string]bool{}
+	}
+	k.a.judged[key] = true
+	run := &scriptRun{st: *st}
+	if env != nil {
+		run.env = *env
+	}
+	if what.opens {
+		k.runContent("gh pr create --fill", run, nil)
+	}
+	if what.bypass {
+		k.runContent("git push --no-verify origin feat", run, nil)
+	}
 }
 
 // couldRun is true when the use may run the file the write puts there. A write whose text is known to
@@ -117,26 +262,35 @@ func couldRun(w *fileWrite, u *cmdUse, known bool) bool {
 			}
 		}
 	}
-	return known
+	return known && !documentFile(w.path)
 }
 
-// checkScripts refuses a file the command writes that spells a pull request to open or a way around the
-// hooks and that another command may run.
+// documentFile is true for a file that is read as text by the tools that open it and that nothing runs
+// by its name: one that no word of a command names is not run.
+func documentFile(path string) bool {
+	switch strings.ToLower(filepath.Ext(path)) {
+	case ".md", ".txt", ".rst", ".log", ".csv", ".diff", ".patch", ".html", ".adoc":
+		return !wellKnownRun(path)
+	}
+	return false
+}
+
+// checkScripts judges a file the command writes that spells a pull request to open or a way around the
+// hooks, where another command may run it.
 func (k *walker) checkScripts() {
 	a := k.a
 	for index := range a.writes {
 		w := &a.writes[index]
 		known := w.known && !hasDyn(w.text)
+		what := spelled{opens: a.scriptsOpens, bypass: a.scriptsBypass}
 		if known {
-			if !scriptSpells(a.value(w.text)) {
-				continue
-			}
-		} else if !a.scriptsMentioned {
+			what = spellsIn(a.value(w.text))
+		}
+		if !what.any() {
 			continue
 		}
 		if wellKnownRun(w.path) {
-			giveUp("a file this command writes (%s) is one that is run on its own or taken as a program, and the command spells a pull "+
-				"request to open or a way around the hooks; run the calls without a script file", w.path)
+			k.judgeSpelled(what, &state{cwd: w.cwd, cwdKnown: w.cwdKnown}, nil)
 		}
 		if a.usesOverflow {
 			giveUp("the command runs too many commands to tell whether one runs a file it writes (%s), and it spells a pull request to "+
@@ -144,8 +298,7 @@ func (k *walker) checkScripts() {
 		}
 		for position := range a.uses {
 			if use := &a.uses[position]; couldRun(w, use, known) {
-				giveUp("a file this command writes (%s) may be run by %s, which the guard does not read as a shell, and the command spells a "+
-					"pull request to open or a way around the hooks; run the calls without a script file", w.path, use.name)
+				k.judgeSpelled(what, &use.st, &use.env)
 			}
 		}
 	}

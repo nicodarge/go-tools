@@ -90,7 +90,10 @@ type analysis struct {
 	deadline          time.Time
 	pushMentioned     bool
 	prCreateMentioned bool
-	scriptsMentioned  bool
+	scriptsOpens      bool
+	scriptsBypass     bool
+	judged            map[string]bool
+	collectOnly       bool
 	ghRepoMentioned   bool
 	cdpath            bool
 	physical          bool
@@ -358,6 +361,7 @@ func (k *walker) command(s *syntax.Stmt, st *state) bool {
 		return k.call(c, s, st)
 	case *syntax.DeclClause:
 		k.decl(c, st)
+		k.noteEvaluation(c, st)
 		return true
 	case *syntax.Subshell:
 		inner := *st
@@ -388,6 +392,7 @@ func (k *walker) command(s *syntax.Stmt, st *state) bool {
 		k.stmt(c.Body, &inner)
 	default:
 		k.subs(s.Cmd, st)
+		k.noteEvaluation(s.Cmd, st)
 	}
 	return false
 }
