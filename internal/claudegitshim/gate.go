@@ -1,18 +1,13 @@
 package claudegitshim
 
 import (
-	"encoding/json"
 	"errors"
 	"fmt"
-	"net/url"
-	"regexp"
 	"strings"
 	"time"
 
 	"github.com/nicodarge/go-tools/internal/reviewverdict"
 )
-
-var prURLPattern = regexp.MustCompile(`(?i)^https?://[^/]+/([^/]+)/([^/]+)/pull/(\d+)(?:[/?#].*)?$`)
 
 var errDeadline = errors.New("the review check's deadline passed")
 
@@ -51,64 +46,13 @@ func (g *gate) git(cwd string, args ...string) (int, string) {
 	return code, strings.TrimSpace(out)
 }
 
-type prHead struct {
-	Head struct {
-		Ref  string `json:"ref"`
-		SHA  string `json:"sha"`
-		Repo struct {
-			FullName string `json:"full_name"`
-		} `json:"repo"`
-	} `json:"head"`
-}
-
-// pullRequestHead reads the head branch and commit of the pull request target names, with a REST call
-// of the real gh.
-func (g *gate) pullRequestHead(cwd, slug, target string) (branch, tip, why string) {
-	var path string
-	switch match := prURLPattern.FindStringSubmatch(target); {
-	case match != nil:
-		slug = strings.ToLower(match[1] + "/" + match[2])
-		path = "repos/" + slug + "/pulls/" + match[3]
-	case strings.Trim(target, "#0123456789") == "" && strings.TrimPrefix(target, "#") != "":
-		path = "repos/" + slug + "/pulls/" + strings.TrimPrefix(target, "#")
-	default:
-		owner, name, hasOwner := strings.Cut(target, ":")
-		if !hasOwner {
-			owner, name = strings.Split(slug, "/")[0], target
-		}
-		path = "repos/" + slug + "/pulls?state=open&per_page=2&head=" + url.QueryEscape(owner+":"+name)
-	}
+// gh runs `gh args...` for the check, bounded by ghAPITimeout and by what is left of the deadline.
+func (g *gate) gh(cwd string, args ...string) (string, int, error) {
 	limit, ok := g.limit(ghAPITimeout)
 	if !ok {
-		return "", "", "the pull request could not be read with gh api " + path + ": " + errDeadline.Error()
+		return "", 0, errDeadline
 	}
-	out, code, err := g.shim.run(limit, cwd, g.ghPath, "api", path)
-	switch {
-	case err != nil:
-		return "", "", "the pull request could not be read with gh api " + path + ": " + err.Error()
-	case code != 0:
-		return "", "", "the pull request could not be read with gh api " + path
-	}
-	var heads []prHead
-	if strings.HasPrefix(strings.TrimSpace(out), "[") {
-		if json.Unmarshal([]byte(out), &heads) != nil || len(heads) != 1 {
-			return "", "", "the target does not name exactly one open pull request"
-		}
-	} else {
-		var one prHead
-		if json.Unmarshal([]byte(out), &one) != nil {
-			return "", "", "the pull request could not be read"
-		}
-		heads = []prHead{one}
-	}
-	head := heads[0].Head
-	if head.Ref == "" || !reviewverdict.FullSHA.MatchString(head.SHA) {
-		return "", "", "the pull request's head branch could not be read"
-	}
-	if !strings.EqualFold(head.Repo.FullName, slug) {
-		return "", "", "the pull request's head is in " + head.Repo.FullName + ", not in " + slug + ", and has no verdict here"
-	}
-	return head.Ref, head.SHA, ""
+	return g.shim.run(limit, cwd, g.ghPath, args...)
 }
 
 // checkReview judges a pull request that is opened or readied from the clone at the current directory:
@@ -124,21 +68,12 @@ func (s *Shim) checkReview(req reviewverdict.Request, target string) string {
 		return err.Error()
 	}
 	g := &gate{shim: s, gitPath: gitPath, ghPath: ghPath, deadline: time.Now().Add(reviewDeadline)}
-	req.Cwd = s.Cwd
+	req.Cwd, req.Target = s.Cwd, target
 	req.NamedText = "-R " + req.Repo
 	if req.Repo == "" {
 		req.NamedText = "-R GH_REPO"
 	}
-	if target != "" {
-		req.PinnedHead = func(slug string) (branch, tip, refusal string) {
-			ref, sha, why := g.pullRequestHead(req.Cwd, slug, target)
-			if why != "" {
-				return "", "", fmt.Sprintf("%s %s: %s.", req.What, target, why)
-			}
-			return ref, sha, ""
-		}
-	}
-	reason := reviewverdict.Checker{Git: g.git, ReadFile: s.readFile}.Check(req)
+	reason := reviewverdict.Checker{Git: g.git, GH: g.gh, ReadFile: s.readFile}.Check(req)
 	if g.failed != nil {
 		return "the review verdict could not be checked: " + g.failed.Error()
 	}

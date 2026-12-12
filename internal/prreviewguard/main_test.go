@@ -35,7 +35,7 @@ func fakeHeldGit() int {
 	return 0
 }
 
-// fakeGH answers `gh pr view` from FAKE_GH_STDOUT, FAKE_GH_STDERR and FAKE_GH_EXIT.
+// fakeGH answers `gh api` from FAKE_GH_STDOUT, FAKE_GH_STDERR and FAKE_GH_EXIT.
 func fakeGH() int {
 	if out := os.Getenv("FAKE_GH_STDOUT"); out != "" {
 		fmt.Println(out)

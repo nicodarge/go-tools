@@ -110,6 +110,17 @@ func (r *runner) git(cwd string, args ...string) (int, string) {
 }
 
 // verdicts is the shared verdict decision, run through this runner's git.
-func (r *runner) verdicts() reviewverdict.Checker { return reviewverdict.Checker{Git: r.git} }
+func (r *runner) verdicts() reviewverdict.Checker {
+	return reviewverdict.Checker{Git: r.git, GH: r.gh}
+}
+
+// gh runs `gh args...`; a gh that cannot run or passes its limit is an error the verdict decision refuses on.
+func (r *runner) gh(cwd string, args ...string) (stdout string, code int, err error) {
+	res, err := r.exec(cwd, ghTimeout, "gh", args...)
+	if errors.Is(err, errTimeout) {
+		err = errTimeout
+	}
+	return res.stdout, res.code, err
+}
 
 func (r *runner) rev(cwd, ref string) string { return r.verdicts().Rev(cwd, ref) }

@@ -1,6 +1,7 @@
 package reviewverdict
 
 import (
+	"errors"
 	"os"
 	"path/filepath"
 	"slices"
@@ -159,43 +160,105 @@ func TestCheckSpellsTheCallInTheRefusal(t *testing.T) {
 	}
 }
 
-func TestCheckReadsThePinnedHead(t *testing.T) {
+// fakeGH answers `gh api <path>` from a table and records the paths it was asked for.
+type fakeGH struct {
+	answers map[string]string
+	code    int
+	err     error
+	asked   []string
+}
+
+func (f *fakeGH) run(_ string, args ...string) (string, int, error) {
+	path := args[len(args)-1]
+	f.asked = append(f.asked, strings.Join(args, " "))
+	if f.err != nil {
+		return "", 0, f.err
+	}
+	if out, ok := f.answers[path]; ok {
+		return out, f.code, nil
+	}
+	return "", 1, nil
+}
+
+func headJSON(ref, sha, repo string) string {
+	return `{"head":{"ref":"` + ref + `","sha":"` + sha + `","repo":{"full_name":"` + repo + `"}}}`
+}
+
+func TestCheckReadsTheHeadOfAReadiedPullRequest(t *testing.T) {
 	w, work, tip := oursClone(t)
 	w.verdict(work, "feat", tip, "clean")
 	other := strings.Repeat("a", 40)
+	one := headJSON("feat", tip, "nicodarge/ours")
+	byBranch := "repos/nicodarge/ours/pulls?state=open&per_page=2&head=nicodarge%3Afeat"
 	tests := []struct {
 		name    string
-		branch  string
-		tip     string
-		refusal string
-		slug    string
+		target  string
+		repo    string
+		path    string
+		answer  string
+		code    int
+		err     error
 		refused string
 	}{
-		{name: "the head is the local tip", branch: "feat", tip: tip},
-		{name: "the head is another commit", branch: "feat", tip: other, refused: "the pull request head is aaaaaaa but local feat is " + tip[:7]},
-		{name: "the head is a branch that does not exist", branch: "nope", tip: tip, refused: "branch nope does not exist"},
-		{name: "the head cannot be read", refusal: "gh pr ready 5: not readable.", refused: "gh pr ready 5: not readable."},
+		{name: "a number", target: "5", path: "repos/nicodarge/ours/pulls/5", answer: one},
+		{name: "#number", target: "#5", path: "repos/nicodarge/ours/pulls/5", answer: one},
+		{name: "a URL", target: "https://github.com/nicodarge/ours/pull/5", path: "repos/nicodarge/ours/pulls/5", answer: one},
+		{name: "a URL of another repository", target: "https://github.com/nicodarge/other/pull/5",
+			path: "repos/nicodarge/other/pulls/5", answer: one, refused: "the pull request's head is in nicodarge/ours, not in nicodarge/other"},
+		{name: "a branch", target: "feat", path: byBranch, answer: "[" + one + "]"},
+		{name: "an owner:branch", target: "nicodarge:feat", path: byBranch, answer: "[" + one + "]"},
+		{name: "the repository the call names", target: "5", repo: "NicoDarge/Ours", path: "repos/nicodarge/ours/pulls/5", answer: one},
+		{name: "the head of another commit", target: "5", path: "repos/nicodarge/ours/pulls/5",
+			answer: headJSON("feat", other, "nicodarge/ours"), refused: "gh pr ready 5: the pull request head is aaaaaaa but local feat is " + tip[:7]},
+		{name: "a head in a fork", target: "5", path: "repos/nicodarge/ours/pulls/5",
+			answer: headJSON("feat", tip, "someone/ours"), refused: "gh pr ready 5: the pull request's head is in someone/ours, not in nicodarge/ours, and has no verdict here."},
+		{name: "a head in the same repository in another case", target: "5", path: "repos/nicodarge/ours/pulls/5",
+			answer: headJSON("feat", tip, "NicoDarge/Ours")},
+		{name: "a head with no branch", target: "5", path: "repos/nicodarge/ours/pulls/5",
+			answer: headJSON("", tip, "nicodarge/ours"), refused: "gh pr ready 5: the pull request's head branch could not be read."},
+		{name: "a head with no commit", target: "5", path: "repos/nicodarge/ours/pulls/5",
+			answer: `{"head":{"ref":"feat","repo":{"full_name":"nicodarge/ours"}}}`, refused: "the pull request's head branch could not be read"},
+		{name: "a head branch that is not local", target: "5", path: "repos/nicodarge/ours/pulls/5",
+			answer: headJSON("ghost", tip, "nicodarge/ours"), refused: "branch ghost does not exist"},
+		{name: "not JSON", target: "5", path: "repos/nicodarge/ours/pulls/5", answer: "<html>",
+			refused: "gh pr ready 5: the pull request could not be read."},
+		{name: "two pull requests for the branch", target: "feat", path: byBranch, answer: "[" + one + "," + one + "]",
+			refused: "gh pr ready feat: the target does not name exactly one open pull request."},
+		{name: "none", target: "feat", path: byBranch, answer: "[]", refused: "exactly one open pull request"},
+		{name: "a gh that fails", target: "6", path: "x", refused: "gh pr ready 6: the pull request could not be read with gh api repos/nicodarge/ours/pulls/6."},
+		{name: "a gh that errors", target: "5", err: errors.New("gh timed out after 15s"),
+			refused: "could not be read with gh api repos/nicodarge/ours/pulls/5: gh timed out after 15s."},
+		{name: "a gh that exits 1 with output", target: "5", path: "repos/nicodarge/ours/pulls/5", answer: one, code: 1,
+			refused: "could not be read with gh api"},
 	}
 	for _, tc := range tests {
 		t.Run(tc.name, func(t *testing.T) {
-			var slug string
-			got := w.checker().Check(Request{What: "gh pr ready", Cwd: work, NamedText: "-R GH_REPO",
-				PinnedHead: func(s string) (string, string, string) { slug = s; return tc.branch, tc.tip, tc.refusal }})
+			gh := &fakeGH{answers: map[string]string{tc.path: tc.answer}, code: tc.code, err: tc.err}
+			c := w.checker()
+			c.GH = gh.run
+			got := c.Check(Request{What: "gh pr ready", Cwd: work, Repo: tc.repo, NamedText: "-R " + tc.repo, Target: tc.target})
 			if (tc.refused == "") != (got == "") || !strings.Contains(got, tc.refused) {
 				t.Fatalf("got %q, want a refusal containing %q", got, tc.refused)
 			}
-			if slug != "nicodarge/ours" {
-				t.Errorf("the pull request was looked up in %q, want the clone's repository", slug)
+			if len(gh.asked) != 1 || !strings.HasPrefix(gh.asked[0], "api ") {
+				t.Errorf("gh was asked %q, want one `api <path>` call", gh.asked)
 			}
 		})
 	}
-	w.checker().Check(Request{What: "gh pr ready", Cwd: work, Repo: "NicoDarge/Ours", NamedText: "-R x",
-		PinnedHead: func(s string) (string, string, string) {
-			if s != "nicodarge/ours" {
-				t.Errorf("the pull request was looked up in %q, want the repository the call names", s)
-			}
-			return "feat", tip, ""
-		}})
+	t.Run("no gh to read it with", func(t *testing.T) {
+		got := w.checker().Check(Request{What: "gh pr ready", Cwd: work, NamedText: "-R GH_REPO", Target: "5"})
+		if !strings.Contains(got, "no gh to read it with") {
+			t.Fatalf("got %q", got)
+		}
+	})
+	t.Run("no pull request is read for a call that names none", func(t *testing.T) {
+		gh := &fakeGH{}
+		c := w.checker()
+		c.GH = gh.run
+		if got := c.Check(Request{What: "gh pr ready", Cwd: work, NamedText: "-R GH_REPO"}); got != "" || len(gh.asked) != 0 {
+			t.Fatalf("got %q, gh asked %q", got, gh.asked)
+		}
+	})
 }
 
 func TestRepoSlug(t *testing.T) {

@@ -100,53 +100,6 @@ func TestPullRequestGate(t *testing.T) {
 	}
 }
 
-func TestPullRequestGateReadsTheHeadOfAReadiedPullRequest(t *testing.T) {
-	w, work, tip := oursClone(t)
-	w.verdict(work, "feat", tip, "clean")
-	other := strings.Repeat("a", 40)
-	tests := []struct {
-		name    string
-		answer  string
-		refused string
-	}{
-		{"the head of another commit", `{"head":{"ref":"feat","sha":"` + other + `","repo":{"full_name":"nicodarge/ours"}}}`, "the pull request head is"},
-		{"a head in a fork", `{"head":{"ref":"feat","sha":"` + tip + `","repo":{"full_name":"someone/ours"}}}`, "has no verdict here"},
-		{"a head with no branch", `{"head":{"ref":"","sha":"` + tip + `","repo":{"full_name":"nicodarge/ours"}}}`, "could not be read"},
-		{"not JSON", `<html>`, "could not be read"},
-		{"a head that matches", `{"head":{"ref":"feat","sha":"` + tip + `","repo":{"full_name":"NicoDarge/Ours"}}}`, ""},
-	}
-	for _, tc := range tests {
-		t.Run(tc.name, func(t *testing.T) {
-			s := gateShim(w, work, map[string]string{"api repos/nicodarge/ours/pulls/5": tc.answer})
-			got := s.decideGh(splitArgs("pr ready 5"))
-			if (tc.refused == "") != (got == "") || !strings.Contains(got, tc.refused) {
-				t.Fatalf("got %q, want a refusal containing %q", got, tc.refused)
-			}
-		})
-	}
-}
-
-func TestPullRequestGateReadsTheBranchTargetThroughRest(t *testing.T) {
-	w, work, tip := oursClone(t)
-	w.verdict(work, "feat", tip, "clean")
-	head := `{"head":{"ref":"feat","sha":"` + tip + `","repo":{"full_name":"nicodarge/ours"}}}`
-	for _, tc := range []struct {
-		name    string
-		answer  string
-		refused string
-	}{
-		{"two pull requests for the branch", "[" + head + "," + head + "]", "exactly one open pull request"},
-		{"none", "[]", "exactly one open pull request"},
-	} {
-		t.Run(tc.name, func(t *testing.T) {
-			s := gateShim(w, work, map[string]string{"api repos/nicodarge/ours/pulls?state=open&per_page=2&head=nicodarge%3Afeat": tc.answer})
-			if got := s.decideGh(splitArgs("pr ready feat")); !strings.Contains(got, tc.refused) {
-				t.Fatalf("got %q, want a refusal containing %q", got, tc.refused)
-			}
-		})
-	}
-}
-
 func TestPullRequestGateIsBounded(t *testing.T) {
 	w, work, tip := oursClone(t)
 	w.verdict(work, "feat", tip, "clean")

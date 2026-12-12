@@ -31,9 +31,11 @@ type Git func(cwd string, args ...string) (code int, stdout string)
 // Remote is a remote of a clone that leads to a nicodarge repository.
 type Remote struct{ Name, Slug string }
 
-// Checker holds how to run git and how to read the verdict file.
+// Checker holds how to run git and gh and how to read the verdict file.
 type Checker struct {
 	Git Git
+	// GH reads the head of the pull request a Request names; only a Request with a Target needs it.
+	GH GH
 	// ReadFile reads the verdict file; os.ReadFile when nil.
 	ReadFile func(path string) ([]byte, error)
 }
@@ -56,9 +58,9 @@ type Request struct {
 	// HeadUnreadable, when set, is why the head branch cannot be read; it refuses once the clone is known
 	// to be a nicodarge one.
 	HeadUnreadable string
-	// PinnedHead, when not nil, reads the head branch and commit of the pull request the call names. slug
-	// is the repository the pull request is in. It returns either the branch and the tip, or the refusal.
-	PinnedHead func(slug string) (branch, tip, refusal string)
+	// Target is the pull request `gh pr ready` names (a number, `#number`, URL or head branch), when it
+	// names one; its head branch and commit are read through Checker.GH.
+	Target string
 }
 
 // RepoSlug is owner/name, in lower case, of a `[HOST/]OWNER/REPO` or URL repository spec, or "".
@@ -198,16 +200,16 @@ func (c Checker) Check(req Request) string {
 	branch, branchSet := req.Head, req.HeadSet
 	pinnedTip := ""
 	switch {
-	case req.PinnedHead != nil:
+	case req.Target != "":
 		slug := named
 		if slug == "" {
 			slug = remotes[0].Slug
 		}
-		ref, tip, refusal := req.PinnedHead(slug)
-		if refusal != "" {
-			return refusal
+		ref, sha, why := c.pullRequestHead(cwd, slug, req.Target)
+		if why != "" {
+			return fmt.Sprintf("%s %s: %s.", what, req.Target, why)
 		}
-		branch, pinnedTip = ref, tip
+		branch, pinnedTip = ref, sha
 	case !branchSet:
 		var out string
 		code, out = c.Git(cwd, "symbolic-ref", "--short", "-q", "HEAD")

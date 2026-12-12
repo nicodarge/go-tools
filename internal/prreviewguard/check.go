@@ -1,7 +1,6 @@
 package prreviewguard
 
 import (
-	"encoding/json"
 	"fmt"
 
 	"github.com/nicodarge/go-tools/internal/reviewverdict"
@@ -22,27 +21,6 @@ func (r *runner) checkBypass(h *hit, cwd string, known bool) string {
 		return h.reason
 	}
 	return ""
-}
-
-type prInfo struct {
-	HeadRefName string `json:"headRefName"`
-	HeadRefOid  string `json:"headRefOid"`
-}
-
-func (r *runner) pullRequestHead(h *hit, cwd string) (prInfo, bool) {
-	args := []string{"pr", "view", h.target, "--json", "headRefName,headRefOid"}
-	if h.repo != "" {
-		args = append(args, "-R", h.repo)
-	}
-	res, err := r.exec(cwd, ghTimeout, "gh", args...)
-	if err != nil || res.code != 0 {
-		return prInfo{}, false
-	}
-	var info prInfo
-	if json.Unmarshal([]byte(res.stdout), &info) != nil || info.HeadRefName == "" || info.HeadRefOid == "" {
-		return prInfo{}, false
-	}
-	return info, true
 }
 
 // check judges one hit in the directory it runs in; it returns the refusal, or "" to let it through.
@@ -76,14 +54,8 @@ func (r *runner) check(h *hit, cwd string, known bool) string {
 	}
 	req := reviewverdict.Request{What: what, Cwd: cwd, Repo: h.repo, EnvRepo: h.envRepo, NamedText: namedText,
 		Head: h.head, HeadSet: h.headSet, HeadUnreadable: h.headUnreadable}
-	if h.action == actionReady && h.target != "" {
-		req.PinnedHead = func(string) (branch, tip, refusal string) {
-			info, ok := r.pullRequestHead(h, cwd)
-			if !ok {
-				return "", "", fmt.Sprintf("%s %s: the pull request's head branch could not be read with gh.", what, h.target)
-			}
-			return info.HeadRefName, info.HeadRefOid, ""
-		}
+	if h.action == actionReady {
+		req.Target = h.target
 	}
 	return r.verdicts().Check(req)
 }
