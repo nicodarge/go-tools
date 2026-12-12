@@ -3,6 +3,7 @@ package prreviewguard
 import (
 	"fmt"
 	"regexp"
+	"slices"
 	"strings"
 
 	"mvdan.cc/sh/v3/syntax"
@@ -34,7 +35,7 @@ var (
 
 	// readers are the commands that neither run a file nor copy what they read into one.
 	readers = setOf("cd", "pushd", "popd", "echo", "printf", "test", "[", "true", "false", ":", "ls", "rm", "mkdir",
-		"pwd", "cat", "head", "tail", "wc", "grep", "jq", "sleep", "date")
+		"pwd", "cat", "head", "tail", "wc", "grep", "jq", "sleep", "date", "read")
 
 	// the subcommands of git and gh that only read, store or send what they are given.
 	gitPlain       = setOf("status", "diff", "log", "show", "add", "commit", "tag", "notes", "ls-files", "rev-parse", "branch", "checkout", "switch", "push", "fetch", "pull", "remote", "rev-list", "describe", "shortlog")
@@ -166,11 +167,59 @@ func (s *span) opens(n syntax.Node) bool {
 	return true
 }
 
+// appendsToPath is true for `PATH+=...` and `PATH=$PATH:...`, which keep the directories a name was found in
+// ahead of the new ones.
+func appendsToPath(a *syntax.Assign) bool {
+	if a.Append {
+		return true
+	}
+	if a.Value == nil || len(a.Value.Parts) < 2 {
+		return false
+	}
+	param, ok := a.Value.Parts[0].(*syntax.ParamExp)
+	if !ok || param.Param == nil || param.Param.Value != "PATH" || param.Exp != nil || param.Slice != nil || param.Repl != nil {
+		return false
+	}
+	lit, ok := a.Value.Parts[1].(*syntax.Lit)
+	return ok && strings.HasPrefix(lit.Value, ":")
+}
+
+// shadowNames are the names a function or an alias of the program defines anywhere in it, before or after the
+// command that uses one: a loop or a later call reaches the definition.
+func shadowNames(file *syntax.File, src string) map[string]bool {
+	names := map[string]bool{}
+	reader := &walker{a: &analysis{}, src: src}
+	syntax.Walk(file, func(n syntax.Node) bool {
+		switch x := n.(type) {
+		case *syntax.FuncDecl:
+			names[x.Name.Value] = true
+		case *syntax.CallExpr:
+			words := reader.staticWords(x.Args)
+			for len(words) > 0 && (words[0] == "builtin" || words[0] == "command") {
+				words = words[1:]
+				for len(words) > 0 && commandOption(words[0]) {
+					words = words[1:]
+				}
+			}
+			if len(words) > 0 && baseName(words[0]) == "alias" {
+				for _, word := range words[1:] {
+					name, _, _ := strings.Cut(word, "=")
+					names[name] = true
+				}
+			}
+		}
+		return true
+	})
+	return names
+}
+
 // shadows is true for a program that may change what a command name runs, or what a name stands for: a
 // function, an alias, a PATH, text it evaluates, a command table or alias table of the shell (BASH_CMDS,
 // BASH_ALIASES and the other BASH_ names, spelled however the program spells them), a nameref, and the
-// builtins that write such a table (hash, enable, printf -v), also behind builtin and command.
-func shadows(file *syntax.File, src string, functions bool) bool {
+// builtins that write such a table (hash, enable, printf -v), also behind builtin and command. The narrow
+// reading leaves out a function, a static alias, `unalias`, `shopt` and an append to PATH, which only
+// the names that shadowNames lists can reach.
+func shadows(file *syntax.File, src string, narrow bool) bool {
 	found := false
 	reader := &walker{a: &analysis{}, src: src}
 	bodies := map[*syntax.Word]bool{}
@@ -178,9 +227,9 @@ func shadows(file *syntax.File, src string, functions bool) bool {
 	syntax.Walk(file, func(n syntax.Node) bool {
 		switch x := n.(type) {
 		case *syntax.FuncDecl:
-			found = found || functions
+			found = found || !narrow
 		case *syntax.Assign:
-			found = found || (x.Name != nil && (x.Name.Value == "PATH" || strings.HasPrefix(x.Name.Value, "BASH_"))) ||
+			found = found || (x.Name != nil && ((x.Name.Value == "PATH" && !(narrow && appendsToPath(x))) || strings.HasPrefix(x.Name.Value, "BASH_"))) ||
 				(x.Naked && x.Value != nil && strings.HasPrefix(reader.word(x.Value), "-") && strings.Contains(reader.word(x.Value), "n"))
 		case *syntax.Redirect:
 			if x.Hdoc != nil {
@@ -191,7 +240,7 @@ func shadows(file *syntax.File, src string, functions bool) bool {
 		case *syntax.Word:
 			found = found || (!bodies[x] && namesBash(x))
 		case *syntax.CallExpr:
-			found = found || namesBuiltinThatSwaps(reader.staticWords(x.Args))
+			found = found || namesBuiltinThatSwaps(reader.staticWords(x.Args), narrow)
 		case *syntax.CoprocClause:
 			found = found || (x.Name != nil && namesAVariableThatSwaps([]string{reader.word(x.Name)}))
 		case *syntax.ForClause:
@@ -236,8 +285,9 @@ func namesBash(word *syntax.Word) bool {
 }
 
 // namesBuiltinThatSwaps is true for a command that is, or runs behind builtin and command, a builtin
-// that changes what a name runs or stands for.
-func namesBuiltinThatSwaps(words []string) bool {
+// that changes what a name runs or stands for. In the narrow reading an alias or a function changes only
+// its own name (see shadowNames), so a static `alias`, `unalias` and `shopt` do not count.
+func namesBuiltinThatSwaps(words []string, narrow bool) bool {
 	for len(words) > 0 && (words[0] == "builtin" || words[0] == "command") {
 		words = words[1:]
 		for len(words) > 0 && commandOption(words[0]) {
@@ -248,7 +298,11 @@ func namesBuiltinThatSwaps(words []string) bool {
 		return false
 	}
 	switch baseName(words[0]) {
-	case "alias", "unalias", "shopt", "enable", "hash", "eval", "source", ".":
+	case "alias":
+		return !narrow || slices.ContainsFunc(words[1:], hasDyn)
+	case "unalias", "shopt":
+		return !narrow
+	case "enable", "hash", "eval", "source", ".":
 		return true
 	case "printf":
 		for _, word := range words[1:] {
@@ -369,6 +423,17 @@ func mayRedirectShell(words []string) bool {
 	return bashBuiltins[name] && !plainBuiltins[name]
 }
 
+// replacesTheShell is true for exec and for a command word built at run time, also behind builtin and command.
+func replacesTheShell(words []string) bool {
+	for len(words) > 0 && (words[0] == "builtin" || words[0] == "command") {
+		words = words[1:]
+		for len(words) > 0 && commandOption(words[0]) {
+			words = words[1:]
+		}
+	}
+	return len(words) > 0 && (hasDyn(words[0]) || words[0] == "exec")
+}
+
 // census is what the program holds that could run a file, read once for all its here-documents: a
 // violation nothing excuses, the commands that are not safe (a here-document's own command is excused),
 // and the words that glob or expand (the file a here-document writes is excused).
@@ -381,6 +446,9 @@ type census struct {
 	// swaps is true when a declaration may make a name stand for another (a nameref). Both are part of
 	// hard, which also holds the assignments to the names that change what a program runs.
 	rewired, swaps bool
+	// streams is true when a descriptor above 2 is used or a program is replaced by exec or a command word
+	// built at run time: what another command prints may reach a shell through it.
+	streams bool
 	// preloads is true when a name that makes an interpreter load code of its own is assigned: LD_*,
 	// PYTHON* other than the ones an interpreter may be given, NODE_*, RUBY*, GCONV_PATH, LOCPATH, NLSPATH.
 	preloads bool
@@ -402,6 +470,7 @@ func (k *walker) census() *census {
 				judged[x.Word] = true
 			}
 			c.rewired = c.rewired || !k.keepsToStdDescriptors(x)
+			c.streams = c.streams || !k.keepsToStdDescriptors(x)
 		case *syntax.DeclClause:
 			if len(x.Assigns) > 0 {
 				c.unsafe = append(c.unsafe, x)
@@ -427,6 +496,7 @@ func (k *walker) census() *census {
 				c.unsafe = append(c.unsafe, x)
 			}
 			c.rewired = c.rewired || (len(x.Args) > 0 && mayRedirectShell(k.staticWords(x.Args)))
+			c.streams = c.streams || (len(x.Args) > 0 && replacesTheShell(k.staticWords(x.Args)))
 		case *syntax.Word:
 			if !judged[x] && (globbed(x) || k.expands(x)) {
 				c.loose = append(c.loose, x)
@@ -482,7 +552,7 @@ func (k *walker) safeCommand(words []string, noAssignments bool) bool {
 	if name == "command" && len(words) > 1 && !strings.HasPrefix(words[1], "-") {
 		return k.safeCommand(words[1:], noAssignments)
 	}
-	if noAssignments && runsNoShell(words) {
+	if noAssignments && (runsNoShell(words) || (plainProgram(words[0]) && textProgram(words[min(wrapperLength(words), len(words)-1):]))) {
 		return true
 	}
 	for _, w := range words {
@@ -552,7 +622,7 @@ func (k *walker) stdinBodies(s *syntax.Stmt, st *state) {
 	}
 	reading := bodyReading{data: k.readsAsData(s, st), messages: k.takesMessages(s)}
 	reading.program = !reading.data && k.readsAsProgram(s, st)
-	reading.filter = !reading.data && !k.shellMayRun(s, st)
+	reading.filter = !reading.data && k.bodyIsText(s, st)
 	for _, r := range bodies {
 		k.readAsShell(r, st, reading)
 	}

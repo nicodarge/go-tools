@@ -265,3 +265,18 @@ func TestAPrefixOfGHRepoBeforeAFunctionBesideAPushOrPullRequestIsRefused(t *test
 		"a prefix built at run time": "f() { gh pr create --fill; }; GH_REPO=$X f",
 	}, "@reviewed@", refused, "")
 }
+
+// TestATextFilterTheGuardCannotPlaceInTheProgramIsRefusedBesideAPullRequest pins what is refused though the
+// filter runs nothing: the program changes what a name runs as a whole (a PATH with the old one behind, a
+// file sourced), or the statement belongs to a shell string, which has no place in the program the guard
+// follows from the output to the shell.
+func TestATextFilterTheGuardCannotPlaceInTheProgramIsRefusedBesideAPullRequest(t *testing.T) {
+	fx := behaviourFixture(t)
+	runCases(t, fx, map[string]string{
+		"a PATH put in front":        "export PATH=~/bin:$PATH; grep x <<< \"$Y\"; gh pr create --fill",
+		"a library sourced":          "source ~/.nvm/nvm.sh; grep x <<< \"$Y\"; gh pr create --fill",
+		"a filter in a shell string": "sh -c 'grep x <<< \"$Y\"'; gh pr create --fill",
+		"env in front of cat":        "env FOO=1 cat <<< \"$Y\"; gh pr create --fill",
+		"sudo in front of tee":       "sudo tee /etc/x <<< \"$Y\"; gh pr create --fill",
+	}, "@reviewed@", refused, "")
+}

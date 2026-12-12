@@ -256,8 +256,9 @@ func (r *runner) analyze(command, sessionCwd string) (entries []entry, reason st
 	noMarkers(command)
 	file := a.parse(command)
 	a.file = file
-	a.shadowed = shadows(file, command, true)
-	a.shadowedNames = shadows(file, command, false)
+	a.shadowed = shadows(file, command, false)
+	a.shadowedNames = shadows(file, command, true)
+	a.shadowNames = shadowNames(file, command)
 	root := &walker{a: a, src: command, root: true}
 	a.constVars = root.constants(file)
 	masked := hintText(root.heredocMasked(command, file))

@@ -101,6 +101,10 @@ type analysis struct {
 	dataBody          bool
 	shadowed          bool
 	shadowedNames     bool
+	shadowNames       map[string]bool
+	visiting          map[string]bool
+	reaches           map[string]bool
+	sites             map[string][]*syntax.Stmt
 	constVars         map[string]string
 	known             map[string]string
 	parents           map[syntax.Node]syntax.Node
