@@ -1034,6 +1034,17 @@ func TestBuiltinsAndVariablesThatRunAStringAreRead(t *testing.T) {
 		"a counter set by printf -v with a name built from pieces":             "n=LIN; printf -v ${n}ENO '%s' '$(gh pr create --fill)'; PS4=\"+${LINENO}\"; set -x",
 		"a counter declared local with a name built from pieces":               "n=LIN; local ${n}ENO='$(gh pr create --fill)'; PS4=\"+${LINENO}\"; set -x",
 		"printf -v with more text than the cap, traced":                        "printf -v PS4 '" + strings.Repeat("%639s", 2000) + "' " + strings.Repeat("a ", 2000) + "; set -x; :",
+		"printf -v with a format started over seventeen times":                 "printf -v PS4 '%s$' a b c d e f g h i j k l m n o p '(gh pr create --fill)'; set -x; :",
+		"printf -v with a format started over twenty-six times, escaped":       "printf -v PS4 '%s$' a b c d e f g h i j k l m n o p q r s t u v w x y z '(gh pr cr\\145ate --fill)'; set -x; :",
+		"a counter reached through a nameref built from pieces":                "n=LIN; m=ENO; declare -n r=$n$m; unset r; r='$(gh pr create --fill)'; PS4=\"+${LINENO}\"; set -x; :",
+		"a counter reached through a typeset nameref":                          "n=LIN; m=ENO; typeset -n r=$n$m; unset r; r='$(gh pr create --fill)'; PS4=\"+${LINENO}\"; set -x; :",
+		"a counter reached through a local nameref":                            "n=LIN; m=ENO; f() { local -n r=$n$m; unset r; r='$(gh pr create --fill)'; }; f; PS4=\"+${LINENO}\"; set -x; :",
+		"a counter reached through a quoted nameref target":                    "n=LIN; m=ENO; declare -n r=\"$n$m\"; unset r; r='$(gh pr create --fill)'; PS4=\"+${LINENO}\"; set -x; :",
+		"a counter reached through a nameref pointed after the declaration":    "n=LIN; m=ENO; declare -n r; r=$n$m; unset r; r='$(gh pr create --fill)'; PS4=\"+${LINENO}\"; set -x; :",
+		"a random number reached through a nameref":                            "n=RAN; m=DOM; declare -n r=$n$m; unset r; r='$(gh pr create --fill)'; PS4=\"+${RANDOM}\"; set -x; :",
+		"a line number reached through a nameref, unbraced":                    "n=LIN; m=ENO; declare -n r=$n$m; unset r; r='$(gh pr create --fill)'; PS4=\"+$LINENO\"; set -x; :",
+		"a nameref declared with -g in an option bundle":                       "n=LIN; m=ENO; declare -gn r=$n$m; unset r; r='$(gh pr create --fill)'; PS4=\"+${LINENO}\"; set -x; :",
+		"a nameref declared with -n among other letters":                       "n=LIN; m=ENO; declare -nx r=$n$m; unset r; r='$(gh pr create --fill)'; PS4=\"+${LINENO}\"; set -x; :",
 	}, "@unreviewed@", refused, "Refused:")
 	runCases(t, fx, map[string]string{
 		"mapfile into an array":                                                  "mapfile -t a < f",
@@ -1110,5 +1121,8 @@ func TestBuiltinsAndVariablesThatRunAStringAreRead(t *testing.T) {
 		"a counter beside an unset and a declare of literal names":               "PS4=\"+ ${LINENO} \"; set -x; unset FOO; declare BAR=1; env FOO=1 git push origin feat",
 		"printf -v with a format just under the cap, traced":                     "printf -v PS4 '" + strings.Repeat("%639s", 1000) + "' " + strings.Repeat("a ", 1000) + "; set -x; env FOO=1 git push origin feat",
 		"printf -v with more text than the cap, never expanded":                  "printf -v PS4 '" + strings.Repeat("%639s", 2000) + "' " + strings.Repeat("a ", 2000) + "; env FOO=1 git push origin feat",
+		"printf -v with seventeen plain arguments, traced":                       "printf -v PS4 '%s ' a b c d e f g h i j k l m n o p q; set -x; env FOO=1 git push origin feat",
+		"a nameref beside a counter, never expanded":                             "declare -n r=FOO; PS4=\"+ ${LINENO} \"; env FOO=1 git push origin feat",
+		"an integer declaration beside a counter, traced":                        "declare -i r=5; PS4=\"+ ${LINENO} \"; set -x; env FOO=1 git push origin feat",
 	}, "@unreviewed@", allowed, "")
 }

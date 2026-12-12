@@ -123,14 +123,15 @@ func unassignedCounters(text string, file *syntax.File) map[string]bool {
 var nameBuiltins = setOf("unset", "declare", "typeset", "local", "export", "readonly", "read", "mapfile", "readarray", "eval")
 
 // runTimeNames is true when a declaration or one of nameBuiltins is given a variable name with a part
-// built at run time, or `printf -v` one, so the variable it assigns is not known.
+// built at run time, or `printf -v` one, or when `declare`, `typeset` or `local` makes a nameref, so the
+// variable an assignment sets is not known.
 func runTimeNames(file *syntax.File) bool {
 	found := false
 	syntax.Walk(file, func(node syntax.Node) bool {
 		switch n := node.(type) {
 		case *syntax.DeclClause:
 			for _, arg := range n.Args {
-				if arg.Name == nil && arg.Value != nil && builtName(arg.Value) {
+				if arg.Name == nil && arg.Value != nil && (builtName(arg.Value) || (n.Variant.Value != "export" && n.Variant.Value != "readonly" && namerefOption(arg.Value))) {
 					found = true
 				}
 			}
@@ -183,7 +184,7 @@ func namesBuilt(args []*syntax.Word) bool {
 		}
 	case nameBuiltins[head]:
 		for _, word := range args[1:] {
-			if builtName(word) {
+			if builtName(word) || (declaresNames[head] && namerefOption(word)) {
 				return true
 			}
 		}
@@ -202,6 +203,24 @@ func namesBuilt(args []*syntax.Word) bool {
 		}
 	}
 	return false
+}
+
+// declaresNames are the builtins whose `-n` option makes a variable a nameref.
+var declaresNames = setOf("declare", "typeset", "local")
+
+// namerefOption is true for an option word with `n` in its bundle (`-n`, `-gn`, `-nx`): the variable it
+// declares names another one, so an assignment to it may assign any variable.
+func namerefOption(word *syntax.Word) bool {
+	option := literalWord(word)
+	if len(option) < 2 || option[0] != '-' || option[1] == '-' {
+		return false
+	}
+	for _, letter := range option[1:] {
+		if (letter < 'a' || letter > 'z') && (letter < 'A' || letter > 'Z') {
+			return false
+		}
+	}
+	return strings.Contains(option, "n")
 }
 
 // builtName is true for a word with a part built at run time before its first `=`: the name it assigns.
@@ -643,12 +662,12 @@ func (k *walker) markGlobbed(args []*syntax.Word, words []string) {
 }
 
 // printfText is the text `printf format args...` writes when each conversion takes the next argument as
-// its text (the format starts over while arguments are left); it is true when the text is longer than
+// its text (the format starts over until the arguments are used); it is true when the text is longer than
 // maxPrintfText.
 func printfText(format string, args []string) (string, bool) {
 	var sb strings.Builder
 	next := 0
-	for cycle := 0; cycle < 16; cycle++ {
+	for {
 		used := false
 		for index := 0; index < len(format); index++ {
 			c := format[index]
@@ -689,6 +708,9 @@ func printfText(format string, args []string) (string, bool) {
 					return "", true
 				}
 			}
+		}
+		if sb.Len() > maxPrintfText {
+			return "", true
 		}
 		if next >= len(args) || !used {
 			break
