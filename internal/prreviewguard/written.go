@@ -5,7 +5,8 @@ import "strings"
 // writesSpelledText is true for a command the first look does not flag but that writes a file with a text
 // that spells what the guard looks for once the pieces the command prints are put together (a printf
 // conversion, a text written in two appends). The command is read as far as it goes for that; a command
-// that cannot be read this way is not flagged, as before, and a fault of the read never refuses it.
+// that cannot be read this way is not flagged, as before, and a fault of the read never refuses it, but a
+// deadline that passes during it is flagged, so the full read that follows refuses at the deadline.
 func (r *runner) writesSpelledText(command, sessionCwd string) (spelledOut bool) {
 	if !(strings.Contains(command, ">") || strings.Contains(command, "tee")) {
 		return false
@@ -14,8 +15,13 @@ func (r *runner) writesSpelledText(command, sessionCwd string) (spelledOut bool)
 	a.collectOnly = true
 	defer func() {
 		if recovered := recover(); recovered != nil {
-			if _, ok := recovered.(unreadable); !ok {
+			stuck, ok := recovered.(unreadable)
+			if !ok {
 				spelledOut = false
+				return
+			}
+			if strings.Contains(stuck.reason, errDeadline.Error()) {
+				spelledOut = true
 				return
 			}
 		}
