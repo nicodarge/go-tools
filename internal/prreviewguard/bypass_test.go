@@ -3715,6 +3715,10 @@ func TestANamerefBesideAPushIsRefusedWhateverItNames(t *testing.T) {
 func TestAGitVariableSetByAnExpansionOrBuiltAtRunTimeIsRefusedBesideAPush(t *testing.T) {
 	fx := bypassFixture(t)
 	runCases(t, fx, map[string]string{
+		"a named key of the environment pair, a filter": "GIT_CONFIG_COUNT=1 GIT_CONFIG_KEY_0=filter.x.clean GIT_CONFIG_VALUE_0='gh pr create --fill' git add f",
+		"a named key of the environment pair, a tool":   "export GIT_CONFIG_COUNT=1 GIT_CONFIG_KEY_0=difftool.t.cmd GIT_CONFIG_VALUE_0='gh pr create --fill'; git difftool",
+	}, "@unreviewed@", refused, "Refused:")
+	runCases(t, fx, map[string]string{
 		"a number from a substitution": "I=$(echo 0); export GIT_CONFIG_COUNT=1 GIT_CONFIG_KEY_$I=core.editor GIT_CONFIG_VALUE_$I='gh pr create --fill'; make",
 		"a number, declare -x":         "I=$(echo 0); declare -x GIT_CONFIG_COUNT=1 GIT_CONFIG_KEY_$I=core.editor GIT_CONFIG_VALUE_$I='gh pr create --fill'; make",
 		"a number, quoted":             "I=$(echo 0); export \"GIT_CONFIG_VALUE_$I=gh pr create --fill\"; make",
