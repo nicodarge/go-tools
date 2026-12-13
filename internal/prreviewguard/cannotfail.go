@@ -25,6 +25,10 @@ var (
 	declOptions = regexp.MustCompile(`^-[xg]+$`)
 )
 
+// standardStreams are the descriptors a duplication can name and always succeed: the three the hook's shell
+// starts with.
+var standardStreams = setOf("0", "1", "2")
+
 // readonlyNames are the variables bash sets read-only itself: unset fails on them.
 var readonlyNames = setOf("BASHOPTS", "BASH_VERSINFO", "EUID", "PPID", "SHELLOPTS", "UID")
 
@@ -172,9 +176,10 @@ func (k *walker) unsetCannotFail(args []string) bool {
 	return true
 }
 
-// redirectsMayFail is true for a statement with a redirection that can fail: any but one to /dev/null and a
-// here-document or here-string whose text holds no expansion bash may reject, so `: >/nonexistent/x && cd R`
-// does not run the cd and neither does `: <<< $((1/0)) && cd R`.
+// redirectsMayFail is true for a statement with a redirection that can fail: any but one to /dev/null, a
+// duplication of a standard stream (`2>&1`, `1>&2`) and a here-document or here-string whose text holds no
+// expansion bash may reject, so `: >/nonexistent/x && cd R` does not run the cd and neither does
+// `: <<< $((1/0)) && cd R`. A duplication of another descriptor (`>&3`) fails when it is not open.
 func redirectsMayFail(s *syntax.Stmt) bool {
 	for _, r := range s.Redirs {
 		switch r.Op {
@@ -187,6 +192,9 @@ func redirectsMayFail(s *syntax.Stmt) bool {
 			if r.Word != nil && expansionMayFail(r.Word) {
 				return true
 			}
+			continue
+		}
+		if r.Word != nil && (r.Op == syntax.DplOut || r.Op == syntax.DplIn) && standardStreams[r.Word.Lit()] {
 			continue
 		}
 		if r.Word == nil || r.Word.Lit() != "/dev/null" {
