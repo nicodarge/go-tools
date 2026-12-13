@@ -190,10 +190,11 @@ func (k *walker) unsetFunctions(args []string) {
 // removeFunction marks the function name as one that may not exist any more, or every function for a name
 // built at run time.
 func (k *walker) removeFunction(name string) {
-	for known, def := range k.a.funcs {
+	for known, defs := range k.a.funcs {
 		if name == "" || hasDyn(name) || known == name {
-			def.maybe = true
-			k.a.funcs[known] = def
+			for index := range defs {
+				defs[index].maybe = true
+			}
 		}
 	}
 }

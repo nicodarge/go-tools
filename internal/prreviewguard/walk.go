@@ -76,9 +76,11 @@ type entry struct {
 	origin   string
 }
 
-// funcDef is a function the program defines. maybe is true when the definition may not have run: it follows a
-// statement that may discard its line, or is not a statement of the top level of the program (a branch, a
-// loop, a block, a text another command runs), so a call of the function may run another definition or none.
+// funcDef is a function the program defines. maybe is true when the definition may not have run, or may have
+// been refused: it follows a statement that may discard its line, is not a statement of the top level of the
+// program (a branch, a loop, a block, a text another command runs), or the command makes a function
+// read-only, which makes bash keep the definition it has. A call of the function may run any of the
+// definitions the program makes of its name, and none when one of them is maybe.
 type funcDef struct {
 	body  *syntax.Stmt
 	src   string
@@ -104,7 +106,7 @@ type analysis struct {
 	ansiCut           map[int]bool
 	entries           []entry
 	keys              map[string]bool
-	funcs             map[string]funcDef
+	funcs             map[string][]funcDef
 	traps             []trapDef
 	trapSeen          map[string]bool
 	rerunning         bool
@@ -862,7 +864,12 @@ func (k *walker) funcDecl(c *syntax.FuncDecl, st *state) {
 	k.a.shadowNames[name] = true
 	top := k.a.topStmt
 	unconditional := k.root && top != nil && top.Cmd == syntax.Command(c) && !top.Background && !top.Coprocess && !top.Negated
-	k.a.funcs[name] = funcDef{body: c.Body, src: k.src, maybe: k.a.mayHaveDiscarded() || !unconditional}
+	def := funcDef{body: c.Body, src: k.src, maybe: k.a.mayHaveDiscarded() || !unconditional || k.a.readonlyMention}
+	if def.maybe {
+		k.a.funcs[name] = appendDef(k.a.funcs[name], def)
+	} else {
+		k.a.funcs[name] = []funcDef{def}
+	}
 	inner := *st
 	kept, left := len(k.a.discards), len(k.a.leaves)
 	k.a.inFunc++
@@ -877,7 +884,7 @@ func (k *walker) funcDecl(c *syntax.FuncDecl, st *state) {
 // set itself; that can refuse a later push the assignment never reached. A prefix assignment of GH_REPO is
 // not applied, since the function table cannot tell which definition the shell runs: beside a push or a pull
 // request anywhere in the command the call is refused, elsewhere the function is read with the GH_REPO the shell had.
-func (k *walker) callFuncWith(def funcDef, env *envFx, st *state) {
+func (k *walker) callFuncWith(defs []funcDef, env *envFx, st *state) {
 	if env.ghRepoSet && k.mentionsPushOrPR() {
 		giveUp("a prefix assignment of GH_REPO before a function call")
 	}
@@ -885,10 +892,33 @@ func (k *walker) callFuncWith(def funcDef, env *envFx, st *state) {
 	folded.ghRepoSet = false
 	fold(&folded, st)
 	pre := *st
-	k.callFunc(def, st)
-	if def.maybe {
-		*st = merge(pre, *st)
+	var after state
+	maybe := false
+	for index, def := range defs {
+		run := pre
+		k.callFunc(def, &run)
+		if index == 0 {
+			after = run
+		} else {
+			after = merge(after, run)
+		}
+		maybe = maybe || def.maybe
 	}
+	if maybe {
+		after = merge(pre, after)
+	}
+	*st = after
+}
+
+// appendDef adds a definition that may not have run to the ones a function name already has, unless it is
+// one of them: a loop reads its body twice.
+func appendDef(defs []funcDef, def funcDef) []funcDef {
+	for _, known := range defs {
+		if known.body == def.body && known.src == def.src {
+			return defs
+		}
+	}
+	return append(defs, def)
 }
 
 func (k *walker) callFunc(def funcDef, st *state) {

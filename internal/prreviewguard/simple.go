@@ -29,8 +29,8 @@ func (k *walker) simple(words []string, quoted []bool, env *envFx, st *state, s 
 	if runsTrap(wrapped) {
 		k.a.trapMentioned = true
 	}
-	if def, ok := k.a.funcs[wrapped[0]]; ok {
-		k.callFuncWith(def, env, st)
+	if defs, ok := k.a.funcs[wrapped[0]]; ok {
+		k.callFuncWith(defs, env, st)
 	}
 	if text, ok := k.a.aliases[wrapped[0]]; ok && !k.a.expanding[wrapped[0]] && !quotedFirst {
 		k.expandAlias(wrapped[0], text, wrapped[1:], tailOf(quoted), env, st)
