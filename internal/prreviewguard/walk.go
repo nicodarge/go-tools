@@ -113,7 +113,7 @@ type analysis struct {
 	unit              int
 	quotedWord        bool
 	readonlyMention   bool
-	assocMention      bool
+	failglobMention   bool
 	inFunc            int
 	wholeMention      bool
 	scriptsOpens      bool
@@ -1038,7 +1038,23 @@ func (k *walker) call(c *syntax.CallExpr, s *syntax.Stmt, st *state) bool {
 		}
 	}
 	k.a.quotedWord = !plainLiteral(c.Args[head])
-	return k.simple(words, quoted, env, st, s)
+	return k.simple(words, quoted, env, st, s) && !callExpansionMayFail(c)
+}
+
+// callExpansionMayFail is true for a call whose words or prefix assignments hold an expansion bash may
+// reject (see expansionMayFail): the call is not run and fails, whichever builtin it names.
+func callExpansionMayFail(c *syntax.CallExpr) bool {
+	for _, as := range c.Assigns {
+		if expansionMayFail(as) {
+			return true
+		}
+	}
+	for _, w := range c.Args {
+		if expansionMayFail(w) {
+			return true
+		}
+	}
+	return false
 }
 
 // globReadBuiltins are the builtins whose options and names the guard reads: an unquoted glob in their

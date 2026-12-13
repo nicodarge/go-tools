@@ -18,13 +18,14 @@ var (
 	setFlags      = regexp.MustCompile(`^[-+][abefhkmnptuvxBCEHPT]+$`)
 	readonlyWords = mustGated(`(?i)\breadonly\b|\b(?:declare|typeset|local)\b[^\n;&|]*(?:[ \t]-[a-zA-Z]*r|[$\x60])`)
 
-	// assocWords are the declarations of an associative array, or of a variable with options built at run
-	// time: `declare -a y` fails for a name declared associative before it.
-	assocWords = mustGated(`\b(?:declare|typeset|local)\b[^\n;&|]*(?:[ \t]-[a-zA-Z]*A|[$\x60])`)
+	// failglobWords is a mention of failglob: with it set, a word with a glob that matches nothing fails
+	// the command it is in.
+	failglobWords = mustGated(`(?i)\bfailglob\b`)
 
-	// declOptions are the options of declare and typeset that cannot make the call fail: an indexed array,
-	// an exported variable, a global one.
-	declOptions = regexp.MustCompile(`^-[axg]+$`)
+	// declOptions are the options of declare and typeset that cannot make the call fail: an exported
+	// variable, a global one. `-a` is not one: it fails for a name declared associative, and for the name
+	// of an entry of BASH_ALIASES or BASH_CMDS, which bash does not let become an array.
+	declOptions = regexp.MustCompile(`^-[xg]+$`)
 )
 
 // readonlyNames are the variables bash sets read-only itself: unset fails on them.
@@ -192,7 +193,7 @@ func redirectsMayFail(s *syntax.Stmt) bool {
 // declCannotFail is true for export, declare and typeset given only plain names, valued or not, and for
 // declare and typeset the options of declOptions: any other option, a name that is not valid, a name bash
 // sets read-only, a subscript, an expansion bash may reject, any name when the command makes something
-// read-only, and `-a` when it declares an associative array can make them fail. local fails outside a
+// read-only, and a call a function or an alias may replace can make them fail. local fails outside a
 // function and readonly on a second value.
 func (k *walker) declCannotFail(c *syntax.DeclClause) bool {
 	switch c.Variant.Value {
@@ -200,7 +201,7 @@ func (k *walker) declCannotFail(c *syntax.DeclClause) bool {
 	default:
 		return false
 	}
-	if k.a.readonlyMention {
+	if k.a.readonlyMention || k.a.failglobMention || k.a.aliasDead || k.a.shadowNames[c.Variant.Value] || k.aliasedAmong([]string{c.Variant.Value}, false) {
 		return false
 	}
 	for _, assign := range c.Assigns {
@@ -210,7 +211,7 @@ func (k *walker) declCannotFail(c *syntax.DeclClause) bool {
 	}
 	for _, arg := range c.Args {
 		if arg.Name == nil {
-			if c.Variant.Value != "export" && arg.Value != nil && declOptions.MatchString(arg.Value.Lit()) && !k.a.assocMention {
+			if c.Variant.Value != "export" && arg.Value != nil && declOptions.MatchString(arg.Value.Lit()) {
 				continue
 			}
 			return false
@@ -225,7 +226,7 @@ func (k *walker) declCannotFail(c *syntax.DeclClause) bool {
 // assignsCannotFail is true for assignments with no substitution, whose status the last one gives, and no
 // expansion bash may reject, to names that are not read-only.
 func (k *walker) assignsCannotFail(assigns []*syntax.Assign) bool {
-	if k.a.readonlyMention {
+	if k.a.readonlyMention || k.a.failglobMention {
 		return false
 	}
 	for _, as := range assigns {
