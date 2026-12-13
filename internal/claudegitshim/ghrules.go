@@ -204,7 +204,7 @@ func (s *Shim) ghPRReady(rest []string) string {
 	switch {
 	case err != nil:
 		return "gh pr ready: " + err.Error()
-	case undo:
+	case undo || s.Profile.Sandbox:
 		return ""
 	case len(parsed.positionals) > 1:
 		return "gh pr ready names more than one pull request"

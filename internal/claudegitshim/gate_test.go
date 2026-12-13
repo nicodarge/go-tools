@@ -210,6 +210,7 @@ func TestPullRequestGateProfiles(t *testing.T) {
 		w.run(work, "commit", "-qam", "three")
 		return ""
 	}
+	plain := func(w *world, _, _ string) string { return w.mkdir(w.tmp + "/plain") }
 	tests := []struct {
 		name    string
 		sandbox bool
@@ -234,10 +235,29 @@ func TestPullRequestGateProfiles(t *testing.T) {
 			setup: func(w *world, work, _ string) string { w.run(work, "checkout", "-q", "production"); return "" }},
 		{name: "sandbox: -R of another repository", sandbox: true, args: "pr create -R nicodarge/other", record: agent, refused: "runs in the clone of nicodarge/ours"},
 		{name: "sandbox: ready", sandbox: true, args: "pr ready", record: agent},
-		{name: "sandbox: ready without a record", sandbox: true, args: "pr ready", refused: "gh pr ready: no clean local review"},
+		{name: "sandbox: ready needs no record", sandbox: true, args: "pr ready"},
 		{name: "sandbox: ready of a number", sandbox: true, args: "pr ready 5", record: agent},
-		{name: "sandbox: ready of a number, the record is for an older commit", sandbox: true, args: "pr ready 5", record: agent, setup: unpushed,
-			refused: "no clean local review"},
+		{name: "sandbox: ready of a number needs no record", sandbox: true, args: "pr ready 5"},
+		{name: "sandbox: ready of a number, the record is for an older commit", sandbox: true, args: "pr ready 5", record: agent, setup: unpushed},
+		{name: "sandbox: ready of a number, needs-changes last", sandbox: true, args: "pr ready 5",
+			record: func(w *world, work, tip string) {
+				agent(w, work, tip)
+				w.agentRecord(work, tip, "needs-changes")
+			}},
+		{name: "sandbox: ready of #number", sandbox: true, args: "pr ready #5"},
+		{name: "sandbox: ready of a URL", sandbox: true, args: "pr ready https://github.com/nicodarge/ours/pull/5"},
+		{name: "sandbox: ready of a branch", sandbox: true, args: "pr ready feat"},
+		{name: "sandbox: ready of a pull request of another repository", sandbox: true, args: "pr ready 5 -R nicodarge/other"},
+		{name: "sandbox: ready from outside a clone", sandbox: true, args: "pr ready 5 -R nicodarge/x", setup: plain},
+		{name: "sandbox: ready from outside a clone, by URL", sandbox: true, args: "pr ready https://github.com/nicodarge/x/pull/5", setup: plain},
+		{name: "sandbox: ready from outside a clone, bare", sandbox: true, args: "pr ready", setup: plain},
+		{name: "sandbox: ready still reads its flags", sandbox: true, args: "pr ready --frobnicate", refused: "gh pr ready:"},
+		{name: "sandbox: create from outside a clone still names a repository", sandbox: true, args: "pr create -R nicodarge/x", setup: plain,
+			refused: "outside a git clone"},
+		{name: "workstation: ready without a record", args: "pr ready", refused: "gh pr ready: no pr-reviewer verdict"},
+		{name: "workstation: ready from outside a clone", args: "pr ready 5 -R nicodarge/x", setup: plain, refused: "outside a git clone"},
+		{name: "workstation: ready by URL from outside a clone", args: "pr ready https://github.com/nicodarge/x/pull/5 -R nicodarge/x", setup: plain,
+			refused: "outside a git clone"},
 		{name: "sandbox: ready --undo needs no record", sandbox: true, args: "pr ready --undo"},
 		{name: "sandbox: the body rules still apply", sandbox: true, args: "pr create --body x", record: agent, refused: "--body-file"},
 		{name: "sandbox: merge still needs --match-head-commit", sandbox: true, args: "pr merge 5 --squash", refused: "--match-head-commit"},

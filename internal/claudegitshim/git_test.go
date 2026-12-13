@@ -51,6 +51,10 @@ func TestDecideGit(t *testing.T) {
 	showing := w.repo("showing", "https://github.com/other/showing.git")
 	w.run(showing, "config", "help.autocorrect", "show")
 
+	ghHelperConfig := w.mkdir(w.tmp+"/gh-helper") + "/gitconfig"
+	w.write(ghHelperConfig, "[credential \"https://github.com\"]\n\thelper =\n\thelper = !/usr/bin/gh auth git-credential\n"+
+		"[credential \"https://gist.github.com\"]\n\thelper =\n\thelper = !/usr/bin/gh auth git-credential\n")
+
 	execPath := w.run(work, "--exec-path")
 	tests := []struct {
 		name    string
@@ -157,6 +161,47 @@ func TestDecideGit(t *testing.T) {
 		{name: "a sequence editor that runs gh", cwd: work, args: "-c sequence.editor=gh~x rebase -i main", refused: "the configuration sequence.editor"},
 		{name: "a credential helper that is a program", cwd: work, args: "-c credential.helper=store push"},
 		{name: "a credential helper that runs git", cwd: work, args: "-c credential.https://github.com.helper=!git~x push", refused: "credential"},
+		{name: "the gh credential helper", cwd: work, args: "-c credential.helper=!/usr/bin/gh~auth~git-credential status"},
+		{name: "the gh credential helper at /bin/gh", cwd: work, args: "-c credential.helper=!/bin/gh~auth~git-credential status"},
+		{name: "the gh credential helper of a host", cwd: work, args: "-c credential.https://github.com.helper=!/usr/bin/gh~auth~git-credential push"},
+		{name: "the gh credential helper of a host, after an empty reset", cwd: work,
+			args: "-c credential.https://github.com.helper= -c credential.https://github.com.helper=!/usr/bin/gh~auth~git-credential status"},
+		{name: "the gh credential helper as the managed configuration writes it", cwd: work, args: "status", env: []string{"GIT_CONFIG_GLOBAL=" + ghHelperConfig}},
+		{name: "the gh credential helper as the managed configuration writes it, on a fetch", cwd: work, args: "fetch origin",
+			env: []string{"GIT_CONFIG_GLOBAL=" + ghHelperConfig}},
+		{name: "a bare gh credential helper", cwd: work, args: "-c credential.helper=!gh~auth~git-credential status", refused: "names git or gh"},
+		{name: "a gh credential helper that is not a shell command", cwd: work, args: "-c credential.helper=/usr/bin/gh~auth~git-credential status",
+			refused: "names git or gh"},
+		{name: "a gh credential helper at another absolute path", cwd: work, args: "-c credential.helper=!/usr/local/bin/gh~auth~git-credential status",
+			refused: "names git or gh"},
+		{name: "a gh credential helper at a relative path", cwd: work, args: "-c credential.helper=!./gh~auth~git-credential status", refused: "names git or gh"},
+		{name: "a gh credential helper at a path with a dot segment", cwd: work, args: "-c credential.helper=!/usr/bin/../bin/gh~auth~git-credential status",
+			refused: "names git or gh"},
+		{name: "a gh credential helper with a command after a semicolon", cwd: work,
+			args: "-c credential.helper=!/usr/bin/gh~auth~git-credential;~git~push status", refused: "names git or gh"},
+		{name: "a gh credential helper with a command after &&", cwd: work,
+			args: "-c credential.helper=!/usr/bin/gh~auth~git-credential~&&~git~push status", refused: "names git or gh"},
+		{name: "a gh credential helper with a command after ||", cwd: work,
+			args: "-c credential.helper=!/usr/bin/gh~auth~git-credential~||~git~push status", refused: "names git or gh"},
+		{name: "a gh credential helper piped", cwd: work, args: "-c credential.helper=!/usr/bin/gh~auth~git-credential~|~cat status", refused: "names git or gh"},
+		{name: "a gh credential helper with a substitution", cwd: work, args: "-c credential.helper=!/usr/bin/gh~auth~git-credential~$(id) status",
+			refused: "names git or gh"},
+		{name: "a gh credential helper with an extra argument", cwd: work, args: "-c credential.helper=!/usr/bin/gh~auth~git-credential~--x status",
+			refused: "names git or gh"},
+		{name: "a gh credential helper with a leading blank", cwd: work, args: "-c credential.helper=~!/usr/bin/gh~auth~git-credential status",
+			refused: "names git or gh"},
+		{name: "a gh credential helper with a trailing blank", cwd: work, args: "-c credential.helper=!/usr/bin/gh~auth~git-credential~ status",
+			refused: "names git or gh"},
+		{name: "a gh credential helper with another subcommand", cwd: work, args: "-c credential.helper=!/usr/bin/gh~auth~token status", refused: "names git or gh"},
+		{name: "a gh credential helper that is gh api", cwd: work, args: "-c credential.helper=!/usr/bin/gh~api~user status", refused: "names git or gh"},
+		{name: "a gh credential helper that is gh pr merge", cwd: work, args: "-c credential.helper=!/usr/bin/gh~pr~merge~5 status", refused: "names git or gh"},
+		{name: "a git credential helper", cwd: work, args: "-c credential.helper=!git~credential-store status", refused: "names git or gh"},
+		{name: "a git credential helper by path", cwd: work, args: "-c credential.helper=!/usr/bin/git~push status", refused: "names git or gh"},
+		{name: "the gh credential helper value under another key", cwd: work, args: "-c core.pager=!/usr/bin/gh~auth~git-credential status",
+			refused: "the configuration core.pager names git or gh"},
+		{name: "the gh credential helper next to a refused one", cwd: work,
+			args:    "-c credential.https://github.com.helper=!/usr/bin/gh~auth~git-credential -c credential.https://gist.github.com.helper=!git~x status",
+			refused: "names git or gh"},
 		{name: "an editor that does not name git", cwd: work, args: "-c core.editor=vim commit"},
 		{name: "GIT_EDITOR that names git", cwd: work, args: "commit", env: []string{"GIT_EDITOR=git commit"}, refused: "GIT_EDITOR names git or gh"},
 		{name: "GIT_SSH_COMMAND that names gh", cwd: work, args: "fetch", env: []string{"GIT_SSH_COMMAND=sh -c 'gh x'"}, refused: "GIT_SSH_COMMAND names git or gh"},
