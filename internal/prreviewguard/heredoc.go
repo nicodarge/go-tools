@@ -628,7 +628,7 @@ func (k *walker) stdinBodies(s *syntax.Stmt, st *state) {
 	reading.program = !reading.data && k.readsAsProgram(s, st)
 	reading.filter = !reading.data && k.bodyIsText(s, st)
 	for _, r := range bodies {
-		k.readAsShell(r, st, reading)
+		k.apart(func() { k.readAsShell(r, st, reading) })
 	}
 }
 
