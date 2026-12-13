@@ -202,6 +202,7 @@ func TestDecideGh(t *testing.T) {
 		{"api PUT merge from a file with a commit_message field", "api repos/o/r/pulls/5/merge -X PUT --input squash.json -f commit_message=x", "next to --input"},
 		{"api PUT merge from a file with a bypass_rules field", "api repos/o/r/pulls/5/merge -X PUT --input squash.json -F bypass_rules=true", "bypass_rules"},
 		{"api PUT merge from a file with a bracketed merge_method field", "api repos/o/r/pulls/5/merge -X PUT --input squash.json -f [merge_method]=merge", "next to --input"},
+		{"api PUT merge from a file with a doubly bracketed sha field", "api repos/o/r/pulls/5/merge -X PUT --input squash.json -f [sha][x]=abc1234", "next to --input"},
 		{"api PUT merge from a file with another field", "api repos/o/r/pulls/5/merge -X PUT --input squash.json -f x=1", ""},
 		{"api PUT merge from a file with an indexed sha field", "api repos/o/r/pulls/5/merge -X PUT --input squash.json -f sha[x]=abc1234", "next to --input"},
 		{"api PUT merge from a file with an array merge_method field", "api repos/o/r/pulls/5/merge -X PUT --input squash.json -f merge_method[]=merge", "next to --input"},

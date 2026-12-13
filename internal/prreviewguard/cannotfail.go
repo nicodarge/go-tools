@@ -178,15 +178,15 @@ func redirectsMayFail(s *syntax.Stmt) bool {
 	for _, r := range s.Redirs {
 		switch r.Op {
 		case syntax.Hdoc, syntax.DashHdoc:
-			if r.Hdoc == nil || !expansionMayFail(r.Hdoc) {
-				continue
+			if r.Hdoc != nil && expansionMayFail(r.Hdoc) {
+				return true
 			}
-			return true
+			continue
 		case syntax.WordHdoc:
-			if r.Word == nil || !expansionMayFail(r.Word) {
-				continue
+			if r.Word != nil && expansionMayFail(r.Word) {
+				return true
 			}
-			return true
+			continue
 		}
 		if r.Word == nil || r.Word.Lit() != "/dev/null" {
 			return true
@@ -229,13 +229,14 @@ func (k *walker) declCannotFail(c *syntax.DeclClause) bool {
 }
 
 // assignsCannotFail is true for assignments with no substitution, whose status the last one gives, and no
-// expansion bash may reject, to names that are not read-only.
+// expansion bash may reject, to names that are not read-only. A compound array assignment is not one: its
+// elements are globbed, and failglob fails it.
 func (k *walker) assignsCannotFail(assigns []*syntax.Assign) bool {
 	if k.a.readonlyMention {
 		return false
 	}
 	for _, as := range assigns {
-		if as.Name == nil || as.Index != nil || readonlyNames[as.Name.Value] || expansionMayFail(as) {
+		if as.Name == nil || as.Index != nil || as.Array != nil || readonlyNames[as.Name.Value] || expansionMayFail(as) {
 			return false
 		}
 		sub := false

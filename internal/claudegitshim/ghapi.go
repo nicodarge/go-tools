@@ -280,10 +280,14 @@ func isMergeAction(key string) bool {
 // up by mergeKeyName, so `merge_method[]`, `sha[x]` and `[merge_method]` count as the parameter they extend.
 var mergeRuleKeys = setOf("merge_method", "sha", "commit_title", "commit_message")
 
-// mergeKeyName is the parameter a request key names for the server: the key without the brackets around it,
-// up to its first `[`, so `[merge_method]` and `]merge_method` are `merge_method`.
+// mergeKeyName is the parameter a request key names for the server: the key without its leading brackets,
+// up to its next bracket, so `[merge_method]`, `]merge_method` and `[sha][x]` are `merge_method` and `sha`.
 func mergeKeyName(key string) string {
-	return cutAt(strings.Trim(key, "[]"), "[")
+	name := strings.TrimLeft(key, "[]")
+	if i := strings.IndexAny(name, "[]"); i >= 0 {
+		name = name[:i]
+	}
+	return name
 }
 
 // mergeParameterReason is the refusal for a merge parameter given where the rule does not read it, or ""
