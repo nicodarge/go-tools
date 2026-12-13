@@ -1749,6 +1749,10 @@ func TestConfigurationKeysNamedByTheUserRunCommands(t *testing.T) {
 		"an empty name, a trailer":           "git -c 'trailer..cmd=" + call + "' commit -m x --trailer x=1",
 		"an empty name, a remote":            "git -c 'remote..uploadpack=" + call + "' fetch origin",
 		"an empty name, a submodule":         "git -c 'submodule..update=!" + call + "' submodule update",
+		"a configured hook command":          "git -c 'hook.pre.command=" + call + "' commit -m x",
+		"a configured hook, in capitals":     "git -c 'Hook.Pre.Command=" + call + "' commit -m x",
+		"an empty name, a hook command":      "git -c 'hook..command=" + call + "' commit -m x",
+		"set by git config, a hook command":  "git config hook.pre.command '" + call + "'",
 		"an empty name, a format":            "git -c 'gpg..program=" + call + "' commit -S -m x",
 		"a mail identity, a server":          "git -c 'sendemail.work.smtpServer=" + call + "' send-email x",
 		"mail, a to command":                 "git -c 'sendemail.toCmd=" + call + "' send-email x",
@@ -1785,6 +1789,8 @@ func TestConfigurationKeysNamedByTheUserRunCommands(t *testing.T) {
 		"difftool, in braces":             "git -c 'difftool.t.cmd=vimdiff ${LOCAL} ${REMOTE}' -c diff.tool=t difftool -y",
 		"mergetool, quoted words":         "git -c 'mergetool.m.cmd=meld \"$LOCAL\" \"$BASE\" \"$REMOTE\" --output \"$MERGED\"' -c merge.tool=m mergetool -y",
 		"a textconv with a placeholder":   "git -c 'diff.x.textconv=convert %f -' diff",
+		"a hook command of make":          "git -c 'hook.pre.command=make test' commit -m x",
+		"a hook event":                    "git -c hook.pre.event=pre-commit commit -m x",
 		"a merge driver, placeholders":    "git -c 'merge.x.driver=merge-tool %O %A %B %L %P' merge topic",
 	}, "@unreviewed@", allowed, "")
 	// a value that cannot be read is refused with the key and the value, not with a bare "pr create"
