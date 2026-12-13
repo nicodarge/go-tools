@@ -650,11 +650,11 @@ Every path is resolved against `--root` with its symbolic links resolved (`filep
 | `api_error_status` | The HTTP status of a failed API call, `null` otherwise |
 | `num_turns` | The requests sent |
 | `usage` | The tokens of every request, added up |
-| `total_cost_usd` | The price of that usage, each reply at the rate of the model that served it, and a lower bound after a server-side fallback (see below) |
+| `total_cost_usd` | The price of that usage, each reply at the rate of the model that served it, and an estimate after a server-side fallback (see below) |
 
 Exit codes: `0` success, `1` any error (the JSON is printed whenever it can be), `124` when `--timeout` expired, as `timeout` does.
 
-`total_cost_usd` comes from the price table in `internal/apireview/cost.go`, the one place the rates live, with the five-minute cache write rate. `--model` with no entry is refused, never costed at zero. A reply served by a model with no entry (after a server-side fallback) is kept and costed at the rate of `--model`, with a warning on standard error. The usage of a reply is that of the attempt that produced it: the SDK exposes `usage.iterations`, one entry per attempt, but not which entries are billed, so an attempt a fallback declined is not counted and `total_cost_usd` may undercount after a fallback.
+`total_cost_usd` comes from the price table in `internal/apireview/cost.go`, the one place the rates live, with the five-minute cache write rate. `--model` with no entry is refused, never costed at zero. A reply served by a model with no entry (after a server-side fallback) is kept and costed at the rate of `--model`, with a warning on standard error. The usage of a reply is that of the attempt that produced it: the SDK exposes `usage.iterations`, one entry per attempt, but not which entries are billed, so an attempt a fallback declined is not counted, and a reply costed at the rate of `--model` can be over or under its real price: after a fallback, `total_cost_usd` is an estimate.
 
 ### How it is tested
 

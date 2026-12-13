@@ -439,3 +439,21 @@ func TestGlobOnAFileMatchesItsName(t *testing.T) {
 		t.Errorf("glob on a file = %q", got)
 	}
 }
+
+func TestGitFileIsNeverSearched(t *testing.T) {
+	tr := newTree(t)
+	if err := os.MkdirAll(filepath.Join(tr.root, "mod"), 0o750); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(tr.root, "mod", ".git"), []byte("gitdir: ../.git/modules/mod\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	c := tr.confiner(t)
+	mustFail(t, c, "read", map[string]any{"path": "mod/.git"}, ".git directory")
+	if got := mustOK(t, c, "grep", map[string]any{"pattern": "gitdir"}); got != "no matches" {
+		t.Errorf("a search reached a .git file: %q", got)
+	}
+	if got := mustOK(t, c, "glob", map[string]any{"pattern": "**/*", "path": "mod"}); got != "no files match" {
+		t.Errorf("glob listed a .git file: %q", got)
+	}
+}
