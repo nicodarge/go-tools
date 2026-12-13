@@ -109,12 +109,62 @@ func (s *Shim) checkSpawners(gitPath string, cmd gitCmd) string {
 				return reason
 			}
 		}
+	case "send-email":
+		for _, command := range sendEmailCommands(cmd.rest) {
+			if reason := shellBodyReason("git send-email", command); reason != "" {
+				return reason
+			}
+		}
 	case "filter-branch", "difftool":
 		if reason := shellBodyReason("git "+cmd.sub, strings.Join(cmd.rest, " ")); reason != "" {
 			return reason
 		}
 	}
 	return ""
+}
+
+// sendEmailCommandOptions are the options of git send-email whose value it runs through a shell.
+var sendEmailCommandOptions = []string{"to-cmd", "cc-cmd", "header-cmd", "sendmail-cmd"}
+
+// sendEmailCommands are the values of the send-email options that name a command, with one or two dashes
+// as Getopt::Long reads them, glued or apart. A name of three characters or more that starts one of them
+// counts as an abbreviation of it: send-email's own option table is longer than the four, so a name
+// that is ambiguous there is read as a command here, which only refuses more.
+func sendEmailCommands(args []string) []string {
+	var values []string
+	for index := 0; index < len(args); index++ {
+		arg := args[index]
+		if arg == "--" {
+			break
+		}
+		if !strings.HasPrefix(arg, "-") {
+			continue
+		}
+		name, value, glued := strings.Cut(strings.TrimPrefix(strings.TrimPrefix(arg, "-"), "-"), "=")
+		if !namesSendEmailCommand(name) {
+			continue
+		}
+		switch {
+		case glued:
+			values = append(values, value)
+		case index+1 < len(args):
+			index++
+			values = append(values, args[index])
+		}
+	}
+	return values
+}
+
+func namesSendEmailCommand(name string) bool {
+	if len(name) < 3 {
+		return false
+	}
+	for _, option := range sendEmailCommandOptions {
+		if strings.HasPrefix(option, name) {
+			return true
+		}
+	}
+	return false
 }
 
 // matchLong is the option of the subcommand a long option name stands for, spelled in full or as the one

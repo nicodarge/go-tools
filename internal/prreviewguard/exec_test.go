@@ -80,6 +80,11 @@ func TestGitRunsStringsAsCommands(t *testing.T) {
 		"filter-branch msg":                  "git filter-branch --msg-filter='" + call + "' HEAD",
 		"difftool --extcmd":                  "git difftool --extcmd='" + call + "' HEAD~1",
 		"difftool -x":                        "git difftool -x '" + call + "' HEAD~1",
+		"send-email --to-cmd=":               "git send-email --to-cmd='" + call + " #' x.patch",
+		"send-email --to-cmd apart":          "git send-email --to-cmd '" + call + "' x.patch",
+		"send-email --cc-cmd=":               "git send-email --cc-cmd='" + call + "' x.patch",
+		"send-email --header-cmd=":           "git send-email --header-cmd='" + call + "' x.patch",
+		"send-email --sendmail-cmd=":         "git send-email --sendmail-cmd='" + call + "' x.patch",
 		"clone -u":                           "git clone -u '" + call + "' ssh://h/x",
 		"clone --upload-pack":                "git clone --upload-pack='" + call + "' ssh://h/x",
 		"fetch --upload-pack":                "git fetch --upload-pack '" + call + "' origin",
@@ -114,6 +119,8 @@ func TestGitRunsStringsAsCommands(t *testing.T) {
 	}, "@unreviewed@", refused, "Refused:")
 	runCases(t, fx, map[string]string{
 		"rebase -x of a test run":      "git rebase -x 'make test' HEAD~1",
+		"send-email to an address":     "git send-email --to=a@b.c x.patch",
+		"send-email --to-cmd of make":  "git send-email --to-cmd='make maintainers' x.patch",
 		"bisect run of a test run":     "git bisect run make test",
 		"submodule foreach of status":  "git submodule foreach 'git status'",
 		"filter-branch of a rewrite":   "git filter-branch --msg-filter 'sed s/a/b/' HEAD",

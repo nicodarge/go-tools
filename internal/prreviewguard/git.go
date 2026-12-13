@@ -20,7 +20,8 @@ var (
 	// commandKeys are the configuration keys whose value git runs as a command.
 	commandKeys = setOf("core.sshcommand", "core.editor", "core.pager", "core.askpass", "core.fsmonitor", "core.gitproxy",
 		"sequence.editor", "diff.external", "gpg.program", "credential.helper", "instaweb.httpd")
-	filterFlag = regexp.MustCompile(`^--(?:tree|index|env|msg|commit|parent|tag-name)-filter(?:=|$)`)
+	filterFlag  = regexp.MustCompile(`^--(?:tree|index|env|msg|commit|parent|tag-name)-filter(?:=|$)`)
+	mailCmdFlag = regexp.MustCompile(`^--(?:to|cc|header|sendmail)-cmd(?:=|$)`)
 )
 
 func isNoVerify(arg string) bool {
@@ -237,8 +238,9 @@ func (k *walker) gitHit(args []string, st *state, env *envFx) (h *hit, cwd strin
 }
 
 // gitRuns reads the strings that git itself runs as commands: the commands of rebase --exec, bisect run,
-// submodule foreach, the filters of filter-branch, difftool --extcmd, and the programs that fetch, clone
-// and push run on the other side (--upload-pack, --receive-pack, --exec, clone -u).
+// submodule foreach, the filters of filter-branch, difftool --extcmd, the commands of send-email
+// (--to-cmd, --cc-cmd, --header-cmd, --sendmail-cmd), and the programs that fetch, clone and push run on
+// the other side (--upload-pack, --receive-pack, --exec, clone -u).
 func (k *walker) gitRuns(sub string, rest []string, st *state, env *envFx) {
 	run := func(text string) {
 		if text != "" {
@@ -258,9 +260,9 @@ func (k *walker) gitRuns(sub string, rest []string, st *state, env *envFx) {
 		case strings.HasPrefix(arg, "ext::"):
 			run(strings.TrimPrefix(arg, "ext::"))
 		case hasGlued && (name == "--exec" || name == "--upload-pack" || name == "--receive-pack" || name == "--extcmd" ||
-			filterFlag.MatchString(arg)):
+			filterFlag.MatchString(arg) || mailCmdFlag.MatchString(arg)):
 			run(glued)
-		case arg == "--exec" || arg == "--upload-pack" || arg == "--receive-pack" || arg == "--extcmd" || filterFlag.MatchString(arg):
+		case arg == "--exec" || arg == "--upload-pack" || arg == "--receive-pack" || arg == "--extcmd" || filterFlag.MatchString(arg) || mailCmdFlag.MatchString(arg):
 			run(value)
 		case sub == "rebase" && arg == "-x", sub == "difftool" && arg == "-x", sub == "clone" && arg == "-u":
 			run(value)
