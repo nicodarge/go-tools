@@ -4007,11 +4007,14 @@ func TestAnythingThatMayFailKeepsTheDirectoryOfAChain(t *testing.T) {
 		"a break in a while loop before a cd":                                                 "while true; do break; cd @reviewed@; done\ngh pr create --fill",
 	}, "@unreviewed@", refused, "Refused:")
 	runCases(t, fx, map[string]string{
-		"source of a here-document that changes directory":  "source /dev/stdin <<'EOF'\ncd @unreviewed@\nEOF\ngh pr create --fill",
-		"dot of a here-document that changes directory":     ". /dev/stdin <<'EOF'\ncd @unreviewed@\nEOF\ngh pr create --fill",
-		"source of a here-string that changes directory":    "source /dev/stdin <<<\"cd @unreviewed@\"\ngh pr create --fill",
-		"source of a here-string with a run-time directory": "d=@unreviewed@; source /dev/stdin <<<\"cd $d\"\ngh pr create --fill",
-		"source of a here-document with an eval":            "source /dev/stdin <<'EOF'\neval \"cd @unreviewed@\"\nEOF\ngh pr create --fill",
+		"source of a here-document that changes directory":                          "source /dev/stdin <<'EOF'\ncd @unreviewed@\nEOF\ngh pr create --fill",
+		"dot of a here-document that changes directory":                             ". /dev/stdin <<'EOF'\ncd @unreviewed@\nEOF\ngh pr create --fill",
+		"source of a here-string that changes directory":                            "source /dev/stdin <<<\"cd @unreviewed@\"\ngh pr create --fill",
+		"source of a here-string with a run-time directory":                         "d=@unreviewed@; source /dev/stdin <<<\"cd $d\"\ngh pr create --fill",
+		"source of a here-document with an eval":                                    "source /dev/stdin <<'EOF'\neval \"cd @unreviewed@\"\nEOF\ngh pr create --fill",
+		"a continue, then the next iteration of a for loop that runs gh first":      "for i in 1 2; do gh pr create --fill; cd @unreviewed@; continue; cd @reviewed@; done",
+		"a continue, then the next iteration of a while loop that runs gh first":    "n=0; while [ $n -lt 2 ]; do n=$((n+1)); gh pr create --fill; cd @unreviewed@; continue; cd @reviewed@; done",
+		"a continue 2 from an inner loop, then the next iteration of the outer one": "for i in 1 2; do gh pr create --fill; for j in 1; do cd @unreviewed@; continue 2; done; cd @reviewed@; done",
 	}, "@reviewed@", refused, "Refused:")
 	runCases(t, fx, map[string]string{
 		"a colon with a quoted here-document that holds a division by zero": ": <<'EOF' && cd @reviewed@\n$((1/0))\nEOF\ngh pr create --fill",

@@ -85,11 +85,13 @@ type funcDef struct {
 	maybe bool
 }
 
-// leave is a return, break or continue the walk met: st is the state where it ran, and levels how many
-// enclosing bodies it leaves (a function for a return, a loop for a plain break or continue).
+// leave is a return, break or continue the walk met: st is the state where it ran, levels how many
+// enclosing bodies it leaves (a function for a return, a loop for a plain break or continue), and next is
+// true for a continue, which starts the next iteration of the loop it names.
 type leave struct {
 	st     state
 	levels int
+	next   bool
 }
 
 // leavesFunction is the levels of a leave that no loop stops: a return, and a break or continue with an
@@ -675,7 +677,7 @@ func (k *walker) noteLeave(name string, args []string, st *state) {
 	default:
 		return
 	}
-	k.a.leaves = append(k.a.leaves, leave{st: *st, levels: levels})
+	k.a.leaves = append(k.a.leaves, leave{st: *st, levels: levels, next: name == "continue"})
 }
 
 // endLoopLeaves ends a loop: a break or continue in it (the leaves recorded after kept) may have left the
@@ -686,11 +688,22 @@ func (a *analysis) endLoopLeaves(st *state, kept int) {
 	for _, l := range a.leaves[kept:] {
 		*st = merge(*st, l.st)
 		if l.levels > 1 {
-			outer = append(outer, leave{st: l.st, levels: l.levels - 1})
+			outer = append(outer, leave{st: l.st, levels: l.levels - 1, next: l.next})
 		}
 	}
 	a.leaves = a.leaves[:kept]
 	a.leaves = append(a.leaves, outer...)
+}
+
+// nextIteration is the state the next iteration of a loop starts from: from, merged with the state at each
+// continue the walk met in its body (the leaves recorded after kept), which jumps over the end of the body.
+func (a *analysis) nextIteration(from state, kept int) state {
+	for _, l := range a.leaves[kept:] {
+		if l.next {
+			from = merge(from, l.st)
+		}
+	}
+	return from
 }
 
 // endFuncLeaves ends a function body: a return, break or continue in it may have left before its last
@@ -791,7 +804,7 @@ func (k *walker) whileClause(c *syntax.WhileClause, st *state) {
 		return cond, body
 	}
 	c1, b1 := pass(start)
-	c2, _ := pass(merge(start, b1))
+	c2, _ := pass(k.a.nextIteration(merge(start, b1), kept))
 	*st = merge(c1, c2)
 	k.a.endLoopLeaves(st, kept)
 }
@@ -815,7 +828,7 @@ func (k *walker) forClause(c *syntax.ForClause, st *state) {
 	start := *st
 	body := start
 	k.stmtList(c.Do, &body)
-	again := merge(start, body)
+	again := k.a.nextIteration(merge(start, body), kept)
 	second := again
 	k.stmtList(c.Do, &second)
 	*st = merge(again, second)
