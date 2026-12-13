@@ -123,13 +123,15 @@ func (s *Shim) checkSpawners(gitPath string, cmd gitCmd) string {
 	return ""
 }
 
-// sendEmailCommandOptions are the options of git send-email whose value it runs through a shell.
-var sendEmailCommandOptions = []string{"to-cmd", "cc-cmd", "header-cmd", "sendmail-cmd"}
+// sendEmailCommandOptions are the options of git send-email whose value it runs: through a shell for the
+// four commands, as a program for the mail server (--smtp-server takes a host or the path of a sendmail-like
+// program, the twin of sendemail.smtpServer).
+var sendEmailCommandOptions = []string{"to-cmd", "cc-cmd", "header-cmd", "sendmail-cmd", "smtp-server"}
 
 // sendEmailCommands are the values of the send-email options that name a command, with one or two dashes
 // as Getopt::Long reads them, glued or apart. A name of three characters or more that starts one of them
-// counts as an abbreviation of it: send-email's own option table is longer than the four, so a name
-// that is ambiguous there is read as a command here, which only refuses more.
+// counts as an abbreviation of it: send-email's own option table is longer than sendEmailCommandOptions, so
+// a name that is ambiguous there is read as a command here, which only refuses more.
 func sendEmailCommands(args []string) []string {
 	var values []string
 	for index := 0; index < len(args); index++ {
