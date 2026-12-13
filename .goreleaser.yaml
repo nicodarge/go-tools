@@ -88,6 +88,15 @@ builds:
     goarch: [amd64, arm64]
     flags: [-trimpath]
 
+  - id: api-review
+    main: ./cmd/api-review
+    binary: api-review
+    env:
+      - CGO_ENABLED=0
+    goos: [linux]
+    goarch: [amd64, arm64]
+    flags: [-trimpath]
+
 archives:
   - formats: [binary]
     name_template: "{{ .Binary }}_{{ .Os }}_{{ .Arch }}"

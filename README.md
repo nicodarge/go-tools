@@ -591,6 +591,75 @@ paperclip-plugin-check [--tag vX.Y.Z] [--binary FILE] <plugin directory>
 
 The two paths in `package.json` and the files they name are read inside the plugin directory and may not leave it; `--binary` may be anywhere. Every problem found is printed to standard error, one per line. Exit codes: `0` the directory is valid, `1` it is not, `2` a usage error.
 
+## api-review
+
+`api-review` reviews a pull request by calling the Anthropic Messages API directly, through the official Go SDK. It sends a system prompt and a user prompt, lets the model read a checkout with three read-only tools, and prints one JSON object shaped like the result of `claude -p --output-format json`, so a script that parses that result can read this one.
+
+```text
+api-review --prompt-file FILE --system-file FILE [--model ID] [--effort LEVEL] [--timeout DURATION] [--max-turns N] [--root DIR]
+```
+
+| Flag | Default | Meaning |
+| --- | --- | --- |
+| `--prompt-file` | none, required | The user message |
+| `--system-file` | none, required | The system prompt; a leading YAML front matter block (`---` to `---`) is dropped, so an agent definition can be passed as it is |
+| `--model` | `claude-sonnet-5-5` | The model; it must have a price in `internal/apireview/cost.go`, or the run is refused before any request |
+| `--effort` | `high` | `output_config.effort`: `low`, `medium`, `high`, `xhigh` or `max` |
+| `--timeout` | `20m` | A Go duration bounding the whole run |
+| `--max-turns` | `60` | The most requests a run sends |
+| `--root` | `.` | The directory the tools may read |
+
+Flags may be written with one or two dashes, and `-h` prints the usage and exits `0`. Diagnostics (one line per request and per tool call) go to standard error; standard output holds the JSON object only.
+
+### Credentials
+
+The client is the SDK's zero-argument one and the tool adds nothing to it. The SDK takes the first credential source that is set: `ANTHROPIC_API_KEY`, `ANTHROPIC_AUTH_TOKEN`, a profile named by `ANTHROPIC_PROFILE`, then workload identity federation from `ANTHROPIC_FEDERATION_RULE_ID`, `ANTHROPIC_ORGANIZATION_ID` and `ANTHROPIC_IDENTITY_TOKEN_FILE` (or `ANTHROPIC_IDENTITY_TOKEN`), with `ANTHROPIC_WORKSPACE_ID` when the rule covers more than one workspace. With federation the SDK reads the identity token file at every token exchange, the first one and each later one, and caches the access token until shortly before it expires. `ANTHROPIC_BASE_URL` redirects the requests.
+
+### The request
+
+- Each turn is one streamed request that sets `thinking` to adaptive, `output_config.effort` from `--effort` and `max_tokens` to 64000, and sends the server-side `fallbacks: "default"` with its beta header, so a request a safety classifier declines is retried on the model Anthropic names for that category.
+- The system prompt carries a cache breakpoint, which caches the tools too since they render before it, and a top-level automatic breakpoint follows the end of the conversation as it grows.
+- The history is append-only: each reply goes back as received, thinking blocks included. The one exception is the API's own rule after a fallback in the middle of a reply: the thinking and tool calls before the last `fallback` block are left out, and the calls there are not run.
+- `tool_use` runs the tools and sends their results; `end_turn` ends the run and its text blocks are the result; `pause_turn` sends the reply back as it is; `max_tokens`, `refusal` and any other stop reason end the run as an error, and a reply cut off at `max_tokens` never has its tool calls run.
+
+### Tools
+
+Each tool has a strict schema (`strict: true`, `additionalProperties: false`). A bad call, a refused path or a failed read comes back as a `tool_result` with `is_error: true`; it never stops the run. Nothing runs a command.
+
+| Tool | Does | Caps |
+| --- | --- | --- |
+| `read` | A text file with numbered lines, from an optional line `offset`, for an optional `limit` | 2000 lines, 64 KiB and 2000 bytes a line; the result names the offset that continues |
+| `grep` | A Go regular expression (RE2) over the files under `path`, optionally only those matching `glob`, as `path:line:text` | 200 matches, 64 KiB, 300 bytes a match, files over 2 MiB and binary files skipped |
+| `glob` | The files whose path matches a glob (`*`, `?`, `**`, `[abc]`, `{a,b}`) under `path` | 500 paths |
+
+A truncated result says so. A `glob` with no slash matches file names at any depth; one with a slash matches the path below `path`. Walks do not follow or list symbolic links, devices or FIFOs, and skip `.git`.
+
+Every path is resolved against `--root` with its symbolic links resolved (`filepath.EvalSymlinks`) and refused when the result is outside it, whether it got there by an absolute name, a `..` element or a link; the files are then opened through an `os.Root`, without blocking, and checked to be regular files, so a FIFO or a device is refused and a file swapped after the check cannot leave the root either. A path under the root as it was given, before its links were resolved, is accepted.
+
+### Output
+
+```json
+{"type":"result","subtype":"success","is_error":false,"api_error_status":null,"result":"...","num_turns":3,"total_cost_usd":0.0412,"usage":{"input_tokens":1200,"output_tokens":3400,"cache_creation_input_tokens":15000,"cache_read_input_tokens":42000}}
+```
+
+| Field | Content |
+| --- | --- |
+| `result` | The text blocks of the last reply, concatenated; the error message when `is_error` is true |
+| `subtype` | `success`, `error_max_turns` or `error_during_execution` |
+| `is_error` | `true` for any failure, a usage error included |
+| `api_error_status` | The HTTP status of a failed API call, `null` otherwise |
+| `num_turns` | The requests sent |
+| `usage` | The tokens of every request, added up |
+| `total_cost_usd` | The price of that usage, each reply at the rate of the model that served it (see below) |
+
+Exit codes: `0` success, `1` any error (the JSON is printed whenever it can be), `124` when `--timeout` expired, as `timeout` does.
+
+`total_cost_usd` comes from the price table in `internal/apireview/cost.go`, the one place the rates live, with the five-minute cache write rate. A model with no entry is refused, never costed at zero. The usage of a reply is that of the attempt that produced it, so an attempt a fallback declined is not counted.
+
+### How it is tested
+
+No test calls the real API. A fake Messages API (`httptest`) serves streamed replies for the tool round trip, each stop reason, the fallback boundary, an API error and a timeout, and checks what the tool sends, down to the cache breakpoints and the tool schemas. The same fake plays the token endpoint for the federation test, which checks that the token file is read again on the second exchange. The confinement tests build symbolic links out of the root, `..` paths, absolute paths and a FIFO.
+
 ## Adding a tool
 
 1. Create `cmd/<tool>/main.go` (package `main`) and put reusable code under `internal/`.
