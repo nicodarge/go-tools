@@ -302,11 +302,12 @@ func failsOnExpand(op syntax.ParExpOperator) bool {
 }
 
 // discardsLine is true for a statement whose own words or redirections hold an expansion bash may reject
-// (see expansionMayFail), or a glob that may match nothing with failglob set: bash then abandons the rest of
-// the command line, so a `cd` after it on the line, in the same block or in the same function body does not
-// run. A redirection that fails to open does not do it, and neither does a statement that runs in a child:
-// a background command, and the stages of a pipeline, which binary reads apart.
-func discardsLine(s *syntax.Stmt) bool {
+// (see expansionMayFail), or a glob that may match nothing with failglob set, or an assignment bash refuses
+// (see assignsMayDiscard): bash then abandons the rest of the command line, so a `cd` after it on the line,
+// in the same block or in the same function body does not run. A redirection that fails to open does not do
+// it, and neither does a statement that runs in a child: a background command, and the stages of a
+// pipeline, which binary reads apart.
+func (k *walker) discardsLine(s *syntax.Stmt) bool {
 	if s.Background || s.Coprocess {
 		return false
 	}
@@ -321,16 +322,24 @@ func discardsLine(s *syntax.Stmt) bool {
 	}
 	switch c := s.Cmd.(type) {
 	case *syntax.CallExpr:
+		if len(c.Args) == 0 && k.assignsMayDiscard(c.Assigns) {
+			return true
+		}
 		return callExpansionMayFail(c) || callGlobMayFail(c) || assignsGlobMayFail(c.Assigns)
 	case *syntax.DeclClause:
 		return expansionMayFail(c) || assignsGlobMayFail(c.Assigns) || assignsGlobMayFail(c.Args)
+	case *syntax.LetClause, *syntax.ArithmCmd:
+		return expansionMayFail(c)
 	case *syntax.ForClause:
-		if loop, ok := c.Loop.(*syntax.WordIter); ok {
+		switch loop := c.Loop.(type) {
+		case *syntax.WordIter:
 			for _, w := range loop.Items {
 				if expansionMayFail(w) || wordGlobMayFail(w) {
 					return true
 				}
 			}
+		case *syntax.CStyleLoop:
+			return expansionMayFail(loop)
 		}
 	case *syntax.CaseClause:
 		if expansionMayFail(c.Word) {
@@ -345,6 +354,23 @@ func discardsLine(s *syntax.Stmt) bool {
 		}
 	case *syntax.TestClause:
 		return expansionMayFail(c.X)
+	}
+	return false
+}
+
+// assignsMayDiscard is true for a statement of assignments alone that bash may refuse, which abandons the
+// line: any assignment when the command makes something read-only (a name reference may point at a
+// read-only name, `declare -n n=UID; n=5`), an assignment to a name bash sets read-only itself, and an
+// assignment to an element, whose subscript is arithmetic (`a[-1]=x` on an empty array). This is not
+// assignsCannotFail: an assignment with a substitution (`x=$(cmd); cd R`) does not discard the line.
+func (k *walker) assignsMayDiscard(assigns []*syntax.Assign) bool {
+	if k.a.readonlyMention {
+		return true
+	}
+	for _, as := range assigns {
+		if as.Index != nil || (as.Name != nil && readonlyNames[as.Name.Value]) {
+			return true
+		}
 	}
 	return false
 }

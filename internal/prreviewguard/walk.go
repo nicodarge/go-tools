@@ -545,7 +545,7 @@ func (k *walker) expansionAssigns(x *syntax.ParamExp, st *state) {
 func (k *walker) stmt(s *syntax.Stmt, st *state) bool {
 	k.tick()
 	k.a.confirmDiscard()
-	if discardsLine(s) {
+	if k.discardsLine(s) {
 		pre := *st
 		k.a.discardPending = &pre
 	}
