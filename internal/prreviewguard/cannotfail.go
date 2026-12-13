@@ -17,6 +17,14 @@ var (
 	signalName    = regexp.MustCompile(`(?i)^(?:(?:SIG)?(?:HUP|INT|QUIT|ILL|TRAP|ABRT|BUS|FPE|USR1|SEGV|USR2|PIPE|ALRM|TERM|CHLD|CONT|TSTP|TTIN|TTOU|URG|XCPU|XFSZ|VTALRM|PROF|WINCH|IO|PWR|SYS)|EXIT|ERR|DEBUG|RETURN|[0-9]|[12][0-9]|3[01])$`)
 	setFlags      = regexp.MustCompile(`^[-+][abefhkmnptuvxBCEHPT]+$`)
 	readonlyWords = mustGated(`(?i)\breadonly\b|\b(?:declare|typeset|local)\b[^\n;&|]*(?:[ \t]-[a-zA-Z]*r|[$\x60])`)
+
+	// assocWords are the declarations of an associative array, or of a variable with options built at run
+	// time: `declare -a y` fails for a name declared associative before it.
+	assocWords = mustGated(`\b(?:declare|typeset|local)\b[^\n;&|]*(?:[ \t]-[a-zA-Z]*A|[$\x60])`)
+
+	// declOptions are the options of declare and typeset that cannot make the call fail: an indexed array,
+	// an exported variable, a global one.
+	declOptions = regexp.MustCompile(`^-[axg]+$`)
 )
 
 // readonlyNames are the variables bash sets read-only itself: unset fails on them.
@@ -181,9 +189,11 @@ func redirectsMayFail(s *syntax.Stmt) bool {
 	return false
 }
 
-// declCannotFail is true for export, declare and typeset given only plain names, valued or not: an option,
-// a name that is not valid, a name bash sets read-only, a subscript or any name when the command makes
-// something read-only can make them fail. local fails outside a function and readonly on a second value.
+// declCannotFail is true for export, declare and typeset given only plain names, valued or not, and for
+// declare and typeset the options of declOptions: any other option, a name that is not valid, a name bash
+// sets read-only, a subscript, an expansion bash may reject, any name when the command makes something
+// read-only, and `-a` when it declares an associative array can make them fail. local fails outside a
+// function and readonly on a second value.
 func (k *walker) declCannotFail(c *syntax.DeclClause) bool {
 	switch c.Variant.Value {
 	case "export", "declare", "typeset":
@@ -193,22 +203,33 @@ func (k *walker) declCannotFail(c *syntax.DeclClause) bool {
 	if k.a.readonlyMention {
 		return false
 	}
+	for _, assign := range c.Assigns {
+		if expansionMayFail(assign) {
+			return false
+		}
+	}
 	for _, arg := range c.Args {
-		if arg.Name == nil || arg.Array != nil || arg.Index != nil || !unsetName.MatchString(arg.Name.Value) || readonlyNames[arg.Name.Value] {
+		if arg.Name == nil {
+			if c.Variant.Value != "export" && arg.Value != nil && declOptions.MatchString(arg.Value.Lit()) && !k.a.assocMention {
+				continue
+			}
+			return false
+		}
+		if arg.Array != nil || arg.Index != nil || !unsetName.MatchString(arg.Name.Value) || readonlyNames[arg.Name.Value] || expansionMayFail(arg) {
 			return false
 		}
 	}
 	return true
 }
 
-// assignsCannotFail is true for assignments with no substitution, whose status the last one gives, to
-// names that are not read-only.
+// assignsCannotFail is true for assignments with no substitution, whose status the last one gives, and no
+// expansion bash may reject, to names that are not read-only.
 func (k *walker) assignsCannotFail(assigns []*syntax.Assign) bool {
 	if k.a.readonlyMention {
 		return false
 	}
 	for _, as := range assigns {
-		if as.Name == nil || as.Index != nil || readonlyNames[as.Name.Value] {
+		if as.Name == nil || as.Index != nil || readonlyNames[as.Name.Value] || expansionMayFail(as) {
 			return false
 		}
 		sub := false
@@ -224,4 +245,26 @@ func (k *walker) assignsCannotFail(assigns []*syntax.Assign) bool {
 		}
 	}
 	return true
+}
+
+// expansionMayFail is true for a node with an expansion bash may reject, which fails the command: an
+// arithmetic expansion (`$((1/0))`, `$[1/0]`), a subscript or a slice, which are arithmetic, an indirect
+// expansion, and `${x:?}`. A command substitution is not looked into: it runs in a subshell, and its
+// failure is its status.
+func expansionMayFail(node syntax.Node) bool {
+	fails := false
+	syntax.Walk(node, func(n syntax.Node) bool {
+		switch x := n.(type) {
+		case *syntax.CmdSubst, *syntax.ProcSubst:
+			return false
+		case *syntax.ArithmExp:
+			fails = true
+		case *syntax.ParamExp:
+			if x.Index != nil || x.Slice != nil || x.Excl || (x.Exp != nil && (x.Exp.Op == syntax.ErrorUnset || x.Exp.Op == syntax.ErrorUnsetOrNull)) {
+				fails = true
+			}
+		}
+		return !fails
+	})
+	return fails
 }

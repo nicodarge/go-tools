@@ -113,6 +113,7 @@ type analysis struct {
 	unit              int
 	quotedWord        bool
 	readonlyMention   bool
+	assocMention      bool
 	inFunc            int
 	wholeMention      bool
 	scriptsOpens      bool

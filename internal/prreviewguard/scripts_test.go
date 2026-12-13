@@ -144,6 +144,13 @@ func TestAFileGitApplyWritesIsReadWhereItRuns(t *testing.T) {
 		"a split word across a context line":                      "printf 'ate --fill\\n' > x.sh\ngit apply <<'PATCH'\n--- a/x.sh\n+++ b/x.sh\n@@ -1 +1,2 @@\n+gh pr cre\\\n ate --fill\nPATCH\nbash x.sh",
 		"a split word that starts with a context line":            "printf 'gh pr cre\\\\\\n' > x.sh\ngit apply <<'PATCH'\n--- a/x.sh\n+++ b/x.sh\n@@ -1 +1,2 @@\n gh pr cre\\\n+ate --fill\nPATCH\nbash x.sh",
 		"a split word in a chain of added and context lines":      "printf 're\\\\\\n' > x.sh\ngit apply <<'PATCH'\n--- a/x.sh\n+++ b/x.sh\n@@ -1 +1,3 @@\n+gh pr c\\\n re\\\n+ate --fill\nPATCH\nbash x.sh",
+		"a no-newline marker joins two added lines":               "git apply <<'PATCH'\n--- /dev/null\n+++ b/x.sh\n@@ -0,0 +1,2 @@\n+gh pr cre\n\\ No newline at end of file\n+ate --fill\nPATCH\nbash x.sh",
+		"a no-newline marker, whitespace fixed":                   "git apply --whitespace=fix <<'PATCH'\n--- /dev/null\n+++ b/x.sh\n@@ -0,0 +1,2 @@\n+gh pr cre   \n\\ No newline at end of file\n+ate --fill\nPATCH\nbash x.sh",
+		"a no-newline marker joins three added lines":             "git apply <<'PATCH'\n--- /dev/null\n+++ b/x.sh\n@@ -0,0 +1,3 @@\n+gh pr \n\\ No newline at end of file\n+cre\n\\ No newline at end of file\n+ate --fill\nPATCH\nbash x.sh",
+		"a split word across a removed line":                      "git apply <<'PATCH'\n--- a/x.sh\n+++ b/x.sh\n@@ -1,2 +1,2 @@\n gh pr cre\\\n-old\n+ate --fill\nPATCH\nbash x.sh",
+		"a split word across two removed lines":                   "git apply <<'PATCH'\n--- a/x.sh\n+++ b/x.sh\n@@ -1,3 +1,2 @@\n gh pr cre\\\n-old\n-older\n+ate --fill\nPATCH\nbash x.sh",
+		"a split word across a removed line, whitespace fixed":    "git apply --whitespace=fix <<'PATCH'\n--- a/x.sh\n+++ b/x.sh\n@@ -1,2 +1,2 @@\n gh pr cre\\ \n-old\n+ate --fill\nPATCH\nbash x.sh",
+		"a split word across an added line, reversed":             "git apply -R <<'PATCH'\n--- a/x.sh\n+++ b/x.sh\n@@ -1,2 +1 @@\n-gh pr cre\\\n+new\n-ate --fill\nPATCH\nbash x.sh",
 		"a split word in a normal diff":                           "patch x.sh <<'EOF'\n0a1,2\n> gh pr cre\\\n> ate --fill\nEOF\nbash x.sh",
 		"a split word in a patch written to a file":               "cat > p.patch <<'PATCH'\n--- /dev/null\n+++ b/x.sh\n@@ -0,0 +1,2 @@\n+gh pr cre\\ \n+ate --fill\nPATCH\ngit apply --whitespace=fix p.patch\nbash x.sh",
 	}, "@unreviewed@", refused, "no pr-reviewer verdict")
@@ -164,6 +171,10 @@ func TestAFileGitApplyWritesIsReadWhereItRuns(t *testing.T) {
 		"a form feed after a backslash, whitespace fixed":               "git apply --whitespace=fix <<'PATCH'\n--- /dev/null\n+++ b/x.sh\n@@ -0,0 +1,2 @@\n+gh pr cre\\\f\n+ate --fill\nPATCH\nbash x.sh",
 		"a vertical tab after a backslash, an abbreviated option":       "git apply --white=fix <<'PATCH'\n--- /dev/null\n+++ b/x.sh\n@@ -0,0 +1,2 @@\n+gh pr cre\\\v\n+ate --fill\nPATCH\nbash x.sh",
 		"a benign script split across a continuation, whitespace fixed": "git apply --white=fix <<'PATCH'\n--- /dev/null\n+++ b/x.sh\n@@ -0,0 +1,2 @@\n+echo one \\ \n+ two\nPATCH\nbash x.sh",
+		"a benign split across a removed line":                          "git apply <<'PATCH'\n--- a/x.sh\n+++ b/x.sh\n@@ -1,2 +1,2 @@\n echo one \\\n-old\n+ two\nPATCH\nbash x.sh",
+		"a benign split across an added line, reversed":                 "git apply -R <<'PATCH'\n--- a/x.sh\n+++ b/x.sh\n@@ -1,2 +1 @@\n-echo one \\\n+new\n- two\nPATCH\nbash x.sh",
+		"a no-newline marker on a benign script":                        "git apply <<'PATCH'\n--- /dev/null\n+++ b/x.sh\n@@ -0,0 +1,2 @@\n+echo hel\n\\ No newline at end of file\n+lo\nPATCH\nbash x.sh",
+		"a no-newline marker after the last line of a benign script":    "git apply <<'PATCH'\n--- /dev/null\n+++ b/x.sh\n@@ -0,0 +1 @@\n+echo hi\n\\ No newline at end of file\nPATCH\nbash x.sh",
 		"a benign split in a reversed patch":                            "git apply -R <<'PATCH'\n--- a/x.sh\n+++ /dev/null\n@@ -1,2 +0,0 @@\n-echo one \\\n- two\nPATCH\nbash x.sh",
 	}, "@unreviewed@", allowed, "")
 	runCases(t, fx, map[string]string{
@@ -716,4 +727,94 @@ func TestAWrittenDocumentRunByAnInlineProgramOrAnOptionValueIsRead(t *testing.T)
 		"a written document read by cat":  "printf 'git push --no-verify origin feat\n' > notes.md; cat notes.md",
 		"a make with no makefile written": "printf 'git push --no-verify origin feat\n' > notes.md; make -n x",
 	}, "@unreviewed@", allowed, "")
+}
+
+// TestADashHereDocumentIsReadWithoutItsLeadingTabs pins that the tabs `<<-` removes from the start of each
+// line are not part of the text a here-document hands on: a word split by a backslash and a newline is read
+// joined, as the shell joins it. Where the delimiter is quoted a line is a physical line; where it is not,
+// a line that continues the one before keeps its tabs.
+func TestADashHereDocumentIsReadWithoutItsLeadingTabs(t *testing.T) {
+	fx := bypassFixture(t)
+	runCases(t, fx, map[string]string{
+		"a split word written by a quoted dash here-document":      "cat > x.sh <<-'EOF'\n\tgh pr cre\\\n\tate --fill\nEOF\nbash x.sh",
+		"a split word run by a quoted dash here-document":          "bash <<-'EOF'\n\tgh pr cre\\\n\tate --fill\nEOF",
+		"a split word with several tabs, quoted":                   "cat > x.sh <<-'EOF'\n\t\t\tgh pr cre\\\n\t\tate --fill\nEOF\nbash x.sh",
+		"a split word with a tab on one line only, quoted":         "cat > x.sh <<-'EOF'\ngh pr cre\\\n\tate --fill\nEOF\nbash x.sh",
+		"a split word, a delimiter quoted by a backslash":          "cat > x.sh <<-\\EOF\n\tgh pr cre\\\n\tate --fill\nEOF\nbash x.sh",
+		"a split word written by an unquoted dash here-document":   "cat > x.sh <<-EOF\n\tgh pr cre\\\nate --fill\nEOF\nbash x.sh",
+		"a split word run by an unquoted dash here-document":       "bash <<-EOF\n\tgh pr cre\\\nate --fill\nEOF",
+		"a split word written by a quoted dash here-document, tee": "tee x.sh <<-'EOF'\n\tgh pr cre\\\n\tate --fill\nEOF\nbash x.sh",
+	}, "@unreviewed@", refused, "Refused:")
+	runCases(t, fx, map[string]string{
+		"a created script applied from a dash here-document":   "git apply <<-'EOF'\n\t\t--- /dev/null\n\t\t+++ b/x.sh\n\t\t@@ -0,0 +1,2 @@\n\t\t+gh pr cre\\\n\t\t+ate --fill\nEOF\nbash x.sh",
+		"a created script applied from an unquoted dash body":  "git apply <<-EOF\n\t--- /dev/null\n\t+++ b/x.sh\n\t@@ -0,0 +1 @@\n\t+gh pr create --fill\nEOF\nbash x.sh",
+		"a created script split by a marker, from a dash body": "git apply <<-'EOF'\n\t--- /dev/null\n\t+++ b/x.sh\n\t@@ -0,0 +1,2 @@\n\t+gh pr cre\n\t\\ No newline at end of file\n\t+ate --fill\nEOF\nbash x.sh",
+	}, "@unreviewed@", refused, "no pr-reviewer verdict")
+	runCases(t, fx, map[string]string{
+		"a benign script, quoted":                          "cat > x.sh <<-'EOF'\n\techo hi\\\n\tthere\nEOF\nbash x.sh",
+		"a benign script, unquoted":                        "cat > x.sh <<-EOF\n\techo hi\\\n\tthere\nEOF\nbash x.sh",
+		"a benign script run by a dash here-document":      "bash <<-'EOF'\n\techo hi\nEOF",
+		"a created benign script applied from a dash body": "git apply <<-'EOF'\n\t--- /dev/null\n\t+++ b/x.sh\n\t@@ -0,0 +1 @@\n\t+echo hi\nEOF\nbash x.sh",
+		"a split word whose pieces keep a space, quoted":   "cat > x.sh <<-'EOF'\n\tgh pr cre \\\n\tate --fill\nEOF\nbash x.sh",
+	}, "@unreviewed@", allowed, "")
+}
+
+// TestAPatchMarkerEndsTheLineBeforeItWithNoNewline pins the text of a file a patch creates: a
+// `\ No newline at end of file` marker takes the newline of the added line before it, so the next added
+// line continues it, as git applies it.
+func TestAPatchMarkerEndsTheLineBeforeItWithNoNewline(t *testing.T) {
+	const header = "--- /dev/null\n+++ b/x.sh\n"
+	tests := []struct {
+		name, patch, text, fixed string
+	}{
+		{"no marker", header + "@@ -0,0 +1,2 @@\n+a\n+b\n", "a\nb\n", "a\nb\n"},
+		{"a marker between two lines", header + "@@ -0,0 +1,2 @@\n+gh pr cre\n\\ No newline at end of file\n+ate --fill\n",
+			"gh pr create --fill\n", "gh pr create --fill\n"},
+		{"a marker after the last line", header + "@@ -0,0 +1 @@\n+echo hi\n\\ No newline at end of file\n", "echo hi", "echo hi"},
+		{"a marker after each of three lines", header + "@@ -0,0 +1,3 @@\n+a\n\\ No newline at end of file\n+b\n\\ No newline at end of file\n+c\n",
+			"abc\n", "abc\n"},
+		{"blanks before a marker", header + "@@ -0,0 +1,2 @@\n+gh pr cre   \n\\ No newline at end of file\n+ate --fill  \n",
+			"gh pr cre   ate --fill  \n", "gh pr create --fill\n"},
+		{"blank lines at the end", header + "@@ -0,0 +1,2 @@\n+a\n+  \n", "a\n  \n", "a\n"},
+	}
+	for _, tc := range tests {
+		t.Run(tc.name, func(t *testing.T) {
+			files, ok := parsePatch(tc.patch)
+			if !ok || len(files) != 1 {
+				t.Fatalf("parsePatch = %v, %v; want one file", files, ok)
+			}
+			if files[0].text != tc.text || files[0].fixed != tc.fixed {
+				t.Errorf("text %q, fixed %q; want %q, %q", files[0].text, files[0].fixed, tc.text, tc.fixed)
+			}
+		})
+	}
+}
+
+// TestOnlyTheListedGitApplyOptionsAreReadAsPlain pins which options leave what `git apply` writes to its
+// patch: `-b` is not one (git has no such option, and an option the guard does not list may move or
+// reverse the patch), nor is a whitespace action git does not know.
+func TestOnlyTheListedGitApplyOptionsAreReadAsPlain(t *testing.T) {
+	tests := []struct {
+		args  []string
+		plain bool
+	}{
+		{nil, true},
+		{[]string{"-"}, true},
+		{[]string{"-v", "--binary", "--index", "-3"}, true},
+		{[]string{"--3way", "--allow-empty", "--ignore-space-change", "--ignore-whitespace"}, true},
+		{[]string{"--whitespace=fix"}, true},
+		{[]string{"--whitespace=strip", "-"}, true},
+		{[]string{"-b"}, false},
+		{[]string{"-v", "-b"}, false},
+		{[]string{"-R"}, false},
+		{[]string{"-p1"}, false},
+		{[]string{"--whitespace=bogus"}, false},
+		{[]string{"--whitespace"}, false},
+		{[]string{"patch.diff"}, false},
+	}
+	for _, tc := range tests {
+		if got := plainGitApply(tc.args); got != tc.plain {
+			t.Errorf("plainGitApply(%q) = %v, want %v", tc.args, got, tc.plain)
+		}
+	}
 }

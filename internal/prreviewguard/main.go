@@ -343,6 +343,7 @@ func (r *runner) analyze(command, sessionCwd string) (entries []entry, reason st
 	a.aliasUnread = wordAliasTab.MatchString(masked)
 	a.wholeMention = pushHint(flatText) || mentionsOpening(flatText)
 	a.readonlyMention = readonlyWords.MatchString(flatText)
+	a.assocMention = assocWords.MatchString(flatText)
 	if (a.pushMentioned || a.prCreateMentioned) && bareCarriageReturn(file, command) {
 		giveUp("a carriage return outside quotes, a here-document and a comment, which the parser reads as a blank and bash reads as part of the word (`cd dir\\r` does not change directory); use a line feed")
 	}
