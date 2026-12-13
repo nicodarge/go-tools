@@ -4,6 +4,7 @@ import (
 	"math"
 	"strings"
 	"testing"
+	"unicode/utf8"
 )
 
 func TestCostSonnet(t *testing.T) {
@@ -50,5 +51,35 @@ func TestUsageAdd(t *testing.T) {
 	total.add(usage{InputTokens: 10, OutputTokens: 20, CacheCreationInputTokens: 30, CacheReadInputTokens: 40})
 	if want := (usage{InputTokens: 11, OutputTokens: 22, CacheCreationInputTokens: 33, CacheReadInputTokens: 44}); total != want {
 		t.Errorf("usage = %+v, want %+v", total, want)
+	}
+}
+
+func TestAbbreviateKeepsRunesWhole(t *testing.T) {
+	for _, tt := range []struct {
+		in    string
+		limit int
+		want  string
+	}{
+		{"abcdef", 6, "abcdef"},
+		{"abcdef", 3, "abc..."},
+		{"aéb", 2, "a..."},
+		{"aéb", 3, "aé..."},
+		{"日本語", 4, "日..."},
+		{"日本語", 2, "..."},
+	} {
+		got := abbreviate(tt.in, tt.limit)
+		if got != tt.want || !utf8.ValidString(got) {
+			t.Errorf("abbreviate(%q, %d) = %q, want %q", tt.in, tt.limit, got, tt.want)
+		}
+	}
+}
+
+func TestSonnet5Price(t *testing.T) {
+	p, err := priceFor("claude-sonnet-5")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if want := (price{input: 2, output: 10, cacheRead: 0.20, cacheWrite: 2.50}); p != want {
+		t.Errorf("price = %+v, want %+v", p, want)
 	}
 }

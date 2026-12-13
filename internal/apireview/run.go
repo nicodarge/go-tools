@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"io"
 	"strings"
+	"unicode/utf8"
 
 	"github.com/anthropics/anthropic-sdk-go/v2"
 )
@@ -82,9 +83,13 @@ func (r *runner) run(ctx context.Context) runReport {
 			rep.err = err
 			return rep
 		}
-		if err = rep.add(msg, r.model); err != nil {
+		unpriced, err := rep.add(msg, r.model)
+		if err != nil {
 			rep.err = err
 			return rep
+		}
+		if unpriced != "" {
+			r.logf("warning: no price known for the serving model %q, its tokens are costed at the rate of %s", unpriced, r.model)
 		}
 		r.logf("turn %d: stop_reason=%s input=%d output=%d cache_write=%d cache_read=%d", rep.turns, msg.StopReason,
 			msg.Usage.InputTokens, msg.Usage.OutputTokens, msg.Usage.CacheCreationInputTokens, msg.Usage.CacheReadInputTokens)
@@ -137,15 +142,20 @@ func (r *runner) call(ctx context.Context, params anthropic.BetaMessageNewParams
 }
 
 // add counts one reply: its tokens, and their price at the rate of the model that served it, which
-// is not the requested one after a server-side fallback.
-func (rep *runReport) add(msg *anthropic.BetaMessage, requested string) error {
+// is not the requested one after a server-side fallback. A served model with no price is costed at
+// the requested model's rate, and unpriced says which one, so the review is kept.
+func (rep *runReport) add(msg *anthropic.BetaMessage, requested string) (unpriced string, err error) {
 	model := string(msg.Model)
 	if model == "" {
 		model = requested
 	}
-	p, err := priceFor(model)
-	if err != nil {
-		return err
+	p, priceErr := priceFor(model)
+	if priceErr != nil {
+		unpriced = model
+		p, priceErr = priceFor(requested)
+		if priceErr != nil {
+			return "", priceErr
+		}
 	}
 	u := usage{
 		InputTokens:              msg.Usage.InputTokens,
@@ -155,7 +165,7 @@ func (rep *runReport) add(msg *anthropic.BetaMessage, requested string) error {
 	}
 	rep.usage.add(u)
 	rep.cost += p.cost(u)
-	return nil
+	return unpriced, nil
 }
 
 // runTools runs the tool calls of a reply and returns their results, in order, as the next user
@@ -224,9 +234,14 @@ func refusalError(msg *anthropic.BetaMessage) error {
 	return errors.New(text)
 }
 
+// abbreviate cuts s to at most limit bytes without splitting a character.
 func abbreviate(s string, limit int) string {
 	if len(s) <= limit {
 		return s
 	}
-	return s[:limit] + "..."
+	cut := limit
+	for cut > 0 && !utf8.RuneStart(s[cut]) {
+		cut--
+	}
+	return s[:cut] + "..."
 }

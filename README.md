@@ -632,7 +632,7 @@ Each tool has a strict schema (`strict: true`, `additionalProperties: false`). A
 | `grep` | A Go regular expression (RE2) over the files under `path`, optionally only those matching `glob`, as `path:line:text` | 200 matches, 64 KiB, 300 bytes a match, files over 2 MiB and binary files skipped |
 | `glob` | The files whose path matches a glob (`*`, `?`, `**`, `[abc]`, `{a,b}`) under `path` | 500 paths |
 
-A truncated result says so. A `glob` with no slash matches file names at any depth; one with a slash matches the path below `path`. Walks do not follow or list symbolic links, devices or FIFOs, and skip `.git`.
+A truncated result says so. A `glob` with no slash matches file names at any depth; one with a slash matches the path below `path`; when `path` is a file, only its file name is matched. Walks do not follow or list symbolic links, devices or FIFOs, and skip every `.git` directory. A path inside a `.git` directory, however it is reached (a `..` element, an absolute name, a symbolic link), is refused by all three tools.
 
 Every path is resolved against `--root` with its symbolic links resolved (`filepath.EvalSymlinks`) and refused when the result is outside it, whether it got there by an absolute name, a `..` element or a link; the files are then opened through an `os.Root`, without blocking, and checked to be regular files, so a FIFO or a device is refused and a file swapped after the check cannot leave the root either. A path under the root as it was given, before its links were resolved, is accepted.
 
@@ -650,11 +650,11 @@ Every path is resolved against `--root` with its symbolic links resolved (`filep
 | `api_error_status` | The HTTP status of a failed API call, `null` otherwise |
 | `num_turns` | The requests sent |
 | `usage` | The tokens of every request, added up |
-| `total_cost_usd` | The price of that usage, each reply at the rate of the model that served it (see below) |
+| `total_cost_usd` | The price of that usage, each reply at the rate of the model that served it, and a lower bound after a server-side fallback (see below) |
 
 Exit codes: `0` success, `1` any error (the JSON is printed whenever it can be), `124` when `--timeout` expired, as `timeout` does.
 
-`total_cost_usd` comes from the price table in `internal/apireview/cost.go`, the one place the rates live, with the five-minute cache write rate. A model with no entry is refused, never costed at zero. The usage of a reply is that of the attempt that produced it, so an attempt a fallback declined is not counted.
+`total_cost_usd` comes from the price table in `internal/apireview/cost.go`, the one place the rates live, with the five-minute cache write rate. `--model` with no entry is refused, never costed at zero. A reply served by a model with no entry (after a server-side fallback) is kept and costed at the rate of `--model`, with a warning on standard error. The usage of a reply is that of the attempt that produced it: the SDK exposes `usage.iterations`, one entry per attempt, but not which entries are billed, so an attempt a fallback declined is not counted and `total_cost_usd` may undercount after a fallback.
 
 ### How it is tested
 

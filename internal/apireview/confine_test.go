@@ -27,7 +27,12 @@ func newTree(t *testing.T) tree {
 	tr := tree{t: t, base: base, root: filepath.Join(base, "root"), outside: filepath.Join(base, "outside")}
 	tr.write("root/a.txt", "alpha\n")
 	tr.write("root/sub/b.txt", "beta\n")
+	tr.write("root/.git/config", "[core]\n")
+	tr.write("root/sub/.git/x", "nested\n")
 	tr.write("outside/secret.txt", "secret\n")
+	if err := os.Symlink(".git/config", filepath.Join(tr.root, "link-git")); err != nil {
+		t.Fatal(err)
+	}
 	if err := os.Symlink(tr.outside, filepath.Join(tr.root, "link-out-dir")); err != nil {
 		t.Fatal(err)
 	}
@@ -75,6 +80,7 @@ func TestResolve(t *testing.T) {
 		path    string
 		want    string
 		outside bool
+		git     bool
 		failure string
 	}{
 		{name: "relative file", path: "a.txt", want: "a.txt"},
@@ -92,6 +98,12 @@ func TestResolve(t *testing.T) {
 		{name: "link to a directory outside, itself", path: "link-out-dir", outside: true},
 		{name: "link to a file outside", path: "link-out-file", outside: true},
 		{name: "relative link that climbs out", path: "sub/link-up", outside: true},
+		{name: "git directory", path: ".git", git: true},
+		{name: "file in the git directory", path: ".git/config", git: true},
+		{name: "file in a nested git directory", path: "sub/.git/x", git: true},
+		{name: "absolute path in the git directory", path: filepath.Join(tr.root, ".git", "config"), git: true},
+		{name: "dot dot into the git directory", path: "sub/../.git/config", git: true},
+		{name: "link into the git directory", path: "link-git", git: true},
 		{name: "missing file", path: "missing.txt", failure: "no such file"},
 		{name: "empty", path: "", failure: "empty"},
 	}
@@ -102,6 +114,10 @@ func TestResolve(t *testing.T) {
 			case tt.outside:
 				if !errors.Is(err, errOutsideRoot) {
 					t.Fatalf("resolve(%q) = %q, %v; want errOutsideRoot", tt.path, rel, err)
+				}
+			case tt.git:
+				if !errors.Is(err, errGitDir) {
+					t.Fatalf("resolve(%q) = %q, %v; want errGitDir", tt.path, rel, err)
 				}
 			case tt.failure != "":
 				if err == nil || !strings.Contains(err.Error(), tt.failure) {
@@ -192,5 +208,28 @@ func TestDeviceIsRefused(t *testing.T) {
 		if out, isError := c.execute(t.Context(), "read", []byte(`{"path":"`+path+`"}`)); !isError {
 			t.Errorf("read of %s succeeded: %q", path, out)
 		}
+	}
+}
+
+func TestOpenRegularRefusesALinkMadeAfterResolve(t *testing.T) {
+	tr := newTree(t)
+	c := tr.confiner(t)
+	rel, _, err := c.resolve("a.txt")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err = os.Remove(filepath.Join(tr.root, "a.txt")); err != nil {
+		t.Fatal(err)
+	}
+	if err = os.Symlink(filepath.Join(tr.outside, "secret.txt"), filepath.Join(tr.root, "a.txt")); err != nil {
+		t.Fatal(err)
+	}
+	f, err := c.openRegular(rel)
+	if err == nil {
+		_ = f.Close()
+		t.Fatal("openRegular followed a link that leaves the root")
+	}
+	if strings.Contains(err.Error(), "secret") {
+		t.Errorf("error leaks the target: %v", err)
 	}
 }

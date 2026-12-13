@@ -8,6 +8,7 @@ import (
 	"os"
 	"path"
 	"path/filepath"
+	"slices"
 	"strings"
 	"syscall"
 )
@@ -15,6 +16,7 @@ import (
 var (
 	errOutsideRoot = errors.New("path is outside the root directory")
 	errNotRegular  = errors.New("not a regular file")
+	errGitDir      = errors.New("path is inside a .git directory")
 	errStopWalk    = errors.New("stop walking")
 )
 
@@ -78,6 +80,9 @@ func (c *confiner) resolve(name string) (string, fs.FileInfo, error) {
 	if !ok {
 		return "", nil, fmt.Errorf("%s: %w", name, errOutsideRoot)
 	}
+	if slices.Contains(strings.Split(filepath.ToSlash(rel), "/"), ".git") {
+		return "", nil, fmt.Errorf("%s: %w", name, errGitDir)
+	}
 	info, err := os.Stat(resolved)
 	if err != nil {
 		return "", nil, fmt.Errorf("%s: %s", name, reason(err))
@@ -124,7 +129,7 @@ func (c *confiner) openRegular(rel string) (*os.File, error) {
 
 // walk calls visit for each regular file at or under base, in lexical order. visit gets the path
 // relative to the root and the one relative to base, and returns false to stop. A symbolic link, a
-// device, a FIFO and the .git directory are never visited. The result says whether the walk stopped
+// device, a FIFO and any .git directory are never visited; resolve already refuses a base inside one. The result says whether the walk stopped
 // at the file limit.
 func (c *confiner) walk(ctx context.Context, base string, visit func(rel, sub string) bool) (bool, error) {
 	baseRel, info, err := c.resolve(base)
@@ -149,7 +154,7 @@ func (c *confiner) walk(ctx context.Context, base string, visit func(rel, sub st
 			return ctxErr
 		}
 		if d.IsDir() {
-			if d.Name() == ".git" && p != start {
+			if d.Name() == ".git" {
 				return fs.SkipDir
 			}
 			return nil

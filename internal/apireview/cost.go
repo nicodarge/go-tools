@@ -33,6 +33,10 @@ type price struct {
 // prices is the one place the rates live. A model that is not here is refused rather than costed
 // at zero.
 var prices = map[string]price{
+	// Claude Sonnet 5: shared/models.md of the claude-api skill lists the model; the section
+	// "Migrating to Claude Sonnet 5.5" of shared/model-migration.md gives its prices, $2 and $10, with the
+	// 5-minute cache write at $2.50 and cache reads at twice the 5.5 rate, $0.20.
+	"claude-sonnet-5":   {input: 2, output: 10, cacheRead: 0.20, cacheWrite: 2.50},
 	"claude-sonnet-5-5": {input: 2, output: 10, cacheRead: 0.10, cacheWrite: 2.50},
 	"claude-opus-5-5":   {input: 4, output: 20, cacheRead: 0.20, cacheWrite: 5},
 	"claude-fable-5-2":  {input: 8, output: 40, cacheRead: 0.20, cacheWrite: 10},

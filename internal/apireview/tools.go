@@ -43,7 +43,8 @@ var toolDefs = []toolDef{
 		description: "List the files whose path matches a glob, in lexical order, at most 500. `*` and `?` stay inside one path element, " +
 			"`**` crosses elements, `{a,b}` and `[abc]` work. A pattern with no slash is matched against file names at any depth " +
 			"(`*.go`); one with a slash is matched against the path below `path` (`internal/**/*_test.go`). " +
-			"Paths are relative to the root and can be passed to read. Symbolic links, devices and the .git directory are not listed.",
+			"When `path` is a file, only its file name is matched. Paths are relative to the root and can be passed to read. " +
+			"Symbolic links, devices and .git directories are not listed.",
 		properties: map[string]any{
 			"pattern": map[string]any{"type": "string", "description": "The glob to match."},
 			"path":    map[string]any{"type": "string", "description": "Directory to search below, relative to the root. Defaults to the root."},
@@ -55,7 +56,7 @@ var toolDefs = []toolDef{
 		name: "grep",
 		description: "Search the files under the root with a Go regular expression (RE2 syntax; `(?i)` makes it case-insensitive) and " +
 			"return `path:line:text` for each matching line, at most 200. Binary files, files over 2 MiB, symbolic links and the " +
-			".git directory are skipped, and lines are cut at 2000 bytes before matching.",
+			".git directories are skipped, and lines are cut at 2000 bytes before matching. When `path` is a file, `glob` is matched against its file name only.",
 		properties: map[string]any{
 			"pattern": map[string]any{"type": "string", "description": "The regular expression."},
 			"path":    map[string]any{"type": "string", "description": "File or directory to search, relative to the root. Defaults to the root."},
@@ -68,7 +69,7 @@ var toolDefs = []toolDef{
 		name: "read",
 		description: "Read a text file below the root and return its lines numbered from 1. At most 2000 lines and 64 KiB come back per " +
 			"call and longer lines are cut at 2000 bytes; the result says when it stopped early and which offset continues. " +
-			"Directories, devices, FIFOs and binary files are refused.",
+			"Directories, devices, FIFOs, binary files and anything inside a .git directory are refused.",
 		properties: map[string]any{
 			"path":   map[string]any{"type": "string", "description": "File to read, relative to the root."},
 			"offset": map[string]any{"type": "integer", "description": "First line to return, counted from 1. Defaults to 1."},

@@ -406,3 +406,36 @@ func TestToolSchemasAreStrict(t *testing.T) {
 		}
 	}
 }
+
+func TestGitDirectoriesAreUnreachable(t *testing.T) {
+	tr := newTree(t)
+	c := tr.confiner(t)
+	mustFail(t, c, "read", map[string]any{"path": ".git/config"}, ".git directory")
+	mustFail(t, c, "read", map[string]any{"path": "sub/.git/x"}, ".git directory")
+	mustFail(t, c, "read", map[string]any{"path": "link-git"}, ".git directory")
+	mustFail(t, c, "grep", map[string]any{"pattern": "core", "path": ".git"}, ".git directory")
+	mustFail(t, c, "grep", map[string]any{"pattern": "nested", "path": "sub/.git"}, ".git directory")
+	mustFail(t, c, "grep", map[string]any{"pattern": "core", "path": "link-git"}, ".git directory")
+	mustFail(t, c, "glob", map[string]any{"pattern": "*", "path": ".git"}, ".git directory")
+	mustFail(t, c, "glob", map[string]any{"pattern": "*", "path": "sub/.git"}, ".git directory")
+	if got := mustOK(t, c, "grep", map[string]any{"pattern": "core|nested"}); got != "no matches" {
+		t.Errorf("a search from the root reached a .git directory: %q", got)
+	}
+	if got := mustOK(t, c, "glob", map[string]any{"pattern": "**/*", "path": "sub"}); got != "sub/b.txt\n" {
+		t.Errorf("glob under sub = %q", got)
+	}
+}
+
+func TestGlobOnAFileMatchesItsName(t *testing.T) {
+	tr := newTree(t)
+	c := tr.confiner(t)
+	if got := mustOK(t, c, "grep", map[string]any{"pattern": "beta", "path": "sub/b.txt", "glob": "*.txt"}); got != "sub/b.txt:1:beta\n" {
+		t.Errorf("name glob on a file = %q", got)
+	}
+	if got := mustOK(t, c, "grep", map[string]any{"pattern": "beta", "path": "sub/b.txt", "glob": "sub/*.txt"}); got != "no matches" {
+		t.Errorf("path glob on a file = %q, want the file name only to be matched", got)
+	}
+	if got := mustOK(t, c, "glob", map[string]any{"pattern": "*.txt", "path": "sub/b.txt"}); got != "sub/b.txt\n" {
+		t.Errorf("glob on a file = %q", got)
+	}
+}

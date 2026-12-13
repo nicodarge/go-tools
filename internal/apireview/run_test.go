@@ -527,12 +527,18 @@ func TestRunFallbackBoundary(t *testing.T) {
 	}
 }
 
-func TestRunUnknownServedModelFails(t *testing.T) {
+func TestRunUnpricedServedModelIsCostedAtTheRequestedRate(t *testing.T) {
 	tr := newTree(t)
-	newFakeAPI(t, turn("claude-mystery-1", tokens{in: 10, out: 5}, "end_turn", nil, textBlock(0, "done")))
+	newFakeAPI(t, turn("claude-mystery-1", tokens{in: 1000, out: 500}, "end_turn", nil, textBlock(0, "done")))
 	res := runMain(t, inputs(t, tr)...)
-	if res.code != 1 || !res.out.IsError || !strings.Contains(res.out.Result, "claude-mystery-1") {
-		t.Errorf("exit %d, %+v", res.code, res.out)
+	if res.code != 0 || res.out.IsError || res.out.Result != "done" {
+		t.Fatalf("exit %d, %+v: the review must be kept", res.code, res.out)
+	}
+	if want := mustPrice(t, "claude-sonnet-5-5").cost(usage{InputTokens: 1000, OutputTokens: 500}); !near(res.out.TotalCostUSD, want) {
+		t.Errorf("cost = %v, want the requested model's rate: %v", res.out.TotalCostUSD, want)
+	}
+	if !strings.Contains(res.stderr, "warning") || !strings.Contains(res.stderr, "claude-mystery-1") {
+		t.Errorf("no warning on standard error: %q", res.stderr)
 	}
 }
 
