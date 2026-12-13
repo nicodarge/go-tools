@@ -10,16 +10,16 @@ import (
 var spawnEnv = []string{"GIT_EDITOR", "GIT_SEQUENCE_EDITOR", "GIT_PAGER", "GIT_SSH_COMMAND", "GIT_SSH", "GIT_ASKPASS",
 	"SSH_ASKPASS", "GIT_EXTERNAL_DIFF", "GIT_PROXY_COMMAND", "EDITOR", "VISUAL", "PAGER"}
 
-// credentialHelperPattern is the configuration key of a credential helper; the subsection may be empty
+// helperKeyPattern is the configuration key of a credential helper; the subsection may be empty
 // (`[credential ""]`), which git reads as the key `credential..helper`.
-const credentialHelperPattern = `credential\.(.*\.)?helper`
+const helperKeyPattern = `credential\.(.*\.)?helper`
 
 // spawnConfig matches, in lower case, the configuration keys whose value git runs as a program or a
 // shell command. A subsection may be empty, so `.*` and not `.+` stands for it.
 const spawnConfig = `^(core\.(editor|pager|sshcommand|askpass|fsmonitor)|sequence\.editor|pager\..+|` +
-	credentialHelperPattern + `|gpg\.(.*\.)?program|diff\.external|.+\.textconv|filter\..*\.(clean|smudge|process)|merge\..*\.driver)$`
+	helperKeyPattern + `|gpg\.(.*\.)?program|diff\.external|.+\.textconv|filter\..*\.(clean|smudge|process)|merge\..*\.driver)$`
 
-var credentialHelperKey = regexp.MustCompile(`^` + credentialHelperPattern + `$`)
+var credentialHelperKey = regexp.MustCompile(`^` + helperKeyPattern + `$`)
 
 // isGhCredentialHelper reports whether a configuration entry is the credential helper `gh auth setup-git`
 // writes: a credential helper key whose value is exactly `!`, the absolute path of the real gh and

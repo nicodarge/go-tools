@@ -55,7 +55,7 @@ func TestDecideGh(t *testing.T) {
 		"escaped.json":     `{"query": "mutation { createPullRequest(input: {}) { clientMutationId } }"}`,
 		"read.json":        `{"query": "query { viewer { login } }"}`,
 		"squash.json":      `{"merge_method": "squash", "sha": "abc1234"}`,
-		"bypass.json":      `{"merge_method": "squash", "sha": "abc1234", "bypass_rules": true}`,
+		"skiprules.json":   `{"merge_method": "squash", "sha": "abc1234", "bypass_rules": true}`,
 		"mergecommit.json": `{"merge_method": "merge", "sha": "abc1234"}`,
 		"read.txt":         "not json",
 	}
@@ -160,7 +160,7 @@ func TestDecideGh(t *testing.T) {
 		{"api PUT merge-async with bypass_rules=false", "api repos/o/r/pulls/5/merge-async -X PUT -f merge_method=squash -f sha=abc1234 -F bypass_rules=false", "bypass_rules"},
 		{"api PUT merge with bypass_rules", "api repos/o/r/pulls/5/merge -X PUT -f merge_method=squash -f sha=abc1234 -F bypass_rules=true", "bypass_rules"},
 		{"api PUT merge with an array bypass_rules", "api repos/o/r/pulls/5/merge -X PUT -f merge_method=squash -f sha=abc1234 -f bypass_rules[]=x", "bypass_rules"},
-		{"api PUT merge with bypass_rules from a file", "api repos/o/r/pulls/5/merge -X PUT --input bypass.json", "bypass_rules"},
+		{"api PUT merge with bypass_rules from a file", "api repos/o/r/pulls/5/merge -X PUT --input skiprules.json", "bypass_rules"},
 		{"api GET merge-async", "api repos/o/r/pulls/5/merge-async", ""},
 		{"api GET merge status", "api repos/o/r/pulls/5/merge", ""},
 		{"api method override header", "api -X POST -H X-HTTP-Method-Override:PUT repos/o/r/pulls/5/merge", "changes the method"},

@@ -269,7 +269,7 @@ func (c Checker) Check(req Request) string {
 	}
 	if len(mine) == 0 || len(mine[len(mine)-1]) < 3 {
 		return fmt.Sprintf("%s: no pr-reviewer verdict is recorded for %s in %s. Run pr-reviewer on the "+
-			"branch tip, then `%s`, before opening the pull request.", what, branch, top, recorded)
+			"branch tip, then `%s`, before opening or readying the pull request.", what, branch, top, recorded)
 	}
 	last := mine[len(mine)-1]
 	if last[2] != "clean" {
