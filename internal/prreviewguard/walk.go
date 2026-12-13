@@ -113,7 +113,6 @@ type analysis struct {
 	unit              int
 	quotedWord        bool
 	readonlyMention   bool
-	failglobMention   bool
 	inFunc            int
 	wholeMention      bool
 	scriptsOpens      bool
@@ -561,8 +560,13 @@ func (k *walker) inner(s *syntax.Stmt, st *state) bool {
 	if s.Cmd == nil {
 		return !redirectsMayFail(s)
 	}
+	pre := *st
 	sure := k.command(s, st)
-	return sure && !s.Negated && !redirectsMayFail(s)
+	if redirectsMayFail(s) {
+		*st = merge(pre, *st)
+		return false
+	}
+	return sure && !s.Negated
 }
 
 func (k *walker) command(s *syntax.Stmt, st *state) bool {
@@ -1038,7 +1042,31 @@ func (k *walker) call(c *syntax.CallExpr, s *syntax.Stmt, st *state) bool {
 		}
 	}
 	k.a.quotedWord = !plainLiteral(c.Args[head])
-	return k.simple(words, quoted, env, st, s) && !callExpansionMayFail(c)
+	pre := *st
+	sure := k.simple(words, quoted, env, st, s)
+	if callExpansionMayFail(c) {
+		*st = merge(pre, *st)
+		return false
+	}
+	return sure && !callGlobMayFail(c)
+}
+
+// callGlobMayFail is true for a call with an unquoted word that may expand to a glob pattern: a glob
+// character, or a parameter or command substitution whose text may hold one. With failglob set a pattern
+// that matches nothing fails the call, and the guard does not read how that option was switched on.
+func callGlobMayFail(c *syntax.CallExpr) bool {
+	for _, w := range c.Args {
+		if globbed(w) {
+			return true
+		}
+		for _, part := range w.Parts {
+			switch part.(type) {
+			case *syntax.ParamExp, *syntax.CmdSubst:
+				return true
+			}
+		}
+	}
+	return false
 }
 
 // callExpansionMayFail is true for a call whose words or prefix assignments hold an expansion bash may

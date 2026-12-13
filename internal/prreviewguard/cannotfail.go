@@ -18,10 +18,6 @@ var (
 	setFlags      = regexp.MustCompile(`^[-+][abefhkmnptuvxBCEHPT]+$`)
 	readonlyWords = mustGated(`(?i)\breadonly\b|\b(?:declare|typeset|local)\b[^\n;&|]*(?:[ \t]-[a-zA-Z]*r|[$\x60])`)
 
-	// failglobWords is a mention of failglob: with it set, a word with a glob that matches nothing fails
-	// the command it is in.
-	failglobWords = mustGated(`(?i)\bfailglob\b`)
-
 	// declOptions are the options of declare and typeset that cannot make the call fail: an exported
 	// variable, a global one. `-a` is not one: it fails for a name declared associative, and for the name
 	// of an entry of BASH_ALIASES or BASH_CMDS, which bash does not let become an array.
@@ -176,12 +172,21 @@ func (k *walker) unsetCannotFail(args []string) bool {
 }
 
 // redirectsMayFail is true for a statement with a redirection that can fail: any but one to /dev/null and a
-// here-document or here-string, so `: >/nonexistent/x && cd R` does not run the cd.
+// here-document or here-string whose text holds no expansion bash may reject, so `: >/nonexistent/x && cd R`
+// does not run the cd and neither does `: <<< $((1/0)) && cd R`.
 func redirectsMayFail(s *syntax.Stmt) bool {
 	for _, r := range s.Redirs {
 		switch r.Op {
-		case syntax.Hdoc, syntax.DashHdoc, syntax.WordHdoc:
-			continue
+		case syntax.Hdoc, syntax.DashHdoc:
+			if r.Hdoc == nil || !expansionMayFail(r.Hdoc) {
+				continue
+			}
+			return true
+		case syntax.WordHdoc:
+			if r.Word == nil || !expansionMayFail(r.Word) {
+				continue
+			}
+			return true
 		}
 		if r.Word == nil || r.Word.Lit() != "/dev/null" {
 			return true
@@ -201,7 +206,7 @@ func (k *walker) declCannotFail(c *syntax.DeclClause) bool {
 	default:
 		return false
 	}
-	if k.a.readonlyMention || k.a.failglobMention || k.a.aliasDead || k.a.shadowNames[c.Variant.Value] || k.aliasedAmong([]string{c.Variant.Value}, false) {
+	if k.a.readonlyMention || k.a.aliasDead || k.a.shadowNames[c.Variant.Value] || k.aliasedAmong([]string{c.Variant.Value}, false) {
 		return false
 	}
 	for _, assign := range c.Assigns {
@@ -226,7 +231,7 @@ func (k *walker) declCannotFail(c *syntax.DeclClause) bool {
 // assignsCannotFail is true for assignments with no substitution, whose status the last one gives, and no
 // expansion bash may reject, to names that are not read-only.
 func (k *walker) assignsCannotFail(assigns []*syntax.Assign) bool {
-	if k.a.readonlyMention || k.a.failglobMention {
+	if k.a.readonlyMention {
 		return false
 	}
 	for _, as := range assigns {

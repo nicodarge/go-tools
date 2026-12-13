@@ -82,7 +82,7 @@ func (k *walker) simple(words []string, quoted []bool, env *envFx, st *state, s 
 		return false
 	case "set":
 		k.setOptions(bwords[1:], st)
-		return !shadowed && !k.a.failglobMention && setCannotFail(bwords[1:])
+		return !shadowed && setCannotFail(bwords[1:])
 	case "shopt":
 		for _, w := range bwords[1:] {
 			if strings.Contains(w, "lastpipe") {
@@ -146,7 +146,7 @@ func (k *walker) simple(words []string, quoted []bool, env *envFx, st *state, s 
 		k.find(bwords, env, st)
 		return false
 	case ":", "true":
-		return !shadowed && !k.a.failglobMention && name == bwords[0]
+		return !shadowed && name == bwords[0]
 	}
 	if first != "git" {
 		k.hiddenCall(st, env)

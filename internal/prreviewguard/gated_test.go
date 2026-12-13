@@ -42,7 +42,7 @@ func TestRequiredLiterals(t *testing.T) {
 func TestGatedPatternsAgreeWithTheirRegularExpressions(t *testing.T) {
 	patterns := []*gated{wordPush, wordPR, wordGit, wordSendPack, wordAliasTab, bypassHint, evaluators, nameWords,
 		looseNames, runTimeNames, promptExpansion, promptAssigned, integerDecl, arithmeticContext, homeWord, trapWord,
-		readonlyWords, failglobWords, apiGraphQL, extGlobSpelling, wordNullglob, mustGated(`(?i)\bk\b`), mustGated(`(?i)\bs[a-z]+\b`)}
+		readonlyWords, apiGraphQL, extGlobSpelling, wordNullglob, mustGated(`(?i)\bk\b`), mustGated(`(?i)\bs[a-z]+\b`)}
 	for index, g := range patterns {
 		texts := []string{"", "echo hello", "x = 1 ; y", "K", "ſa", "K", "S"}
 		for _, n := range g.needles {

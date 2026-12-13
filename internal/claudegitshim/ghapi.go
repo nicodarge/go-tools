@@ -48,8 +48,8 @@ func apiQuery(endpoint string) string {
 	return query
 }
 
-// apiQueryChunks are the parameters of the endpoint's query string: GitHub's server separates them with `&`
-// and with `;`.
+// apiQueryChunks are the parameters of the endpoint's query string, split at `&`; a `;` is read as a
+// separator too.
 func apiQueryChunks(endpoint string) []string {
 	return strings.FieldsFunc(apiQuery(endpoint), func(r rune) bool { return r == '&' || r == ';' })
 }
@@ -195,9 +195,9 @@ func (s *Shim) apiCreate(endpoint, path string, fields []apiField, hasInput bool
 // merge_method=squash and the sha of the head that was checked, as `gh pr merge` needs --squash and
 // --match-head-commit, refuses a bypass_rules or merge_action field of any value (merge_action=direct_merge
 // merges past a merge queue), and scans the commit title and message for an assistant attribution. The
-// fields come from -f/-F or from an --input JSON file; a body the shim cannot read is refused. The
-// parameters the rule reads are not read from the endpoint's query string, nor from -f/-F next to --input
-// (gh sends those as query parameters, and the body is the file), so they are refused there.
+// fields come from -f/-F or from an --input JSON file; a body the shim cannot read is refused. The rule
+// reads fields only: any query string is refused, and so is a -f/-F next to --input that names a parameter
+// the rule reads (gh sends those as query parameters, and the body is the file).
 func (s *Shim) apiMerge(endpoint, path string, fields []apiField, input string, hasInput bool) string {
 	for _, chunk := range apiQueryChunks(endpoint) {
 		name, _, _ := strings.Cut(chunk, "=")
@@ -208,6 +208,10 @@ func (s *Shim) apiMerge(endpoint, path string, fields []apiField, input string, 
 		if reason := mergeParameterReason(path, decoded, "in the query string"); reason != "" {
 			return reason
 		}
+	}
+	if apiQuery(endpoint) != "" {
+		return "gh api PUT " + path + " has a query string, which the shim does not read; " +
+			"send the parameters as -f/-F fields, or in the --input file when there is one"
 	}
 	values := map[string]string{}
 	for _, f := range fields {
@@ -261,20 +265,26 @@ func (s *Shim) apiMerge(endpoint, path string, fields []apiField, input string, 
 // isBypassRules reports whether a request field is GitHub's bypass_rules, spelled alone or as an array
 // (`bypass_rules[]`, `bypass_rules[key]`), which merges past the branch rules.
 func isBypassRules(key string) bool {
-	return strings.HasPrefix(strings.ToLower(key), "bypass_rules")
+	return strings.HasPrefix(strings.ToLower(mergeKeyName(key)), "bypass_rules")
 }
 
 // isMergeAction reports whether a request field is the merge-async endpoint's merge_action, whose
 // direct_merge value merges past a merge queue; the shim cannot know every value it takes, so none is let
 // through.
 func isMergeAction(key string) bool {
-	return strings.HasPrefix(strings.ToLower(key), "merge_action")
+	return strings.HasPrefix(strings.ToLower(mergeKeyName(key)), "merge_action")
 }
 
 // mergeRuleKeys are the parameters the merge rule reads, in lower case; one given where the rule does not
 // read it (the query string, a field next to --input) would be sent to the server unchecked. A key is looked
-// up by the name before its first `[`, so `merge_method[]` and `sha[x]` count as the parameter they extend.
+// up by mergeKeyName, so `merge_method[]`, `sha[x]` and `[merge_method]` count as the parameter they extend.
 var mergeRuleKeys = setOf("merge_method", "sha", "commit_title", "commit_message")
+
+// mergeKeyName is the parameter a request key names for the server: the key without the brackets around it,
+// up to its first `[`, so `[merge_method]` and `]merge_method` are `merge_method`.
+func mergeKeyName(key string) string {
+	return cutAt(strings.Trim(key, "[]"), "[")
+}
 
 // mergeParameterReason is the refusal for a merge parameter given where the rule does not read it, or ""
 // when key is not one. where is empty for a field the rule reads but refuses outright.
@@ -284,7 +294,7 @@ func mergeParameterReason(path, key, where string) string {
 		return "gh api PUT " + path + " sends bypass_rules, which merges past the branch rules"
 	case isMergeAction(key):
 		return "gh api PUT " + path + " sends merge_action, whose direct_merge value merges past a merge queue"
-	case where != "" && mergeRuleKeys[strings.ToLower(cutAt(key, "["))]:
+	case where != "" && mergeRuleKeys[strings.ToLower(mergeKeyName(key))]:
 		return "gh api PUT " + path + " sends " + key + " " + where + ", which the shim does not read; " +
 			"send it as a -f/-F field, or in the --input file when there is one"
 	}
