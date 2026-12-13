@@ -259,9 +259,9 @@ func (k *walker) gitRuns(sub string, rest []string, st *state, env *envFx) {
 		case strings.HasPrefix(arg, "ext::"):
 			run(strings.TrimPrefix(arg, "ext::"))
 		case hasGlued && (name == "--exec" || name == "--upload-pack" || name == "--receive-pack" || name == "--extcmd" ||
-			filterFlag.MatchString(arg) || sub == "send-email" && isMailCmdFlag(arg)):
+			filterFlag.MatchString(arg) || (sub == "send-email" && isMailCmdFlag(arg))):
 			run(glued)
-		case arg == "--exec" || arg == "--upload-pack" || arg == "--receive-pack" || arg == "--extcmd" || filterFlag.MatchString(arg) || sub == "send-email" && isMailCmdFlag(arg):
+		case arg == "--exec" || arg == "--upload-pack" || arg == "--receive-pack" || arg == "--extcmd" || filterFlag.MatchString(arg) || (sub == "send-email" && isMailCmdFlag(arg)):
 			run(value)
 		case sub == "rebase" && arg == "-x", sub == "difftool" && arg == "-x", sub == "clone" && arg == "-u":
 			run(value)
@@ -352,19 +352,26 @@ func (k *walker) configReasons(rest []string, st *state, env *envFx) []string {
 	return k.settingReasons(positionals[0], strings.Join(positionals[1:], " "), "config", st, env)
 }
 
-// mailCmdOptions are the options of git send-email whose value it runs: through a shell for the four
-// commands, as a program for the mail server (--smtp-server takes a host or the path of a sendmail-like
+// mailCmdOptions are the options of git send-email whose value it runs: through a shell for the commands
+// (to, cc, header, sendmail), as a program for the mail server (--smtp-server takes a host or the path of a sendmail-like
 // program, the twin of sendemail.smtpServer).
 var mailCmdOptions = []string{"to-cmd", "cc-cmd", "header-cmd", "sendmail-cmd", "smtp-server"}
 
-// isMailCmdFlag is true for one of mailCmdOptions with one or two dashes, glued to its value or not, or for
-// a name of three characters or more that starts one: Getopt::Long takes an abbreviation.
+// mailOtherOptions are the send-email options that a name which starts one of mailCmdOptions can equal:
+// Getopt::Long takes the option a name spells in full over any it abbreviates.
+var mailOtherOptions = []string{"to", "cc"}
+
+// isMailCmdFlag is true for one of mailCmdOptions with one or two dashes, glued to its value or not, in any
+// letter case, or for a name of two characters or more that starts one and is not another option: Getopt::Long
+// ignores case and takes an abbreviation. The shortest abbreviation that names one is longer for most of them
+// (`--to-c` is ambiguous with `--to-cover`), so this refuses more than send-email runs.
 func isMailCmdFlag(arg string) bool {
 	if !strings.HasPrefix(arg, "-") {
 		return false
 	}
 	name, _, _ := strings.Cut(strings.TrimPrefix(strings.TrimPrefix(arg, "-"), "-"), "=")
-	if len(name) < 3 {
+	name = strings.ToLower(name)
+	if len(name) < 2 || slices.Contains(mailOtherOptions, name) {
 		return false
 	}
 	for _, option := range mailCmdOptions {

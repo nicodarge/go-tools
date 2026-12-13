@@ -3,6 +3,7 @@ package claudegitshim
 import (
 	"fmt"
 	"regexp"
+	"slices"
 	"strings"
 )
 
@@ -124,14 +125,19 @@ func (s *Shim) checkSpawners(gitPath string, cmd gitCmd) string {
 }
 
 // sendEmailCommandOptions are the options of git send-email whose value it runs: through a shell for the
-// four commands, as a program for the mail server (--smtp-server takes a host or the path of a sendmail-like
+// commands (to, cc, header, sendmail), as a program for the mail server (--smtp-server takes a host or the path of a sendmail-like
 // program, the twin of sendemail.smtpServer).
 var sendEmailCommandOptions = []string{"to-cmd", "cc-cmd", "header-cmd", "sendmail-cmd", "smtp-server"}
 
+// sendEmailOtherOptions are the send-email options that a name which starts one of sendEmailCommandOptions
+// can equal: Getopt::Long takes the option a name spells in full over any it abbreviates.
+var sendEmailOtherOptions = []string{"to", "cc"}
+
 // sendEmailCommands are the values of the send-email options that name a command, with one or two dashes
-// as Getopt::Long reads them, glued or apart. A name of three characters or more that starts one of them
-// counts as an abbreviation of it: send-email's own option table is longer than sendEmailCommandOptions, so
-// a name that is ambiguous there is read as a command here, which only refuses more.
+// as Getopt::Long reads them, in any letter case, glued or apart. A name of two characters or more that starts
+// one of them and is not another option counts as an abbreviation of it: send-email's own option table is
+// longer than sendEmailCommandOptions, so a name that is ambiguous there is read as a command here, which
+// only refuses more.
 func sendEmailCommands(args []string) []string {
 	var values []string
 	for index := 0; index < len(args); index++ {
@@ -158,7 +164,8 @@ func sendEmailCommands(args []string) []string {
 }
 
 func namesSendEmailCommand(name string) bool {
-	if len(name) < 3 {
+	name = strings.ToLower(name)
+	if len(name) < 2 || slices.Contains(sendEmailOtherOptions, name) {
 		return false
 	}
 	for _, option := range sendEmailCommandOptions {
