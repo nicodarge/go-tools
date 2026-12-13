@@ -1752,6 +1752,8 @@ func TestConfigurationKeysNamedByTheUserRunCommands(t *testing.T) {
 		"an empty name, a format":            "git -c 'gpg..program=" + call + "' commit -S -m x",
 		"a mail identity, a server":          "git -c 'sendemail.work.smtpServer=" + call + "' send-email x",
 		"mail, a to command":                 "git -c 'sendemail.toCmd=" + call + "' send-email x",
+		"mail, a header command":             "git -c 'sendemail.headerCmd=" + call + "' send-email x",
+		"mail, a sendmail command":           "git -c 'sendemail.sendmailCmd=" + call + "' send-email x",
 		"set by git config, a URL helper":    "git config credential.https://h.example.helper '" + call + "'",
 		"set by git config, uploadpack hook": "git config --global uploadpack.packObjectsHook '" + call + "'",
 	}, "@unreviewed@", refused, "no pr-reviewer verdict")

@@ -27,7 +27,7 @@ var commandKeyPattern = regexp.MustCompile(`^(?:` +
 	`|pager\..+` +
 	`|gpg\.ssh\.defaultkeycommand|core\.alternaterefscommand|uploadpack\.packobjectshook|gc\.recentobjectshook` +
 	`|interactive\.difffilter|imap\.tunnel` +
-	`|sendemail\.(?:.*\.)?(?:smtpserver|tocmd|cccmd)` +
+	`|sendemail\.(?:.*\.)?(?:smtpserver|tocmd|cccmd|headercmd|sendmailcmd)` +
 	`)$`)
 
 func isCommandKey(lower string) bool {
