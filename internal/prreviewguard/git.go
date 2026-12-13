@@ -20,8 +20,7 @@ var (
 	// commandKeys are the configuration keys whose value git runs as a command.
 	commandKeys = setOf("core.sshcommand", "core.editor", "core.pager", "core.askpass", "core.fsmonitor", "core.gitproxy",
 		"sequence.editor", "diff.external", "gpg.program", "credential.helper", "instaweb.httpd")
-	filterFlag  = regexp.MustCompile(`^--(?:tree|index|env|msg|commit|parent|tag-name)-filter(?:=|$)`)
-	mailCmdFlag = regexp.MustCompile(`^--(?:to|cc|header|sendmail)-cmd(?:=|$)`)
+	filterFlag = regexp.MustCompile(`^--(?:tree|index|env|msg|commit|parent|tag-name)-filter(?:=|$)`)
 )
 
 func isNoVerify(arg string) bool {
@@ -260,9 +259,9 @@ func (k *walker) gitRuns(sub string, rest []string, st *state, env *envFx) {
 		case strings.HasPrefix(arg, "ext::"):
 			run(strings.TrimPrefix(arg, "ext::"))
 		case hasGlued && (name == "--exec" || name == "--upload-pack" || name == "--receive-pack" || name == "--extcmd" ||
-			filterFlag.MatchString(arg) || mailCmdFlag.MatchString(arg)):
+			filterFlag.MatchString(arg) || sub == "send-email" && isMailCmdFlag(arg)):
 			run(glued)
-		case arg == "--exec" || arg == "--upload-pack" || arg == "--receive-pack" || arg == "--extcmd" || filterFlag.MatchString(arg) || mailCmdFlag.MatchString(arg):
+		case arg == "--exec" || arg == "--upload-pack" || arg == "--receive-pack" || arg == "--extcmd" || filterFlag.MatchString(arg) || sub == "send-email" && isMailCmdFlag(arg):
 			run(value)
 		case sub == "rebase" && arg == "-x", sub == "difftool" && arg == "-x", sub == "clone" && arg == "-u":
 			run(value)
@@ -351,4 +350,25 @@ func (k *walker) configReasons(rest []string, st *state, env *envFx) []string {
 		return nil
 	}
 	return k.settingReasons(positionals[0], strings.Join(positionals[1:], " "), "config", st, env)
+}
+
+// mailCmdOptions are the options of git send-email whose value it runs through a shell.
+var mailCmdOptions = []string{"to-cmd", "cc-cmd", "header-cmd", "sendmail-cmd"}
+
+// isMailCmdFlag is true for one of mailCmdOptions with one or two dashes, glued to its value or not, or for
+// a name of three characters or more that starts one: Getopt::Long takes an abbreviation.
+func isMailCmdFlag(arg string) bool {
+	if !strings.HasPrefix(arg, "-") {
+		return false
+	}
+	name, _, _ := strings.Cut(strings.TrimPrefix(strings.TrimPrefix(arg, "-"), "-"), "=")
+	if len(name) < 3 {
+		return false
+	}
+	for _, option := range mailCmdOptions {
+		if strings.HasPrefix(option, name) {
+			return true
+		}
+	}
+	return false
 }
