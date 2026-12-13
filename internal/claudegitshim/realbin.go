@@ -52,15 +52,19 @@ func ExecRunWithin(timeout time.Duration, dir string, env []string, path string,
 	if err := cmd.Start(); err != nil {
 		return "", 0, err
 	}
-	done := make(chan error, 1)
-	go func() { done <- cmd.Wait() }()
+	var waited error
+	done := make(chan struct{})
+	go func() {
+		waited = cmd.Wait()
+		close(done)
+	}()
 	timer := time.NewTimer(timeout)
 	defer timer.Stop()
 	select {
-	case err := <-done:
+	case <-done:
 		var exit *exec.ExitError
-		if err != nil && !errors.As(err, &exit) {
-			return "", 0, err
+		if waited != nil && !errors.As(waited, &exit) {
+			return "", 0, waited
 		}
 	case <-timer.C:
 		_ = cmd.Process.Kill()

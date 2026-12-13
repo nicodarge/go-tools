@@ -3,7 +3,6 @@ package claudegitshim
 import (
 	"errors"
 	"fmt"
-	"os"
 	"os/exec"
 	"path/filepath"
 	"strings"
@@ -31,7 +30,7 @@ func gateShim(w *world, cwd string, answers map[string]string, env ...string) *S
 // TestPullRequestGate holds the wiring of the shim to the shared verdict decision (internal/reviewverdict
 // holds the decision itself): which directory, repository, head and pull request the call hands it.
 func TestPullRequestGate(t *testing.T) {
-	clean := func(w *world, work, tip string) string { w.verdict(work, "feat", tip, "clean"); return "" }
+	clean := func(w *world, work, tip string) string { w.verdict(work, tip, "clean"); return "" }
 	tests := []struct {
 		name    string
 		args    string
@@ -44,7 +43,7 @@ func TestPullRequestGate(t *testing.T) {
 		{name: "no verdict at all", args: "pr create", refused: "gh pr create: no pr-reviewer verdict is recorded for feat"},
 		{name: "--head of the reviewed branch", args: "pr create --head feat",
 			setup: func(w *world, work, tip string) string {
-				w.verdict(work, "feat", tip, "clean")
+				w.verdict(work, tip, "clean")
 				w.run(work, "checkout", "-q", "production")
 				return ""
 			}},
@@ -93,7 +92,9 @@ func TestPullRequestGate(t *testing.T) {
 		{name: "api create with the same head twice", args: "api repos/nicodarge/ours/pulls -f head=feat -f head=feat", setup: clean},
 		{name: "api create of another nicodarge repository", args: "api repos/nicodarge/other/pulls -f head=feat", setup: clean,
 			refused: "repository nicodarge/other runs in the clone of nicodarge/ours"},
-		{name: "api create of a repository of another owner", args: "api repos/someone/else/pulls -f head=x", setup: clean},
+		{name: "api create of a repository of another owner", args: "api repos/someone/else/pulls -f head=feat", setup: clean},
+		{name: "api create of a repository of another owner, an unreviewed head", args: "api repos/someone/else/pulls -f head=x", setup: clean,
+			refused: "branch x does not exist"},
 		{name: "api create by repository id", args: "api repositories/1/pulls -f head=feat", setup: clean, refused: "cannot be read from repositories/1/pulls"},
 		{name: "api create with placeholders", args: "api repos/{owner}/{repo}/pulls -f head=feat", setup: clean},
 		{name: "api create with placeholders, unreviewed", args: "api repos/{owner}/{repo}/pulls -f head=feat", refused: "no pr-reviewer verdict is recorded for feat"},
@@ -137,7 +138,7 @@ func TestPullRequestGate(t *testing.T) {
 
 func TestPullRequestGateIsBounded(t *testing.T) {
 	w, work, tip := oursClone(t)
-	w.verdict(work, "feat", tip, "clean")
+	w.verdict(work, tip, "clean")
 	timedOut := func(tool string) RunFunc {
 		return func(dir string, env []string, path string, args ...string) (string, int, error) {
 			if filepath.Base(path) == tool {
@@ -192,19 +193,18 @@ func TestExecRunWithinKillsAtTheLimit(t *testing.T) {
 	}
 }
 
-// agentRecord appends a line to the clone's gro-review-verdict file, the record of the agents' review_record.
-func (w *world) agentRecord(work, branch, sha, verdict string) {
+// agentRecord appends a line for the branch feat to the clone's gro-review-verdict file, the record of the agents' review_record.
+func (w *world) agentRecord(work, sha, verdict string) {
 	w.t.Helper()
 	path := filepath.Join(work, ".git", "gro-review-verdict")
-	old, _ := os.ReadFile(filepath.Clean(path))
-	w.write(path, string(old)+branch+" "+sha+" "+verdict+"\n")
+	w.write(path, w.files[filepath.Clean(path)]+"feat "+sha+" "+verdict+"\n")
 }
 
 // TestPullRequestGateProfiles holds that each profile reads its own record: the workstation one the
 // pr-review-verdict file and a pushed tip, the sandbox one the gro-review-verdict file and no push.
 func TestPullRequestGateProfiles(t *testing.T) {
-	workstation := func(w *world, work, tip string) { w.verdict(work, "feat", tip, "clean") }
-	agent := func(w *world, work, tip string) { w.agentRecord(work, "feat", tip, "clean") }
+	workstation := func(w *world, work, tip string) { w.verdict(work, tip, "clean") }
+	agent := func(w *world, work, tip string) { w.agentRecord(work, tip, "clean") }
 	unpushed := func(w *world, work, _ string) string {
 		w.write(work+"/f", "three")
 		w.run(work, "commit", "-qam", "three")
@@ -228,7 +228,7 @@ func TestPullRequestGateProfiles(t *testing.T) {
 		{name: "sandbox: needs-changes last", sandbox: true, args: "pr create", refused: "no clean local review",
 			record: func(w *world, work, tip string) {
 				agent(w, work, tip)
-				w.agentRecord(work, "feat", tip, "needs-changes")
+				w.agentRecord(work, tip, "needs-changes")
 			}},
 		{name: "sandbox: --head", sandbox: true, args: "pr create --head feat", record: agent,
 			setup: func(w *world, work, _ string) string { w.run(work, "checkout", "-q", "production"); return "" }},
@@ -243,7 +243,8 @@ func TestPullRequestGateProfiles(t *testing.T) {
 		{name: "sandbox: merge still needs --match-head-commit", sandbox: true, args: "pr merge 5 --squash", refused: "--match-head-commit"},
 		{name: "sandbox: merge with both flags", sandbox: true, args: "pr merge 5 --squash --match-head-commit 0123456789abcdef0123456789abcdef01234567"},
 		{name: "sandbox: the REST merge stays refused", sandbox: true, args: "api -X PUT repos/nicodarge/ours/pulls/5/merge", refused: "merge"},
-		{name: "sandbox: pr view stays refused", sandbox: true, args: "pr view 5", refused: "GraphQL"},
+		{name: "sandbox: pr view is allowed", sandbox: true, args: "pr view 5"},
+		{name: "workstation: pr view is refused", args: "pr view 5", refused: "GraphQL"},
 		{name: "workstation: merge needs --match-head-commit as well", args: "pr merge 5 --squash", refused: "--match-head-commit"},
 	}
 	for _, tc := range tests {

@@ -441,17 +441,30 @@ const (
 	operandEscapes
 )
 
+// digitValue is the value of a hexadecimal digit, in either case.
+func digitValue(c byte) (uint64, bool) {
+	switch {
+	case c >= '0' && c <= '9':
+		return uint64(c - '0'), true
+	case c >= 'a' && c <= 'f':
+		return uint64(c-'a') + 10, true
+	case c >= 'A' && c <= 'F':
+		return uint64(c-'A') + 10, true
+	}
+	return 0, false
+}
+
 // decodePrinted is the text echo -e, a printf format or a printf %b operand makes of its escapes, as
 // bash prints them. It reports false when a `\c` ends the output there.
 func decodePrinted(text string, mode printMode) (string, bool) {
 	var sb strings.Builder
-	digits := func(from, most, base int) (value uint64, count int) {
+	digits := func(from, most int, base uint64) (value uint64, count int) {
 		for count < most && from+count < len(text) {
-			digit := strings.IndexByte("0123456789abcdef0123456789ABCDEF", text[from+count])
-			if digit < 0 || digit%16 >= base {
+			digit, ok := digitValue(text[from+count])
+			if !ok || digit >= base {
 				break
 			}
-			value = value*uint64(base) + uint64(digit%16)
+			value = value*base + digit
 			count++
 		}
 		return value, count
@@ -489,7 +502,7 @@ func decodePrinted(text string, mode printMode) (string, bool) {
 				sb.WriteString(`\x`)
 				continue
 			}
-			sb.WriteByte(byte(value))
+			sb.WriteByte(byte(value & 0xff))
 			index += count
 		case 'u', 'U':
 			most := 4
@@ -517,7 +530,7 @@ func decodePrinted(text string, mode printMode) (string, bool) {
 				continue
 			}
 			value, count := digits(start, 3, 8)
-			sb.WriteByte(byte(value))
+			sb.WriteByte(byte(value & 0xff))
 			index = start + count - 1
 		default:
 			sb.WriteByte('\\')

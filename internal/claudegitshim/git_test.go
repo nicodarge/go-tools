@@ -118,7 +118,7 @@ func TestDecideGit(t *testing.T) {
 		{name: "an empty GIT_EXEC_PATH", cwd: work, args: "push", env: []string{"GIT_EXEC_PATH="}, refused: "GIT_EXEC_PATH"},
 		{name: "GIT_TEMPLATE_DIR", cwd: work, args: "commit -m x", env: []string{"GIT_TEMPLATE_DIR=/x"}, refused: "GIT_TEMPLATE_DIR"},
 		{name: "--exec-path=", cwd: work, args: "--exec-path=/x push", refused: "--exec-path"},
-		{name: "a directory that does not exist", cwd: work, args: "-C /nonexistent push", refused: "core.hooksPath"},
+		{name: "a directory that does not exist", cwd: work, args: "-C /nonexistent push", refused: "git could not read the commands it would start"},
 		{name: "an unknown global option", cwd: work, args: "--frobnicate push", refused: "not one this shim knows"},
 		{name: "merge is not held to the hooks directory", cwd: work, args: "-c core.hooksPath=/dev/null merge topic"},
 		{name: "status", cwd: work, args: "status"},

@@ -748,7 +748,7 @@ func (k *walker) receivesText(call *syntax.CallExpr) bool {
 		return false
 	}
 	for _, assign := range call.Assigns {
-		if assign.Name == nil || !(dataEnvName.MatchString(assign.Name.Value) || (assign.Name.Value == "IFS" && baseName(words[0]) == "read")) {
+		if assign.Name == nil || (!dataEnvName.MatchString(assign.Name.Value) && (assign.Name.Value != "IFS" || baseName(words[0]) != "read")) {
 			return false
 		}
 	}
@@ -784,7 +784,7 @@ func (k *walker) textCall(call *syntax.CallExpr, st *state) bool {
 	case plainBuiltins[name], readers[name], name == "tee":
 		return true
 	case name == "git" || name == "gh":
-		return (st == nil || !(st.gitAlias || st.gitCfg)) && k.safeCommand(words, true)
+		return (st == nil || (!st.gitAlias && !st.gitCfg)) && k.safeCommand(words, true)
 	}
 	return false
 }

@@ -17,6 +17,8 @@ type world struct {
 	hooks string
 	git   string
 	env   []string
+	// files is what write last put in each file, so a record is appended to without reading it back.
+	files map[string]string
 }
 
 func newWorld(t *testing.T) *world {
@@ -29,7 +31,7 @@ func newWorld(t *testing.T) *world {
 	if err != nil {
 		t.Fatal(err)
 	}
-	w := &world{t: t, tmp: tmp, home: filepath.Join(tmp, "home"), hooks: filepath.Join(tmp, "hooks"), git: gitPath}
+	w := &world{t: t, tmp: tmp, home: filepath.Join(tmp, "home"), hooks: filepath.Join(tmp, "hooks"), git: gitPath, files: map[string]string{}}
 	for _, dir := range []string{w.home, w.hooks} {
 		if err = os.MkdirAll(dir, 0o750); err != nil {
 			t.Fatal(err)
@@ -43,6 +45,7 @@ func newWorld(t *testing.T) *world {
 
 func (w *world) write(path, text string) {
 	w.t.Helper()
+	w.files[filepath.Clean(path)] = text
 	if err := os.WriteFile(path, []byte(text), 0o600); err != nil {
 		w.t.Fatal(err)
 	}
@@ -93,12 +96,11 @@ func (w *world) shim(cwd string, extraEnv ...string) *Shim {
 		RealPaths: map[string]string{"git": w.git, "gh": "/fake/gh"}}
 }
 
-// verdict appends a verdict line to the clone's pr-review-verdict file.
-func (w *world) verdict(work, branch, sha, verdict string) {
+// verdict appends a verdict line for the branch feat to the clone's pr-review-verdict file.
+func (w *world) verdict(work, sha, verdict string) {
 	w.t.Helper()
 	path := filepath.Join(work, ".git", "pr-review-verdict")
-	old, _ := os.ReadFile(filepath.Clean(path))
-	w.write(path, string(old)+branch+" "+sha+" "+verdict+"\n")
+	w.write(path, w.files[filepath.Clean(path)]+"feat "+sha+" "+verdict+"\n")
 }
 
 // scriptedRun answers the calls of the fake gh and hands everything else to the process.

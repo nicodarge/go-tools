@@ -129,8 +129,8 @@ func under(from, to, path fileWrite) (fileWrite, bool) {
 }
 
 // copySourceWritten is true when another write may have put the file a copy is made from there.
-func (a *analysis) copySourceWritten(copy *fileWrite) bool {
-	source := &scriptRun{path: copy.copyOf, st: state{cwd: copy.cwd, cwdKnown: copy.cwdKnown}}
+func (a *analysis) copySourceWritten(written *fileWrite) bool {
+	source := &scriptRun{path: written.copyOf, st: state{cwd: written.cwd, cwdKnown: written.cwdKnown}}
 	for index := range a.writes {
 		if other := &a.writes[index]; other.copyOf == "" && couldBeSame(other, source) {
 			return true

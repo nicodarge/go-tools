@@ -16,6 +16,8 @@ type world struct {
 	tmp string
 	git string
 	env []string
+	// files is what write last put in each file, so a record is appended to without reading it back.
+	files map[string]string
 }
 
 func newWorld(t *testing.T) *world {
@@ -28,7 +30,7 @@ func newWorld(t *testing.T) *world {
 	if err != nil {
 		t.Fatal(err)
 	}
-	w := &world{t: t, tmp: tmp, git: gitPath}
+	w := &world{t: t, tmp: tmp, git: gitPath, files: map[string]string{}}
 	home := filepath.Join(tmp, "home")
 	w.mkdir(home)
 	w.write(filepath.Join(home, ".gitconfig"), "[user]\n\temail = t@example.invalid\n\tname = T\n"+
@@ -39,6 +41,7 @@ func newWorld(t *testing.T) *world {
 
 func (w *world) write(path, text string) {
 	w.t.Helper()
+	w.files[filepath.Clean(path)] = text
 	if err := os.WriteFile(path, []byte(text), 0o600); err != nil {
 		w.t.Fatal(err)
 	}
@@ -104,8 +107,7 @@ func (w *world) repo(name, origin string) string {
 func (w *world) verdict(work, branch, sha, verdict string) {
 	w.t.Helper()
 	path := filepath.Join(work, ".git", "pr-review-verdict")
-	old, _ := os.ReadFile(filepath.Clean(path))
-	w.write(path, string(old)+branch+" "+sha+" "+verdict+"\n")
+	w.write(path, w.files[filepath.Clean(path)]+branch+" "+sha+" "+verdict+"\n")
 }
 
 // agentRecord writes the text as the clone's gro-review-verdict file, the record of the agents' review_record.

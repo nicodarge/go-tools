@@ -289,7 +289,7 @@ func TestArithmeticReadsQuotedSubscripts(t *testing.T) {
 		"a positional parameter":                         "set -- 'a[$(gh pr create --fill)]'; (( $1 ))",
 		"a function argument":                            "f() { (( $1 )); }; f 'a[$(gh pr create --fill)]'",
 		"a value printed to a variable":                  "printf -v x '%s' 'a[$(gh pr create --fill)]'; (( x ))",
-		"a value passed through a substitution":          "x=$(echo 'a[$(gh pr create --fill)]'); (( x ))",
+		"a value handed through a substitution":          "x=$(echo 'a[$(gh pr create --fill)]'); (( x ))",
 		"a select word":                                  "select i in 'a[$(gh pr create --fill)]'; do (( i )); break; done <<< 1",
 		"a nameref":                                      "x='a[$(gh pr create --fill)]'; declare -n r=x; (( r ))",
 		"an element named by a loop variable":            "for n in 'a[$(gh pr create --fill)]'; do echo ${arr[n]}; done",

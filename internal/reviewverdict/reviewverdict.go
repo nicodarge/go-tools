@@ -250,8 +250,8 @@ func (c Checker) Check(req Request) string {
 	}
 	recorded := "pr-review-record clean " + tip
 	if pinnedTip != "" && pinnedTip != tip {
-		return fmt.Sprintf("%s: the pull request head is %s but local %s is %s; "+
-			"push or fetch so they agree, then review and record that commit.", what, Short(pinnedTip), branch, Short(tip))
+		return fmt.Sprintf("%s %s: the pull request head is %s but local %s is %s; "+
+			"push or fetch so they agree, then review and record that commit.", what, req.Target, Short(pinnedTip), branch, Short(tip))
 	}
 
 	if c.Record == AgentRecord {

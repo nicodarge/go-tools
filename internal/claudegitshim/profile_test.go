@@ -103,7 +103,7 @@ func TestLoadProfileOfAnUnusualPath(t *testing.T) {
 	}{
 		{name: "no such file is the workstation profile", path: filepath.Join(dir, "absent"), want: Profile{}},
 		{name: "no such directory is the workstation profile", path: filepath.Join(dir, "absent", "profile"), want: Profile{}},
-		{name: "a directory", path: filepath.Join(dir, "directory"), refused: "cannot be read"},
+		{name: "a directory", path: filepath.Join(dir, "directory"), refused: "not a regular file"},
 		{name: "a link to a file", path: filepath.Join(dir, "link"), want: Profile{Sandbox: true}},
 		{name: "a link to nothing", path: filepath.Join(dir, "dangling"), refused: "a link to nothing"},
 		{name: "a path below a file", path: filepath.Join(dir, "plain", "profile"), refused: "cannot be read"},

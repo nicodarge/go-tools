@@ -9,6 +9,15 @@ import (
 	"testing"
 )
 
+// noRealGit stands in for the real git where no path to it exists: it lists status as a built-in and finds
+// no configuration.
+func noRealGit(_ string, _ []string, _ string, args ...string) (string, int, error) {
+	if len(args) > 0 && strings.HasPrefix(args[0], "--list-cmds=") {
+		return "status\n", 0, nil
+	}
+	return "", 1, nil
+}
+
 func TestDecideDispatchesOnTheNameItWasStartedAs(t *testing.T) {
 	tests := []struct {
 		name    string
@@ -23,7 +32,7 @@ func TestDecideDispatchesOnTheNameItWasStartedAs(t *testing.T) {
 	}
 	for _, tc := range tests {
 		t.Run(tc.name, func(t *testing.T) {
-			s := &Shim{Env: []string{"PATH=/nonexistent"}, RealPaths: map[string]string{"git": "/real/git", "gh": "/real/gh"}}
+			s := &Shim{Env: []string{"PATH=/nonexistent"}, RealPaths: map[string]string{"git": "/real/git", "gh": "/real/gh"}, Run: noRealGit}
 			d := s.Decide(tc.argv)
 			if tc.wantErr == "" {
 				if d.Refusal != "" || !strings.HasPrefix(d.Path, "/real/") {

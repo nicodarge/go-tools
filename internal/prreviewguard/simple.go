@@ -284,7 +284,7 @@ func (k *walker) aliasedAmong(names []string, quoted bool) bool {
 		return true
 	}
 	for index, name := range names {
-		if _, ok := k.a.aliases[name]; ok && !(index == 0 && quoted) {
+		if _, ok := k.a.aliases[name]; ok && (index != 0 || !quoted) {
 			return true
 		}
 	}

@@ -199,7 +199,7 @@ func (k *walker) markGlobs(args []*syntax.Word, words []string) (marked bool) {
 	gitAt := slices.IndexFunc(words, isGit)
 	for index := 1; index < stop; index++ {
 		vanishes := k.a.nullglob && gitAt >= 0 && index > gitAt
-		if !globbed(args[index]) || !(globSpells(args[index], ghCall) || vanishes) {
+		if !globbed(args[index]) || (!globSpells(args[index], ghCall) && !vanishes) {
 			continue
 		}
 		if !gitLike && strings.Trim(globPattern(args[index]), "*?[]!^") == "" {

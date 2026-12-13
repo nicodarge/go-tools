@@ -39,8 +39,7 @@ var (
 func (a *analysis) opensCounters(file *syntax.File, src string) bool {
 	scripts := 0
 	var scan func(file *syntax.File, src string, depth int) bool
-	var text func(text string, depth int) bool
-	text = func(body string, depth int) bool {
+	text := func(body string, depth int) bool {
 		plain := quoteRemover.Replace(body)
 		if !nameWords.MatchString(body) && !nameWords.MatchString(plain) {
 			return false

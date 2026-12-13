@@ -229,7 +229,7 @@ func shadows(file *syntax.File, src string, narrow bool) bool {
 		case *syntax.FuncDecl:
 			found = found || !narrow
 		case *syntax.Assign:
-			found = found || (x.Name != nil && ((x.Name.Value == "PATH" && !(narrow && appendsToPath(x))) || strings.HasPrefix(x.Name.Value, "BASH_"))) ||
+			found = found || (x.Name != nil && ((x.Name.Value == "PATH" && (!narrow || !appendsToPath(x))) || strings.HasPrefix(x.Name.Value, "BASH_"))) ||
 				(x.Naked && x.Value != nil && strings.HasPrefix(reader.word(x.Value), "-") && strings.Contains(reader.word(x.Value), "n"))
 		case *syntax.Redirect:
 			if x.Hdoc != nil {
