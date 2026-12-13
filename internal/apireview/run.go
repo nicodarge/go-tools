@@ -48,7 +48,7 @@ func newRunner(client *anthropic.Client, cfg config, box *confiner, system, prom
 		box:      box,
 		log:      log,
 		params: anthropic.BetaMessageNewParams{
-			Model:     anthropic.Model(cfg.model),
+			Model:     cfg.model,
 			MaxTokens: maxOutputTokens,
 			Betas:     []anthropic.AnthropicBeta{anthropic.AnthropicBetaServerSideFallback2026_07_01},
 			Fallbacks: anthropic.BetaFallbacksParamOfDefault(),
@@ -145,7 +145,7 @@ func (r *runner) call(ctx context.Context, params anthropic.BetaMessageNewParams
 // is not the requested one after a server-side fallback. A served model with no price is costed at
 // the requested model's rate, and unpriced says which one, so the review is kept.
 func (rep *runReport) add(msg *anthropic.BetaMessage, requested string) (unpriced string, err error) {
-	model := string(msg.Model)
+	model := msg.Model
 	if model == "" {
 		model = requested
 	}
