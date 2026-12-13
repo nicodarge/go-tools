@@ -19,7 +19,7 @@ var (
 
 	// commandKeys are the configuration keys whose value git runs as a command.
 	commandKeys = setOf("core.sshcommand", "core.editor", "core.pager", "core.askpass", "core.fsmonitor", "core.gitproxy",
-		"sequence.editor", "diff.external", "gpg.program", "credential.helper")
+		"sequence.editor", "diff.external", "gpg.program", "credential.helper", "web.browser")
 	filterFlag = regexp.MustCompile(`^--(?:tree|index|env|msg|commit|parent|tag-name)-filter(?:=|$)`)
 )
 

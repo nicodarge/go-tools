@@ -15,9 +15,15 @@ var spawnEnv = []string{"GIT_EDITOR", "GIT_SEQUENCE_EDITOR", "GIT_PAGER", "GIT_S
 const helperKeyPattern = `credential\.(.*\.)?helper`
 
 // spawnConfig matches, in lower case, the configuration keys whose value git runs as a program or a
-// shell command. A subsection may be empty, so `.*` and not `.+` stands for it.
-const spawnConfig = `^(core\.(editor|pager|sshcommand|askpass|fsmonitor)|sequence\.editor|pager\..+|` +
-	helperKeyPattern + `|gpg\.(.*\.)?program|diff\.external|.+\.textconv|filter\..*\.(clean|smudge|process)|merge\..*\.driver)$`
+// shell command: the flat ones and the ones named by a section, a name the user picks and a variable.
+// A subsection may be empty, so `.*` and not `.+` stands for it. It is the extended regular expression
+// `git config --get-regexp` reads, so it holds no `(?:`.
+const spawnConfig = `^(core\.(editor|pager|sshcommand|askpass|fsmonitor|gitproxy|alternaterefscommand)|sequence\.editor|pager\..+|` +
+	helperKeyPattern + `|gpg\.(.*\.)?program|diff\.external|.+\.textconv|diff\..*\.command|` +
+	`filter\..*\.(clean|smudge|process)|merge\..*\.driver|trailer\..*\.(cmd|command)|tar\..*\.command|` +
+	`remote\..*\.(receivepack|uploadpack)|submodule\..*\.update|(difftool|mergetool|browser|man)\..*\.(cmd|path)|` +
+	`guitool\..*\.cmd|web\.browser|gpg\.ssh\.defaultkeycommand|uploadpack\.packobjectshook|gc\.recentobjectshook|` +
+	`interactive\.difffilter|imap\.tunnel|sendemail\.(.*\.)?(smtpserver|tocmd|cccmd))$`
 
 var credentialHelperKey = regexp.MustCompile(`^` + helperKeyPattern + `$`)
 
