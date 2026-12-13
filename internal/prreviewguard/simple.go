@@ -70,6 +70,7 @@ func (k *walker) simple(words []string, quoted []bool, env *envFx, st *state, s 
 			}
 			k.homeUnseen(w, st, nil)
 		}
+		k.unsetFunctions(bwords[1:])
 		return !shadowed && k.unsetCannotFail(bwords[1:])
 	case "read", "mapfile", "readarray", "getopts", "printf":
 		for _, written := range writtenNames(name, bwords[1:]) {
