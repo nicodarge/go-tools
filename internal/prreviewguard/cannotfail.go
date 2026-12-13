@@ -345,92 +345,280 @@ func failsOnExpand(op syntax.ParExpOperator) bool {
 	}
 }
 
-// discardsLine is true for a statement whose own words or redirections hold an expansion bash may reject
-// (see expansionMayFail), or a glob that may match nothing with failglob set, or an assignment bash refuses
-// (see assignsMayDiscard): bash then abandons the rest of the command line, so a `cd` after it on the line,
-// in the same block or in the same function body does not run. A redirection that fails to open does not do
-// it, and neither does a statement that runs in a child: a background command, and the stages of a
-// pipeline, which binary reads apart.
+// discardingBuiltins are the builtins that evaluate their words or their input as arithmetic or as an array
+// subscript (`read 'a[1/0]'`, `let 'a[1/0]=1'`), which abandons the line when it fails.
+var discardingBuiltins = setOf("let", "read", "mapfile", "readarray", "getopts")
+
+// discardsLine is true for a statement that may make bash abandon the rest of the command line, so a `cd`
+// after it on the line, in the same block or in the same function body does not run. It is an allowlist: a
+// statement cannot do it only when it is a call, an assignment, a declaration, a `for` or a `case` whose words
+// and values hold nothing but literal text and plain parameter expansions (see plainText), with no `let`,
+// `read`, `mapfile`, `readarray`, `getopts`, `printf -v`, `[[ ]]`, `(( ))` or subscript in it, and no integer
+// attribute or read-only name anywhere in the command for an assignment or declaration; every other
+// statement may. The compound commands that only hold statements (a block, a subshell, an `if`, a `while`,
+// a pipeline, a list, a function definition) do not, since the statements in them are read one by one. A
+// redirection that fails to open does not discard the line, and neither does a statement that runs in a
+// child: a background command, and the stages of a pipeline, which binary reads apart.
 func (k *walker) discardsLine(s *syntax.Stmt) bool {
 	if s.Background || s.Coprocess {
 		return false
 	}
 	for _, r := range s.Redirs {
-		heredoc := r.Op == syntax.Hdoc || r.Op == syntax.DashHdoc || r.Op == syntax.WordHdoc
-		if r.Word != nil && (expansionMayFail(r.Word) || !heredoc && wordGlobMayFail(r.Word)) {
-			return true
-		}
-		if r.Hdoc != nil && expansionMayFail(r.Hdoc) {
+		if !plainRedirect(r) {
 			return true
 		}
 	}
 	switch c := s.Cmd.(type) {
+	case nil, *syntax.Block, *syntax.Subshell, *syntax.IfClause, *syntax.WhileClause, *syntax.BinaryCmd,
+		*syntax.FuncDecl, *syntax.TimeClause, *syntax.CoprocClause, *syntax.TestDecl:
+		return false
 	case *syntax.CallExpr:
-		if len(c.Args) == 0 && k.assignsMayDiscard(c.Assigns) {
-			return true
-		}
-		return callExpansionMayFail(c) || callGlobMayFail(c) || assignsGlobMayFail(c.Assigns)
+		return !k.plainCall(c)
 	case *syntax.DeclClause:
-		return expansionMayFail(c) || assignsGlobMayFail(c.Assigns) || assignsGlobMayFail(c.Args)
-	case *syntax.LetClause, *syntax.ArithmCmd:
-		return expansionMayFail(c)
+		return !k.plainDecl(c)
 	case *syntax.ForClause:
-		switch loop := c.Loop.(type) {
-		case *syntax.WordIter:
-			for _, w := range loop.Items {
-				if expansionMayFail(w) || wordGlobMayFail(w) {
-					return true
-				}
-			}
-		case *syntax.CStyleLoop:
-			return expansionMayFail(loop)
-		}
+		return !plainFor(c)
 	case *syntax.CaseClause:
-		if expansionMayFail(c.Word) {
-			return true
-		}
-		for _, item := range c.Items {
-			for _, pattern := range item.Patterns {
-				if expansionMayFail(pattern) {
-					return true
-				}
-			}
-		}
-	case *syntax.TestClause:
-		return expansionMayFail(c.X)
-	}
-	return false
-}
-
-// assignsMayDiscard is true for a statement of assignments alone that bash may refuse, which abandons the
-// line: any assignment when the command makes something read-only (a name reference may point at a
-// read-only name, `declare -n n=UID; n=5`), an assignment to a name bash sets read-only itself, and an
-// assignment to an element, whose subscript is arithmetic (`a[-1]=x` on an empty array). This is not
-// assignsCannotFail: an assignment with a substitution (`x=$(cmd); cd R`) does not discard the line.
-func (k *walker) assignsMayDiscard(assigns []*syntax.Assign) bool {
-	if k.a.readonlyMention {
-		return true
-	}
-	for _, as := range assigns {
-		if as.Index != nil || (as.Name != nil && readonlyNames[as.Name.Value]) {
-			return true
-		}
-	}
-	return false
-}
-
-// assignsGlobMayFail is true for a compound array assignment whose elements may expand to a glob pattern:
-// they are globbed, and failglob fails the assignment.
-func assignsGlobMayFail(assigns []*syntax.Assign) bool {
-	for _, as := range assigns {
-		if as.Array == nil {
-			continue
-		}
-		for _, elem := range as.Array.Elems {
-			if elem.Value != nil && wordGlobMayFail(elem.Value) {
+		return !plainText(c.Word, true) || !plainPatterns(c)
+	case *syntax.ArithmCmd:
+		return !plainDecimal(c.X)
+	case *syntax.LetClause:
+		for _, expr := range c.Exprs {
+			if !plainDecimal(expr) {
 				return true
 			}
 		}
+		return false
+	}
+	return true
+}
+
+// plainCall is true for a call that cannot make bash abandon its line: its prefix assignments are plain (see
+// plainAssigns), and its words are (see plainWords).
+func (k *walker) plainCall(c *syntax.CallExpr) bool {
+	if !k.plainAssigns(c.Assigns, len(c.Args) == 0) {
+		return false
+	}
+	return len(c.Args) == 0 || plainWords(c.Args)
+}
+
+// plainAssigns is true for assignments that bash cannot refuse. An integer variable evaluates what it is
+// assigned as an expression (`declare -i x; x=1/0`), so any mention of the `-i` attribute in the command
+// makes every assignment one that may fail. An assignment alone, whose failure abandons the line, may also
+// meet a read-only name, which a name reference can hide, so any mention of `readonly` or of an option that
+// may be `-r` or `-n` makes it one that may fail.
+func (k *walker) plainAssigns(assigns []*syntax.Assign, alone bool) bool {
+	if len(assigns) == 0 {
+		return true
+	}
+	if k.a.integerMentioned || (alone && k.a.readonlyMention) {
+		return false
+	}
+	for _, as := range assigns {
+		if !plainAssign(as) {
+			return false
+		}
+	}
+	return true
+}
+
+// plainAssign is true for an assignment to a name bash does not set read-only itself, with no subscript on
+// the name or in an element, and a value that is plain text; an element of an array is globbed, so it is read
+// as a word of a call.
+func plainAssign(as *syntax.Assign) bool {
+	if as.Name == nil || as.Index != nil || readonlyNames[as.Name.Value] {
+		return false
+	}
+	if as.Array != nil {
+		for _, elem := range as.Array.Elems {
+			if elem.Index != nil || elem.Value == nil || !plainText(elem.Value, false) {
+				return false
+			}
+		}
+		return true
+	}
+	return as.Value == nil || plainText(as.Value, true)
+}
+
+// plainWords is true for the words of a call that cannot make bash abandon its line. The command word is
+// written out, so it is known which builtin runs; `builtin` and `command` are read through to the word they
+// run. `[` and `test` are plain when every word is literal text with no subscript and is not `-v` or `-R`,
+// the tests that evaluate a subscript; `printf` when it is not given `-v` or an option built at run time.
+func plainWords(words []*syntax.Word) bool {
+	name, literal := literalWord(words[0])
+	if !literal {
+		return false
+	}
+	args := words[1:]
+	switch name {
+	case "builtin", "command":
+		for len(args) > 0 {
+			option, isLiteral := literalWord(args[0])
+			if !isLiteral || !strings.HasPrefix(option, "-") {
+				break
+			}
+			args = args[1:]
+		}
+		return len(args) == 0 || plainWords(args)
+	case "[", "test":
+		for _, w := range args {
+			text, isLiteral := literalWord(w)
+			if !isLiteral || strings.Contains(text, "[") || text == "-v" || text == "-R" {
+				return false
+			}
+		}
+		return true
+	case "printf":
+		if len(args) > 0 {
+			format, isLiteral := literalWord(args[0])
+			if !isLiteral || strings.HasPrefix(format, "-") {
+				return false
+			}
+		}
+	default:
+		if discardingBuiltins[name] {
+			return false
+		}
+	}
+	for _, w := range args {
+		if !plainText(w, false) {
+			return false
+		}
+	}
+	return true
+}
+
+// plainDecl is true for a declaration whose plain names and values bash cannot refuse (see plainAssigns); a
+// declaration is read as one that may fail when the command mentions an integer or a read-only variable.
+func (k *walker) plainDecl(c *syntax.DeclClause) bool {
+	if k.a.integerMentioned || k.a.readonlyMention || !k.plainAssigns(c.Assigns, false) {
+		return false
+	}
+	for _, arg := range c.Args {
+		switch {
+		case arg.Name != nil:
+			if !plainAssign(arg) {
+				return false
+			}
+		case arg.Value == nil:
+			return false
+		default:
+			if _, literal := literalWord(arg.Value); !literal {
+				return false
+			}
+		}
+	}
+	return true
+}
+
+// plainFor is true for a `for` whose list is plain, or whose header holds nothing but decimal numbers: a
+// variable in an arithmetic header may hold an expression.
+func plainFor(c *syntax.ForClause) bool {
+	switch loop := c.Loop.(type) {
+	case *syntax.WordIter:
+		for _, w := range loop.Items {
+			if !plainText(w, false) {
+				return false
+			}
+		}
+		return true
+	case *syntax.CStyleLoop:
+		return plainArithmetic(loop.Init) && plainArithmetic(loop.Cond) && plainArithmetic(loop.Post)
+	}
+	return false
+}
+
+// plainArithmetic is true for an omitted arithmetic expression and for a decimal number.
+func plainArithmetic(expr syntax.ArithmExpr) bool {
+	return expr == nil || plainDecimal(expr)
+}
+
+// plainPatterns is true for a `case` whose patterns are plain text.
+func plainPatterns(c *syntax.CaseClause) bool {
+	for _, item := range c.Items {
+		for _, pattern := range item.Patterns {
+			if !plainText(pattern, true) {
+				return false
+			}
+		}
+	}
+	return true
+}
+
+// plainRedirect is true for a redirection whose words bash cannot make abandon the line over: a target that
+// is plain text (a glob or a field split in it is an error), and a here-document or here-string with no
+// expansion that may fail. A redirection that fails to open is not one.
+func plainRedirect(r *syntax.Redirect) bool {
+	switch r.Op {
+	case syntax.Hdoc, syntax.DashHdoc:
+		return r.Hdoc == nil || plainText(r.Hdoc, true)
+	case syntax.WordHdoc:
+		return r.Word == nil || plainText(r.Word, true)
+	}
+	return r.Word == nil || plainText(r.Word, false)
+}
+
+// plainText is true for a word made only of literal text, quotes, a decimal arithmetic expansion
+// (`$((1))`) and plain parameter expansions (see plainParam), none of which bash can reject. Where the word
+// is expanded as a call word or an element of an array (expanded is false) it is also split and globbed, so
+// it holds no unquoted glob character, parameter expansion or command substitution; a value, a here-document
+// and a `case` word (expanded is true) are not, so a command substitution is plain there too. A command
+// substitution in double quotes is plain anywhere: its failure is its status.
+func plainText(w *syntax.Word, expanded bool) bool {
+	if !expanded && globbed(w) {
+		return false
+	}
+	for _, part := range w.Parts {
+		switch p := part.(type) {
+		case *syntax.Lit, *syntax.SglQuoted:
+		case *syntax.DblQuoted:
+			for _, inner := range p.Parts {
+				if !plainPart(inner) {
+					return false
+				}
+			}
+		case *syntax.ParamExp, *syntax.CmdSubst:
+			if !expanded || !plainPart(p) {
+				return false
+			}
+		case *syntax.ArithmExp:
+			if !plainDecimal(p.X) {
+				return false
+			}
+		default:
+			return false
+		}
+	}
+	return true
+}
+
+// plainPart is true for a part of a double-quoted word that cannot fail.
+func plainPart(part syntax.WordPart) bool {
+	switch p := part.(type) {
+	case *syntax.Lit, *syntax.CmdSubst:
+		return true
+	case *syntax.ParamExp:
+		return plainParam(p)
+	case *syntax.ArithmExp:
+		return plainDecimal(p.X)
+	}
+	return false
+}
+
+// plainParam is true for `$name`, `${name}`, `${#name}` and the default and alternate operators (`${name:-w}`,
+// `${name+w}`) whose word is plain: no subscript, slice, replacement, indirection, name list, error operator
+// (`${name:?}`), default assignment (`${name:=w}`) or transformation (`${name@Z}`), which bash may reject.
+func plainParam(p *syntax.ParamExp) bool {
+	if p.Param == nil || p.Flags != nil || p.NestedParam != nil || p.Excl || p.Width || p.IsSet || p.Index != nil ||
+		p.Slice != nil || p.Repl != nil || p.Names != 0 {
+		return false
+	}
+	if p.Exp == nil {
+		return true
+	}
+	switch p.Exp.Op {
+	case syntax.DefaultUnset, syntax.DefaultUnsetOrNull, syntax.AlternateUnset, syntax.AlternateUnsetOrNull:
+		return !p.Length && (p.Exp.Word == nil || plainText(p.Exp.Word, true))
 	}
 	return false
 }
