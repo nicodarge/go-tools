@@ -366,10 +366,12 @@ func (r *runner) analyze(command, sessionCwd string) (entries []entry, reason st
 	for index, s := range file.Stmts {
 		if index > 0 && endsLine(command, file.Stmts[index-1], s) {
 			a.unit++
+			a.endLine(&st)
 		}
 		a.topStmt = s
 		root.stmt(s, &st)
 	}
+	a.endLine(&st)
 	root.rerunAllTraps(&st)
 	root.trapped()
 	root.settleAll()

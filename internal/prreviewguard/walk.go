@@ -111,6 +111,8 @@ type analysis struct {
 	topStmt           *syntax.Stmt
 	aliasAt           map[string]int
 	unit              int
+	discards          []state
+	discardPending    *state
 	quotedWord        bool
 	readonlyMention   bool
 	inFunc            int
@@ -433,7 +435,7 @@ func (k *walker) runScript(text string, st *state) {
 
 // script reads text as a script run by a child shell: nothing it does reaches the caller's state.
 func (k *walker) script(text string, st state) {
-	k.runScript(text, &st)
+	k.apart(func() { k.runScript(text, &st) })
 }
 
 func (k *walker) stmtList(list []*syntax.Stmt, st *state) {
@@ -462,12 +464,12 @@ func (k *walker) subs(node syntax.Node, st *state) {
 		case *syntax.CmdSubst:
 			inner := *st
 			inner.piped = false
-			k.stmtList(x.Stmts, &inner)
+			k.apart(func() { k.stmtList(x.Stmts, &inner) })
 			return false
 		case *syntax.ProcSubst:
 			inner := *st
 			inner.piped = false
-			k.stmtList(x.Stmts, &inner)
+			k.apart(func() { k.stmtList(x.Stmts, &inner) })
 			return false
 		case *syntax.ParamExp:
 			k.expansionAssigns(x, st)
@@ -542,9 +544,14 @@ func (k *walker) expansionAssigns(x *syntax.ParamExp, st *state) {
 // stmt reads one statement, updating st as the shell would; it reports a command that cannot fail.
 func (k *walker) stmt(s *syntax.Stmt, st *state) bool {
 	k.tick()
+	k.a.confirmDiscard()
+	if discardsLine(s) {
+		pre := *st
+		k.a.discardPending = &pre
+	}
 	if s.Background || s.Coprocess {
 		inner := *st
-		k.inner(s, &inner)
+		k.apart(func() { k.inner(s, &inner) })
 		return false
 	}
 	return k.inner(s, st)
@@ -582,7 +589,7 @@ func (k *walker) command(s *syntax.Stmt, st *state) bool {
 		return k.declCannotFail(c)
 	case *syntax.Subshell:
 		inner := *st
-		k.stmtList(c.Stmts, &inner)
+		k.apart(func() { k.stmtList(c.Stmts, &inner) })
 	case *syntax.Block:
 		k.stmtList(c.Stmts, st)
 	case *syntax.BinaryCmd:
@@ -607,7 +614,7 @@ func (k *walker) command(s *syntax.Stmt, st *state) bool {
 			k.subs(c.Name, st)
 		}
 		inner := *st
-		k.stmt(c.Stmt, &inner)
+		k.apart(func() { k.stmt(c.Stmt, &inner) })
 	case *syntax.TestDecl:
 		inner := *st
 		k.stmt(c.Body, &inner)
@@ -626,12 +633,47 @@ func (k *walker) binary(b *syntax.BinaryCmd, st *state) bool {
 		return sure
 	default:
 		left := *st
-		k.stmt(b.X, &left)
 		right := *st
 		right.piped = true
-		k.stmt(b.Y, &right)
+		k.apart(func() {
+			k.stmt(b.X, &left)
+			k.stmt(b.Y, &right)
+		})
 		return false
 	}
+}
+
+// apart reads statements that run in a child process: one of them that discards its line discards the
+// child's, and the statement the child belongs to stays the one that may discard the caller's.
+func (k *walker) apart(read func()) {
+	kept, pending := len(k.a.discards), k.a.discardPending
+	k.a.discardPending = nil
+	read()
+	k.a.discards, k.a.discardPending = k.a.discards[:kept], pending
+}
+
+// confirmDiscard keeps the state a statement that may discard the rest of its line started from, once
+// another statement follows it on that line: a statement that ends the line has nothing to discard.
+func (a *analysis) confirmDiscard() {
+	if a.discardPending == nil {
+		return
+	}
+	if last := len(a.discards) - 1; last < 0 || a.discards[last] != *a.discardPending {
+		a.discards = append(a.discards, *a.discardPending)
+	}
+	a.discardPending = nil
+}
+
+// endLine ends a command line: what a statement after one that may discard the rest of the line did to
+// st may not have happened, so st is merged with the state each such statement started from.
+func (a *analysis) endLine(st *state) {
+	a.discardPending = nil
+	for _, before := range a.discards {
+		if !st.dead {
+			*st = merge(*st, before)
+		}
+	}
+	a.discards = nil
 }
 
 // operand is a side of && or ||: the state if everything ran, the state after the operand ran or
@@ -749,9 +791,11 @@ func (k *walker) funcDecl(c *syntax.FuncDecl, st *state) {
 	k.a.shadowNames[name] = true
 	k.a.funcs[name] = funcDef{body: c.Body, src: k.src}
 	inner := *st
+	kept := len(k.a.discards)
 	k.a.inFunc++
 	k.stmt(c.Body, &inner)
 	k.a.inFunc--
+	k.a.discards, k.a.discardPending = k.a.discards[:kept], nil
 	k.rerunTraps(st)
 }
 
@@ -1057,14 +1101,22 @@ func (k *walker) call(c *syntax.CallExpr, s *syntax.Stmt, st *state) bool {
 // that matches nothing fails the call, and the guard does not read how that option was switched on.
 func callGlobMayFail(c *syntax.CallExpr) bool {
 	for _, w := range c.Args {
-		if globbed(w) {
+		if wordGlobMayFail(w) {
 			return true
 		}
-		for _, part := range w.Parts {
-			switch part.(type) {
-			case *syntax.ParamExp, *syntax.CmdSubst:
-				return true
-			}
+	}
+	return false
+}
+
+// wordGlobMayFail is true for an unquoted word that may expand to a glob pattern (see callGlobMayFail).
+func wordGlobMayFail(w *syntax.Word) bool {
+	if globbed(w) {
+		return true
+	}
+	for _, part := range w.Parts {
+		switch part.(type) {
+		case *syntax.ParamExp, *syntax.CmdSubst:
+			return true
 		}
 	}
 	return false

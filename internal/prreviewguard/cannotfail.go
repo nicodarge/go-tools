@@ -14,6 +14,7 @@ import (
 var (
 	aliasName     = regexp.MustCompile(`^[A-Za-z_][A-Za-z0-9_]*$`)
 	unsetName     = regexp.MustCompile(`^[A-Za-z_][A-Za-z0-9_]*$`)
+	decimalNumber = regexp.MustCompile(`^(?:0|[1-9][0-9]*)$`)
 	signalName    = regexp.MustCompile(`(?i)^(?:(?:SIG)?(?:HUP|INT|QUIT|ILL|TRAP|ABRT|BUS|FPE|USR1|SEGV|USR2|PIPE|ALRM|TERM|CHLD|CONT|TSTP|TTIN|TTOU|URG|XCPU|XFSZ|VTALRM|PROF|WINCH|IO|PWR|SYS)|EXIT|ERR|DEBUG|RETURN|[0-9]|[12][0-9]|3[01])$`)
 	setFlags      = regexp.MustCompile(`^[-+][abefhkmnptuvxBCEHPT]+$`)
 	readonlyWords = mustGated(`(?i)\breadonly\b|\b(?:declare|typeset|local)\b[^\n;&|]*(?:[ \t]-[a-zA-Z]*r|[$\x60])`)
@@ -254,11 +255,22 @@ func (k *walker) assignsCannotFail(assigns []*syntax.Assign) bool {
 	return true
 }
 
+// plainDecimal is true for an arithmetic expression that is one decimal number, which bash always accepts
+// (`$((1))`); `$((09))` is a bad octal number.
+func plainDecimal(expr syntax.ArithmExpr) bool {
+	w, ok := expr.(*syntax.Word)
+	if !ok || len(w.Parts) != 1 {
+		return false
+	}
+	lit, ok := w.Parts[0].(*syntax.Lit)
+	return ok && decimalNumber.MatchString(lit.Value)
+}
+
 // expansionMayFail is true for a node with an expansion bash may reject, which fails the command: an
-// arithmetic expansion (`$((1/0))`, `$[1/0]`), a subscript or a slice, which are arithmetic, an indirect
-// expansion, `${x:?}`, and `${x:=y}`, which fails on a positional or special parameter and on a read-only
-// name. A command substitution is not looked into: it runs in a subshell, and its
-// failure is its status.
+// arithmetic expansion (`$((1/0))`, `$[1/0]`, but not a plain decimal number), a subscript or a slice, which
+// are arithmetic, an indirect expansion, `${x:?}`, and `${x:=y}`, which fails on a positional or special
+// parameter and on a read-only name. A command substitution is not looked into: it runs in a subshell, and
+// its failure is its status.
 func expansionMayFail(node syntax.Node) bool {
 	fails := false
 	syntax.Walk(node, func(n syntax.Node) bool {
@@ -266,7 +278,7 @@ func expansionMayFail(node syntax.Node) bool {
 		case *syntax.CmdSubst, *syntax.ProcSubst:
 			return false
 		case *syntax.ArithmExp:
-			fails = true
+			fails = !plainDecimal(x.X)
 		case *syntax.ParamExp:
 			if x.Index != nil || x.Slice != nil || x.Excl || (x.Exp != nil && (x.Exp.Op == syntax.ErrorUnset || x.Exp.Op == syntax.ErrorUnsetOrNull ||
 				x.Exp.Op == syntax.AssignUnset || x.Exp.Op == syntax.AssignUnsetOrNull)) {
@@ -276,4 +288,68 @@ func expansionMayFail(node syntax.Node) bool {
 		return !fails
 	})
 	return fails
+}
+
+// discardsLine is true for a statement whose own words or redirections hold an expansion bash may reject
+// (see expansionMayFail), or a glob that may match nothing with failglob set: bash then abandons the rest of
+// the command line, so a `cd` after it on the line, in the same block or in the same function body does not
+// run. A redirection that fails to open does not do it, and neither does a statement that runs in a child:
+// a background command, and the stages of a pipeline, which binary reads apart.
+func discardsLine(s *syntax.Stmt) bool {
+	if s.Background || s.Coprocess {
+		return false
+	}
+	for _, r := range s.Redirs {
+		heredoc := r.Op == syntax.Hdoc || r.Op == syntax.DashHdoc || r.Op == syntax.WordHdoc
+		if r.Word != nil && (expansionMayFail(r.Word) || !heredoc && wordGlobMayFail(r.Word)) {
+			return true
+		}
+		if r.Hdoc != nil && expansionMayFail(r.Hdoc) {
+			return true
+		}
+	}
+	switch c := s.Cmd.(type) {
+	case *syntax.CallExpr:
+		return callExpansionMayFail(c) || callGlobMayFail(c) || assignsGlobMayFail(c.Assigns)
+	case *syntax.DeclClause:
+		return expansionMayFail(c) || assignsGlobMayFail(c.Assigns) || assignsGlobMayFail(c.Args)
+	case *syntax.ForClause:
+		if loop, ok := c.Loop.(*syntax.WordIter); ok {
+			for _, w := range loop.Items {
+				if expansionMayFail(w) || wordGlobMayFail(w) {
+					return true
+				}
+			}
+		}
+	case *syntax.CaseClause:
+		if expansionMayFail(c.Word) {
+			return true
+		}
+		for _, item := range c.Items {
+			for _, pattern := range item.Patterns {
+				if expansionMayFail(pattern) {
+					return true
+				}
+			}
+		}
+	case *syntax.TestClause:
+		return expansionMayFail(c.X)
+	}
+	return false
+}
+
+// assignsGlobMayFail is true for a compound array assignment whose elements may expand to a glob pattern:
+// they are globbed, and failglob fails the assignment.
+func assignsGlobMayFail(assigns []*syntax.Assign) bool {
+	for _, as := range assigns {
+		if as.Array == nil {
+			continue
+		}
+		for _, elem := range as.Array.Elems {
+			if elem.Value != nil && wordGlobMayFail(elem.Value) {
+				return true
+			}
+		}
+	}
+	return false
 }
