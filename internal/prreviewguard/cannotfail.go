@@ -25,39 +25,6 @@ var (
 	declOptions = regexp.MustCompile(`^-[xg]+$`)
 )
 
-// standardStreams are the descriptors a duplication can name and always succeed: the three the hook's shell
-// starts with, unless the command closes one (see closedStreams).
-var standardStreams = setOf("0", "1", "2")
-
-// closeRedirect is a redirection that closes a descriptor (`2>&-`, `<&-`, `$fd>&-`) or moves one (`1>&3-`,
-// which closes 3).
-var closeRedirect = regexp.MustCompile(`([0-9]*|\{[^}]*\}|\$[A-Za-z_{][A-Za-z0-9_}]*)([<>])&([0-9]*)-`)
-
-// closedStreams are the descriptors the text of the command closes anywhere, `*` standing for one named at
-// run time. A duplication onto a closed descriptor (`exec 2>&-; cd R >&2`) fails, whatever closes it.
-func closedStreams(text string) map[string]bool {
-	closed := map[string]bool{}
-	if !strings.Contains(text, "&") {
-		return closed
-	}
-	for _, m := range closeRedirect.FindAllStringSubmatch(text, -1) {
-		fd := m[1]
-		switch {
-		case fd == "" && m[2] == "<":
-			fd = "0"
-		case fd == "":
-			fd = "1"
-		case fd[0] == '{' || fd[0] == '$':
-			fd = "*"
-		}
-		closed[fd] = true
-		if m[3] != "" {
-			closed[m[3]] = true
-		}
-	}
-	return closed
-}
-
 // readonlyNames are the variables bash sets read-only itself: unset fails on them.
 var readonlyNames = setOf("BASHOPTS", "BASH_VERSINFO", "EUID", "PPID", "SHELLOPTS", "UID")
 
@@ -248,12 +215,11 @@ func (k *walker) unsetCannotFail(args []string) bool {
 	return true
 }
 
-// redirectsMayFail is true for a statement with a redirection that can fail: any but one to /dev/null, a
-// duplication of a standard stream (`2>&1`, `1>&2`) and a here-document or here-string whose text holds no
-// expansion bash may reject, so `: >/nonexistent/x && cd R` does not run the cd and neither does
-// `: <<< $((1/0)) && cd R`. A duplication of another descriptor (`>&3`) fails when it is not open, and so
-// does one of a standard stream the command closes (`exec 2>&-; cd R >&2`).
-func (k *walker) redirectsMayFail(s *syntax.Stmt) bool {
+// redirectsMayFail is true for a statement with a redirection that can fail: any but one to /dev/null and a
+// here-document or here-string whose text holds no expansion bash may reject, so `: >/nonexistent/x && cd R`
+// does not run the cd and neither does `: <<< $((1/0)) && cd R`. A duplication (`2>&1`, `>&3`) fails when
+// its descriptor is not open, and the guard does not read which ones are.
+func redirectsMayFail(s *syntax.Stmt) bool {
 	for _, r := range s.Redirs {
 		switch r.Op {
 		case syntax.Hdoc, syntax.DashHdoc:
@@ -266,11 +232,6 @@ func (k *walker) redirectsMayFail(s *syntax.Stmt) bool {
 				return true
 			}
 			continue
-		}
-		if r.Word != nil && (r.Op == syntax.DplOut || r.Op == syntax.DplIn) {
-			if fd := r.Word.Lit(); standardStreams[fd] && !k.a.closedStreams[fd] && !k.a.closedStreams["*"] {
-				continue
-			}
 		}
 		if r.Word == nil || r.Word.Lit() != "/dev/null" {
 			return true

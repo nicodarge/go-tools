@@ -122,7 +122,6 @@ type analysis struct {
 	discards          []state
 	discardPending    *state
 	leaves            []leave
-	closedStreams     map[string]bool
 	quotedWord        bool
 	readonlyMention   bool
 	inFunc            int
@@ -575,11 +574,11 @@ func (k *walker) inner(s *syntax.Stmt, st *state) bool {
 	k.noteRedirectWrites(s, st)
 	k.noteRedirectReads(s, st)
 	if s.Cmd == nil {
-		return !k.redirectsMayFail(s)
+		return !redirectsMayFail(s)
 	}
 	pre := *st
 	sure := k.command(s, st)
-	if k.redirectsMayFail(s) {
+	if redirectsMayFail(s) {
 		*st = merge(pre, *st)
 		return false
 	}

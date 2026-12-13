@@ -298,7 +298,6 @@ func messageMasked(text string, file *syntax.File) string {
 func (r *runner) newAnalysis(command string) *analysis {
 	return &analysis{keys: map[string]bool{}, funcs: map[string]funcDef{}, aliases: map[string]string{}, aliasAt: map[string]int{},
 		expanding: map[string]bool{}, known: map[string]string{}, home: r.home(), deadline: r.deadline,
-		closedStreams:   closedStreams(command),
 		ghRepoMentioned: strings.Contains(command, "GH_REPO"),
 		cdpath:          r.getenv("CDPATH") != "" || strings.Contains(command, "CDPATH"),
 		physical:        strings.Contains(command, "SHELLOPTS")}
