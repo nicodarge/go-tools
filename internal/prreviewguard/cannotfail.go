@@ -28,6 +28,11 @@ var (
 // readonlyNames are the variables bash sets read-only itself: unset fails on them.
 var readonlyNames = setOf("BASHOPTS", "BASH_VERSINFO", "EUID", "PPID", "SHELLOPTS", "UID")
 
+// specialArrays are the arrays bash maintains itself, which every array the manual lists as a shell variable
+// is: a compound assignment to one of them (`FUNCNAME=(1 2)`, `GROUPS+=(1)`) is not one that cannot fail.
+var specialArrays = setOf("BASH_ALIASES", "BASH_ARGC", "BASH_ARGV", "BASH_CMDS", "BASH_LINENO", "BASH_REMATCH",
+	"BASH_SOURCE", "BASH_VERSINFO", "COMPREPLY", "COMP_WORDS", "DIRSTACK", "FUNCNAME", "GROUPS", "PIPESTATUS")
+
 var shoptNames = setOf("autocd", "cdable_vars", "cdspell", "checkhash", "checkjobs", "checkwinsize", "cmdhist",
 	"complete_fullquote", "direxpand", "dirspell", "dotglob", "execfail", "expand_aliases", "extdebug", "extglob",
 	"extquote", "failglob", "force_fignore", "globstar", "gnu_errfmt", "histappend", "histreedit", "histverify",
@@ -347,14 +352,15 @@ func failsOnExpand(op syntax.ParExpOperator) bool {
 }
 
 // discardingBuiltins are the builtins that evaluate their words or their input as arithmetic or as an array
-// subscript (`read 'a[1/0]'`, `let 'a[1/0]=1'`), which abandons the line when it fails.
-var discardingBuiltins = setOf("let", "read", "mapfile", "readarray", "getopts")
+// subscript (`read 'a[1/0]'`, `let 'a[1/0]=1'`), or expand a word list as a here-document body does
+// (`compgen -W '$((1/0))'`), which abandons the line when it fails.
+var discardingBuiltins = setOf("let", "read", "mapfile", "readarray", "getopts", "compgen")
 
 // discardsLine is true for a statement that may make bash abandon the rest of the command line, so a `cd`
 // after it on the line, in the same block or in the same function body does not run. It is an allowlist: a
 // statement cannot do it only when it is a call, an assignment, a declaration, a `for` or a `case` whose words
 // and values hold nothing but literal text and plain parameter expansions (see plainText), with no `let`,
-// `read`, `mapfile`, `readarray`, `getopts`, `printf -v`, `[[ ]]`, `(( ))` or subscript in it, and no integer
+// `read`, `mapfile`, `readarray`, `getopts`, `compgen`, `printf -v`, `[[ ]]`, `(( ))` or subscript in it, and no integer
 // attribute or read-only name anywhere in the command for an assignment or declaration; every other
 // statement may. The compound commands that only hold statements (a block, a subshell, an `if`, a `while`,
 // a pipeline, a list, a function definition) do not, since the statements in them are read one by one. A
@@ -431,6 +437,9 @@ func plainAssign(as *syntax.Assign) bool {
 		return false
 	}
 	if as.Array != nil {
+		if specialArrays[as.Name.Value] {
+			return false
+		}
 		for _, elem := range as.Array.Elems {
 			if elem.Index != nil || elem.Value == nil || !plainText(elem.Value, false) {
 				return false
@@ -443,8 +452,7 @@ func plainAssign(as *syntax.Assign) bool {
 
 // plainWords is true for the words of a call that cannot make bash abandon its line. The command word is
 // written out, so it is known which builtin runs; `builtin` and `command` are read through to the word they
-// run. `[` and `test` are plain when every word is literal text with no subscript and is not `-v` or `-R`,
-// the tests that evaluate a subscript; `printf` when it is not given `-v` or an option built at run time.
+// run. `[` and `test` are plain by plainTest; `printf` when it is not given `-v` or an option built at run time.
 func plainWords(words []*syntax.Word) bool {
 	name, literal := literalWord(words[0])
 	if !literal {
@@ -462,13 +470,7 @@ func plainWords(words []*syntax.Word) bool {
 		}
 		return len(args) == 0 || plainWords(args)
 	case "[", "test":
-		for _, w := range args {
-			text, isLiteral := literalWord(w)
-			if !isLiteral || strings.Contains(text, "[") || text == "-v" || text == "-R" {
-				return false
-			}
-		}
-		return true
+		return plainTest(name, args)
 	case "printf":
 		if len(args) > 0 {
 			format, isLiteral := literalWord(args[0])
@@ -483,6 +485,38 @@ func plainWords(words []*syntax.Word) bool {
 	}
 	for _, w := range args {
 		if !plainText(w, false) {
+			return false
+		}
+	}
+	return true
+}
+
+// testUnary are the unary operators of `[` and `test` that read their operand as a string or a path name
+// and never as a variable name or an expression (`-v` and `-R` do).
+var testUnary = setOf("-b", "-c", "-d", "-e", "-f", "-g", "-G", "-h", "-k", "-L", "-n", "-N", "-O", "-p", "-r", "-s",
+	"-S", "-u", "-w", "-x", "-z")
+
+// plainTest is true for the words of `[` or `test` that cannot make bash abandon its line: every word is
+// literal text that is not a glob, holds no `[` and is not `-v` or `-R`; or a unary operator of testUnary
+// given one operand that is plain text, a quoted `$name` included (`[ -z "$x" ]`, `[ -d "$d" ]`): bash
+// does not evaluate what the operand holds, and an unset one is an error only under `set -u`, which ends a
+// non-interactive shell. A parameter is not plain anywhere else, as in `[ "$a" "$b" ]` it may hold `-v`.
+func plainTest(name string, args []string) bool {
+	if name == "[" && len(args) > 0 {
+		if closing, isLiteral := literalWord(args[len(args)-1]); isLiteral && closing == "]" {
+			args = args[:len(args)-1]
+		}
+	}
+	if len(args) == 2 {
+		operator, isLiteral := literalWord(args[0])
+		_, literalOperand := literalWord(args[1])
+		if isLiteral && testUnary[operator] && !literalOperand && plainText(args[1], false) {
+			return true
+		}
+	}
+	for _, w := range args {
+		text, isLiteral := literalWord(w)
+		if !isLiteral || globbed(w) || strings.Contains(text, "[") || text == "-v" || text == "-R" {
 			return false
 		}
 	}
@@ -504,7 +538,7 @@ func (k *walker) plainDecl(c *syntax.DeclClause) bool {
 		case arg.Value == nil:
 			return false
 		default:
-			if _, literal := literalWord(arg.Value); !literal {
+			if text, literal := literalWord(arg.Value); !literal || globbed(arg.Value) || strings.Contains(text, "[") {
 				return false
 			}
 		}
