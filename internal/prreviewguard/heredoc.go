@@ -185,7 +185,8 @@ func appendsToPath(a *syntax.Assign) bool {
 }
 
 // shadowNames are the names a function or an alias of the program defines anywhere in it, before or after the
-// command that uses one: a loop or a later call reaches the definition.
+// command that uses one: a loop or a later call reaches the definition. funcDecl adds the functions that text
+// run by eval or source defines, as the walk reaches them.
 func shadowNames(file *syntax.File, src string) map[string]bool {
 	names := map[string]bool{}
 	reader := &walker{a: &analysis{}, src: src}

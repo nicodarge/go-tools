@@ -256,7 +256,8 @@ func (k *walker) assignsCannotFail(assigns []*syntax.Assign) bool {
 
 // expansionMayFail is true for a node with an expansion bash may reject, which fails the command: an
 // arithmetic expansion (`$((1/0))`, `$[1/0]`), a subscript or a slice, which are arithmetic, an indirect
-// expansion, and `${x:?}`. A command substitution is not looked into: it runs in a subshell, and its
+// expansion, `${x:?}`, and `${x:=y}`, which fails on a positional or special parameter and on a read-only
+// name. A command substitution is not looked into: it runs in a subshell, and its
 // failure is its status.
 func expansionMayFail(node syntax.Node) bool {
 	fails := false
@@ -267,7 +268,8 @@ func expansionMayFail(node syntax.Node) bool {
 		case *syntax.ArithmExp:
 			fails = true
 		case *syntax.ParamExp:
-			if x.Index != nil || x.Slice != nil || x.Excl || (x.Exp != nil && (x.Exp.Op == syntax.ErrorUnset || x.Exp.Op == syntax.ErrorUnsetOrNull)) {
+			if x.Index != nil || x.Slice != nil || x.Excl || (x.Exp != nil && (x.Exp.Op == syntax.ErrorUnset || x.Exp.Op == syntax.ErrorUnsetOrNull ||
+				x.Exp.Op == syntax.AssignUnset || x.Exp.Op == syntax.AssignUnsetOrNull)) {
 				fails = true
 			}
 		}

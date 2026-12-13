@@ -746,10 +746,6 @@ func (k *walker) funcDecl(c *syntax.FuncDecl, st *state) {
 	case "cd", "pushd", "popd", "unset", "eval", "exec", "command", "builtin", "env", "source", ".", "export", "declare", "typeset":
 		giveUp("a function named %s hides the command the hook reads", name)
 	}
-	// a definition read from eval or source text is not in the shadowNames of the outer file
-	if k.a.shadowNames == nil {
-		k.a.shadowNames = map[string]bool{}
-	}
 	k.a.shadowNames[name] = true
 	k.a.funcs[name] = funcDef{body: c.Body, src: k.src}
 	inner := *st
