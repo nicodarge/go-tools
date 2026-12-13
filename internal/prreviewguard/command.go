@@ -85,6 +85,10 @@ func relativeToCDPATH(target string) bool {
 }
 
 func (k *walker) changeDir(args []string, st *state) bool {
+	if k.a.cdLost || st.cdLost {
+		st.cwd, st.cwdKnown = "", false
+		return false
+	}
 	rest := args
 	physical, explicit := false, false
 options:

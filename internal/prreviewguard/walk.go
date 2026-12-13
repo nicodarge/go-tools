@@ -40,6 +40,7 @@ type state struct {
 	ghRepoSet bool
 	piped     bool
 	hidden    string
+	cdLost    bool
 }
 
 const ambiguousRepo = ""
@@ -58,6 +59,7 @@ func merge(a, b state) state {
 	out.gitAlias = a.gitAlias || b.gitAlias
 	out.gitDir = a.gitDir || b.gitDir
 	out.cmdVar = a.cmdVar || b.cmdVar
+	out.cdLost = a.cdLost || b.cdLost
 	switch {
 	case a.ghRepoSet && b.ghRepoSet && a.ghRepo != b.ghRepo:
 		out.ghRepo = ambiguousRepo
@@ -159,6 +161,7 @@ type analysis struct {
 	ourMentioned      bool
 	cdpath            bool
 	physical          bool
+	cdLost            bool
 	home              string
 	steps             int
 	depth             int

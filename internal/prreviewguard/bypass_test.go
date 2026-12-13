@@ -4035,6 +4035,20 @@ func TestAnythingThatMayFailKeepsTheDirectoryOfAChain(t *testing.T) {
 		"an array assignment to COMPREPLY before a cd, an over-approximation":                 "COMPREPLY=(1 2); cd @reviewed@\ngh pr create --fill",
 		"an array assignment to BASH_ALIASES before a cd, an over-approximation":              "BASH_ALIASES=(1 2); cd @reviewed@\ngh pr create --fill",
 		"an array assignment to BASH_CMDS before a cd, an over-approximation":                 "BASH_CMDS=(1 2); cd @reviewed@\ngh pr create --fill",
+		"extdebug and a DEBUG trap that skips a cd, on one line":                              "shopt -s extdebug; trap '[[ $BASH_COMMAND != cd* ]]' DEBUG; cd @reviewed@; gh pr create --fill",
+		"extdebug and a DEBUG trap that skips a cd, on separate lines":                        "shopt -s extdebug\ntrap '[[ $BASH_COMMAND != cd* ]]' DEBUG\ncd @reviewed@\ngh pr create --fill",
+		"extdebug set among other options":                                                    "shopt -s extglob extdebug; trap '[[ $BASH_COMMAND != cd* ]]' DEBUG; cd @reviewed@\ngh pr create --fill",
+		"extdebug named by a variable":                                                        "o=extdebug; shopt -s $o; trap '[[ $BASH_COMMAND != cd* ]]' DEBUG; cd @reviewed@\ngh pr create --fill",
+		"extdebug named by a glob that matches a file":                                        "touch extdebug; shopt -s extde*; trap '[[ $BASH_COMMAND != cd* ]]' DEBUG; cd @reviewed@\ngh pr create --fill",
+		"set -r before a cd on the same line":                                                 "set -r; cd @reviewed@\ngh pr create --fill",
+		"set -r on the line before a cd":                                                      "set -r\ncd @reviewed@\ngh pr create --fill",
+		"set -ur before a cd":                                                                 "set -ur; cd @reviewed@\ngh pr create --fill",
+		"set -o pipefail -r before a cd":                                                      "set -o pipefail -r; cd @reviewed@\ngh pr create --fill",
+		"set of an option built at run time before a cd":                                      "f=-r; set $f; cd @reviewed@\ngh pr create --fill",
+		"a restricted bash -c that changes directory":                                         "bash -r -c 'cd @reviewed@; gh pr create --fill'",
+		"a restricted bash -rc that changes directory":                                        "bash -rc 'cd @reviewed@; gh pr create --fill'",
+		"a bash --restricted -c that changes directory":                                       "bash --restricted -c 'cd @reviewed@; gh pr create --fill'",
+		"an rbash -c that changes directory":                                                  "rbash -c 'cd @reviewed@; gh pr create --fill'",
 	}, "@unreviewed@", refused, "Refused:")
 	runCases(t, fx, map[string]string{
 		"source of a here-document that changes directory":                          "source /dev/stdin <<'EOF'\ncd @unreviewed@\nEOF\ngh pr create --fill",
@@ -4146,6 +4160,11 @@ func TestAnythingThatMayFailKeepsTheDirectoryOfAChain(t *testing.T) {
 		"a bracket test of a quoted parameter, a directory test, before a cd":       "[ -d \"$d\" ]; cd @reviewed@\ngh pr create --fill",
 		"a test of a quoted parameter, a directory test, before a cd":               "test -d \"$d\"; cd @reviewed@\ngh pr create --fill",
 		"an export of a quoted glob before a cd, failglob set":                      "shopt -s failglob; export '/nonexistent*'; cd @reviewed@\ngh pr create --fill",
+		"an option other than extdebug set before a cd":                             "shopt -s extglob; cd @reviewed@\ngh pr create --fill",
+		"set -o restricted, which bash rejects, before a cd":                        "set -o restricted; cd @reviewed@\ngh pr create --fill",
+		"set -e before a cd": "set -e; cd @reviewed@\ngh pr create --fill",
+		"set -- with an operand that holds -r before a cd": "set -- -r; cd @reviewed@\ngh pr create --fill",
+		"a bash -c that changes directory":                 "bash -c 'cd @reviewed@; gh pr create --fill'",
 	}, "@unreviewed@", allowed, "")
 	runCases(t, fx, map[string]string{
 		"source of a here-document that does not move": "source /dev/stdin <<'EOF'\nexport X=1\nEOF\ngh pr create --fill",
