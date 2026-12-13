@@ -22,7 +22,7 @@ const spawnConfig = `^(core\.(editor|pager|sshcommand|askpass|fsmonitor|gitproxy
 	helperKeyPattern + `|gpg\.(.*\.)?program|diff\.external|.+\.textconv|diff\..*\.command|` +
 	`filter\..*\.(clean|smudge|process)|merge\..*\.driver|trailer\..*\.(cmd|command)|tar\..*\.command|` +
 	`remote\..*\.(receivepack|uploadpack)|submodule\..*\.update|(difftool|mergetool|browser|man)\..*\.(cmd|path)|` +
-	`guitool\..*\.cmd|web\.browser|gpg\.ssh\.defaultkeycommand|uploadpack\.packobjectshook|gc\.recentobjectshook|` +
+	`guitool\..*\.cmd|instaweb\.httpd|gpg\.ssh\.defaultkeycommand|uploadpack\.packobjectshook|gc\.recentobjectshook|` +
 	`interactive\.difffilter|imap\.tunnel|sendemail\.(.*\.)?(smtpserver|tocmd|cccmd))$`
 
 var credentialHelperKey = regexp.MustCompile(`^` + helperKeyPattern + `$`)
