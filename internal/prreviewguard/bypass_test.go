@@ -24,6 +24,9 @@ func bypassFixture(t *testing.T) *fixture {
 	if err := os.Symlink(filepath.Join(unreviewed, "sub"), filepath.Join(other, "lnk")); err != nil {
 		t.Fatal(err)
 	}
+	if err := os.Symlink(fx.repo["reviewed"], filepath.Join(other, "a b")); err != nil {
+		t.Fatal(err)
+	}
 	fx.git(fx.build("renamed"), "remote", "rename", "origin", "up")
 	fx.build("local_origin", unreviewed)
 	fx.build("port_origin", "https://github.com:443/nicodarge/{name}.git")
@@ -3912,6 +3915,8 @@ func TestAnythingThatMayFailKeepsTheDirectoryOfAChain(t *testing.T) {
 		"a cd to a glob that matches nothing, failglob set, in a chain":           "shopt -s failglob\ncd /nonexistent*/ && gh pr create --fill",
 		"a cd to a glob that matches nothing, failglob set, before a call":        "shopt -s failglob\ncd /nonexistent*/; gh pr create --fill",
 		"a pushd to a glob that matches nothing, failglob set":                    "shopt -s failglob\npushd /nonexistent*/\ngh pr create --fill",
+		"a cd to a variable that holds a blank, split into two words":             "D='@other@/a b'\ncd $D\ngh pr create --fill",
+		"a cd to a quoted path that holds a blank":                                "cd '@other@/a b'\ngh pr create --fill",
 		"a cd to a variable that holds a glob, failglob set":                      "D='/nonexistent*'\nshopt -s failglob\ncd $D\ngh pr create --fill",
 		"a cd to a command substitution that prints a glob, failglob set":         "shopt -s failglob\ncd $(echo '/nonexistent*')\ngh pr create --fill",
 		"a cd to an extended pattern, failglob set":                               "shopt -s extglob failglob\ncd @(/nonexistent)\ngh pr create --fill",

@@ -106,7 +106,7 @@ options:
 	switch {
 	case len(rest) == 0:
 		st.cwd, st.cwdKnown = k.a.home, k.a.home != ""
-	case len(rest) == 1 && !strings.HasPrefix(rest[0], "-") && !hasDyn(rest[0]) && !strings.ContainsAny(rest[0], "$`*?[{"):
+	case len(rest) == 1 && !strings.HasPrefix(rest[0], "-") && !hasDyn(rest[0]) && !strings.ContainsAny(rest[0], "$`*?[{ \t\n"):
 		target := k.expandUser(rest[0])
 		if (k.a.cdpath && relativeToCDPATH(target)) || (k.a.physical && !explicit) {
 			st.cwd, st.cwdKnown = "", false
