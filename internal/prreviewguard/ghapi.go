@@ -1,6 +1,7 @@
 package prreviewguard
 
 import (
+	"maps"
 	"net/url"
 	"regexp"
 	"slices"
@@ -168,15 +169,26 @@ func (k *walker) apiHit(args []string) *hit {
 	return h
 }
 
+// ghSubcommands are the words of a gh call from which the guard finds a call that opens a pull request.
+var ghSubcommands = setOf("pr", "api", "alias", "create", "new", "ready")
+
 // ghHit is the Hit when `gh <args>` creates a pull request or marks one ready, else nil.
 func (k *walker) ghHit(args []string) *hit {
 	var positionals []string
 	var repo, head string
 	var headSet, undo, helping bool
 	skipValue := ""
+	blindAt := -1
 	isPR := func() bool { return len(positionals) > 0 && positionals[0] == "pr" }
 	for _, arg := range args {
 		if skipValue != "" {
+			if k.a.mayShift(arg) && k.a.globOpens(arg, maps.Keys(ghSpellings)) && (len(positionals) == 0 || ((positionals[0] == "pr" || positionals[0] == "api") && len(positionals) < 2)) {
+				panic(unreadable{reason: "the value of a gh option is a glob or a brace expansion that may expand to several words, which can hide the subcommand; " +
+					"write the value out.", heredoc: true})
+			}
+			if blindAt < 0 && k.a.mayVanish(arg) {
+				blindAt = len(positionals)
+			}
 			switch {
 			case skipValue == "-R" || skipValue == "--repo":
 				repo = arg
@@ -185,6 +197,9 @@ func (k *walker) ghHit(args []string) *hit {
 			}
 			skipValue = ""
 			continue
+		}
+		if blindAt < 0 && strings.HasPrefix(arg, "-") && hasDyn(cutAt(arg, "=")) {
+			blindAt = len(positionals)
 		}
 		switch {
 		case arg == "--help" || arg == "-h":
@@ -212,6 +227,10 @@ func (k *walker) ghHit(args []string) *hit {
 	}
 	if skipValue != "" {
 		giveUp("a flag at the end of the command is missing its value")
+	}
+	if blindAt >= 0 && slices.ContainsFunc(positionals[blindAt:], func(word string) bool { return ghSubcommands[word] }) {
+		panic(unreadable{reason: "a gh option built at run time may take the next word as its value, which hides the subcommand; " +
+			"quote the value (`-R \"$repo\"`) so it stays one word.", heredoc: true})
 	}
 	if len(positionals) == 0 {
 		return nil

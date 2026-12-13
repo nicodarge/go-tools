@@ -44,7 +44,7 @@ func newFixture(t *testing.T) *fixture {
 }
 
 func runIn(dir string, env []string, name string, args ...string) (string, string, error) {
-	path, err := exec.LookPath(name)
+	path, err := systemTool(name)
 	if err != nil {
 		return "", "", err
 	}
@@ -187,4 +187,17 @@ func bashPayload(command, cwd string) string {
 		panic(err)
 	}
 	return string(data)
+}
+
+// systemTool is the program name stands for, found at its system location first and only then on PATH:
+// under claude-git-shim PATH starts with the shim, which would judge the calls that build a fixture with
+// an isolated git configuration.
+func systemTool(name string) (string, error) {
+	for _, dir := range []string{"/usr/bin", "/bin", "/usr/local/bin"} {
+		path := filepath.Join(dir, name)
+		if info, err := os.Stat(path); err == nil && info.Mode().IsRegular() && info.Mode().Perm()&0o111 != 0 {
+			return path, nil
+		}
+	}
+	return exec.LookPath(name)
 }

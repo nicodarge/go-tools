@@ -302,6 +302,7 @@ func TestLongCommandsAreLinear(t *testing.T) {
 		{"200 KB of nested subshells", strings.Repeat("(", 5000) + "gh pr create" + strings.Repeat(")", 5000), refused},
 		{"5000 file-writing here-documents ending in a create", strings.Repeat("cat > /tmp/f.md <<'EOF'\nx (y\nEOF\n", 5000) + "gh pr create", refused},
 		{"5000 python here-documents ending in a create", strings.Repeat("python3 - <<'EOF'\nprint(1)\nEOF\n", 5000) + "gh pr create", refused},
+		{"a 100 KB patch of continuation lines, then a create", "git apply --whitespace=fix <<'PATCH'\n--- /dev/null\n+++ b/x.sh\n@@ -0,0 +1,20000 @@\n" + strings.Repeat("+x \\\n", 20000) + "PATCH\nbash x.sh; gh pr create", refused},
 		{"nested loops", strings.Repeat("for i in 1 2; do ", 20) + "gh pr create" + strings.Repeat("; done", 20), refused},
 	} {
 		began := time.Now()

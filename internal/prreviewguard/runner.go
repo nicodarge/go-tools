@@ -7,17 +7,19 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
-	"regexp"
 	"strings"
 	"time"
+
+	"github.com/nicodarge/go-tools/internal/reviewverdict"
 )
 
 const (
 	gitTimeout = 20 * time.Second
 	ghTimeout  = 30 * time.Second
+	// waitDelay is how long a process that ended, or was killed at its limit, may keep its output open
+	// (a descendant holding the pipe) before the call is an error.
+	waitDelay = time.Second
 )
-
-var fullSHA = regexp.MustCompile(`^[0-9a-f]{40}$`)
 
 // failure is the panic value of a guard that broke: the call is refused rather than let through.
 type failure struct{ err error }
@@ -29,6 +31,7 @@ func fail(format string, args ...any) {
 type runner struct {
 	env      []string
 	deadline time.Time
+	spelled  spelled
 }
 
 func (r *runner) getenv(name string) string {
@@ -80,7 +83,7 @@ func (r *runner) exec(dir string, timeout time.Duration, name string, args ...st
 		return result{}, fmt.Errorf("%s: not found in PATH", name)
 	}
 	var stdout, stderr bytes.Buffer
-	cmd := &exec.Cmd{Path: path, Args: append([]string{name}, args...), Env: r.env, Dir: dir, Stdout: &stdout, Stderr: &stderr}
+	cmd := &exec.Cmd{Path: path, Args: append([]string{name}, args...), Env: r.env, Dir: dir, Stdout: &stdout, Stderr: &stderr, WaitDelay: waitDelay}
 	if err := cmd.Start(); err != nil {
 		return result{}, err
 	}
@@ -109,10 +112,18 @@ func (r *runner) git(cwd string, args ...string) (int, string) {
 	return res.code, strings.TrimSpace(res.stdout)
 }
 
-func (r *runner) rev(cwd, ref string) string {
-	code, out := r.git(cwd, "rev-parse", "--verify", "-q", ref+"^{commit}")
-	if code == 0 && fullSHA.MatchString(out) {
-		return out
-	}
-	return ""
+// verdicts is the shared verdict decision, run through this runner's git.
+func (r *runner) verdicts() reviewverdict.Checker {
+	return reviewverdict.Checker{Git: r.git, GH: r.gh}
 }
+
+// gh runs `gh args...`; a gh that cannot run or passes its limit is an error the verdict decision refuses on.
+func (r *runner) gh(cwd string, args ...string) (stdout string, code int, err error) {
+	res, err := r.exec(cwd, ghTimeout, "gh", args...)
+	if errors.Is(err, errTimeout) {
+		err = errTimeout
+	}
+	return res.stdout, res.code, err
+}
+
+func (r *runner) rev(cwd, ref string) string { return r.verdicts().Rev(cwd, ref) }

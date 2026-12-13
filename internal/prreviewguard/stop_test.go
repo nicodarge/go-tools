@@ -3,10 +3,11 @@ package prreviewguard
 import (
 	"encoding/json"
 	"os"
-	"os/exec"
 	"path/filepath"
 	"strings"
 	"testing"
+
+	"github.com/nicodarge/go-tools/internal/reviewverdict"
 )
 
 type stopFixture struct {
@@ -29,7 +30,7 @@ type stopCase struct {
 
 func (sf *stopFixture) verdictLines(work string) [][]string {
 	common := sf.git(work, "rev-parse", "--path-format=absolute", "--git-common-dir")
-	return readVerdicts(filepath.Join(common, "pr-review-verdict"))
+	return reviewverdict.Checker{}.Verdicts(filepath.Join(common, "pr-review-verdict"))
 }
 
 func nonEmpty(lines [][]string) [][]string {
@@ -304,7 +305,7 @@ func TestSubagentStop(t *testing.T) {
 	if err := os.MkdirAll(gitOnly, 0o750); err != nil {
 		t.Fatal(err)
 	}
-	gitPath, err := exec.LookPath("git")
+	gitPath, err := systemTool("git")
 	if err != nil {
 		t.Fatal(err)
 	}

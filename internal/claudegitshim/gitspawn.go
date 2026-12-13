@@ -1,0 +1,161 @@
+package claudegitshim
+
+import (
+	"fmt"
+	"strings"
+)
+
+// spawnEnv are the environment variables whose value git runs as a program or a shell command.
+var spawnEnv = []string{"GIT_EDITOR", "GIT_SEQUENCE_EDITOR", "GIT_PAGER", "GIT_SSH_COMMAND", "GIT_SSH", "GIT_ASKPASS",
+	"SSH_ASKPASS", "GIT_EXTERNAL_DIFF", "GIT_PROXY_COMMAND", "EDITOR", "VISUAL", "PAGER"}
+
+// spawnConfig matches, in lower case, the configuration keys whose value git runs as a program or a
+// shell command.
+const spawnConfig = `^(core\.(editor|pager|sshcommand|askpass|fsmonitor)|sequence\.editor|pager\..+|` +
+	`credential\.(.+\.)?helper|gpg\.(.+\.)?program|diff\.external|.+\.textconv|filter\..+\.(clean|smudge|process)|merge\..+\.driver)$`
+
+// checkSpawners refuses a call that makes git start a shell command or a program that names git or gh,
+// at the points where the shim can read it: the environment, the configuration git reads for this call
+// (-c included), and the options of the subcommands that take a command. Git puts its own exec path,
+// which holds the real git, first in the PATH of what it starts, so a git named there is not the shim.
+func (s *Shim) checkSpawners(gitPath string, cmd gitCmd) string {
+	for _, name := range spawnEnv {
+		if value, set := lookupEnv(s.Env, name); set && value != "" {
+			if reason := shellBodyReason(name, value); reason != "" {
+				return reason
+			}
+		}
+	}
+	args := append(append([]string{}, cmd.globals...), "config", "-z", "--get-regexp", spawnConfig)
+	out, code, err := s.run(gitTimeout, s.Cwd, gitPath, args...)
+	switch {
+	case err != nil:
+		return "could not run git to read the commands it would start: " + err.Error()
+	case code == 1:
+	case code != 0:
+		return fmt.Sprintf("git could not read the commands it would start (exit %d)", code)
+	default:
+		for _, entry := range strings.Split(out, "\x00") {
+			key, value, _ := strings.Cut(entry, "\n")
+			if key == "" || strings.TrimSpace(value) == "" {
+				continue
+			}
+			if reason := shellBodyReason("the configuration "+key, strings.TrimPrefix(value, "!")); reason != "" {
+				return reason
+			}
+		}
+	}
+	switch cmd.sub {
+	case "rebase":
+		for _, command := range optionValues("rebase", cmd.rest, "exec", 'x') {
+			if reason := shellBodyReason("git rebase --exec", command); reason != "" {
+				return reason
+			}
+		}
+	case "bisect":
+		if len(cmd.rest) > 0 && cmd.rest[0] == "run" {
+			for _, arg := range cmd.rest[1:] {
+				if namesGitOrGh(arg) {
+					return fmt.Sprintf("git bisect run names git or gh (%q), which runs the real binary and not this shim", arg)
+				}
+			}
+		}
+	case "submodule":
+		if len(cmd.rest) > 0 && cmd.rest[0] == "foreach" {
+			var words []string
+			options := true
+			for _, arg := range cmd.rest[1:] {
+				switch {
+				case options && arg == "--":
+					options = false
+				case options && strings.HasPrefix(arg, "-"):
+				default:
+					options = false
+					words = append(words, arg)
+				}
+			}
+			if reason := shellBodyReason("git submodule foreach", strings.Join(words, " ")); reason != "" {
+				return reason
+			}
+		}
+	case "filter-branch", "difftool":
+		if reason := shellBodyReason("git "+cmd.sub, strings.Join(cmd.rest, " ")); reason != "" {
+			return reason
+		}
+	}
+	return ""
+}
+
+// matchLong is the option of the subcommand a long option name stands for, spelled in full or as the one
+// option it abbreviates; "" when it is none of them or an ambiguous prefix.
+func matchLong(spec subSpec, name string) string {
+	if _, ok := spec.long[name]; ok {
+		return name
+	}
+	found := ""
+	for option := range spec.long {
+		if strings.HasPrefix(option, name) {
+			if found != "" {
+				return ""
+			}
+			found = option
+		}
+	}
+	return found
+}
+
+// optionValues are the values the subcommand's long option (in full, glued or as an abbreviation) and its
+// short option take in args, read the way skipsHooks reads them.
+func optionValues(sub string, args []string, long string, short byte) []string {
+	spec, ok := gitSpecs[sub]
+	if !ok {
+		return nil
+	}
+	var values []string
+	index := 0
+	for index < len(args) {
+		arg := args[index]
+		index++
+		switch {
+		case arg == "--":
+			return values
+		case strings.HasPrefix(arg, "--"):
+			name, value, glued := strings.Cut(arg[2:], "=")
+			option := matchLong(spec, name)
+			switch {
+			case option == long && glued:
+				values = append(values, value)
+			case option == long && index < len(args):
+				values = append(values, args[index])
+				index++
+			case !glued && resolveLong(spec, name) == kindRequired:
+				index++
+			}
+		case strings.HasPrefix(arg, "-") && len(arg) > 1:
+			cluster := arg[1:]
+			for position := 0; position < len(cluster); position++ {
+				char := cluster[position]
+				kind := spec.short[char]
+				if kind == kindOptional {
+					break
+				}
+				if kind != kindRequired {
+					continue
+				}
+				switch {
+				case position < len(cluster)-1:
+					if char == short {
+						values = append(values, cluster[position+1:])
+					}
+				case index < len(args):
+					if char == short {
+						values = append(values, args[index])
+					}
+					index++
+				}
+				break
+			}
+		}
+	}
+	return values
+}
