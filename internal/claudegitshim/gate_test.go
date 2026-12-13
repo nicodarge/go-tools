@@ -30,7 +30,7 @@ func gateShim(w *world, cwd string, answers map[string]string, env ...string) *S
 // TestPullRequestGate holds the wiring of the shim to the shared verdict decision (internal/reviewverdict
 // holds the decision itself): which directory, repository, head and pull request the call hands it.
 func TestPullRequestGate(t *testing.T) {
-	clean := func(w *world, work, tip string) string { w.verdict(work, tip, "clean"); return "" }
+	clean := func(w *world, work, tip string) string { w.verdict(work, tip); return "" }
 	tests := []struct {
 		name    string
 		args    string
@@ -43,7 +43,7 @@ func TestPullRequestGate(t *testing.T) {
 		{name: "no verdict at all", args: "pr create", refused: "gh pr create: no pr-reviewer verdict is recorded for feat"},
 		{name: "--head of the reviewed branch", args: "pr create --head feat",
 			setup: func(w *world, work, tip string) string {
-				w.verdict(work, tip, "clean")
+				w.verdict(work, tip)
 				w.run(work, "checkout", "-q", "production")
 				return ""
 			}},
@@ -138,7 +138,7 @@ func TestPullRequestGate(t *testing.T) {
 
 func TestPullRequestGateIsBounded(t *testing.T) {
 	w, work, tip := oursClone(t)
-	w.verdict(work, tip, "clean")
+	w.verdict(work, tip)
 	timedOut := func(tool string) RunFunc {
 		return func(dir string, env []string, path string, args ...string) (string, int, error) {
 			if filepath.Base(path) == tool {
@@ -203,7 +203,7 @@ func (w *world) agentRecord(work, sha, verdict string) {
 // TestPullRequestGateProfiles holds that each profile reads its own record: the workstation one the
 // pr-review-verdict file and a pushed tip, the sandbox one the gro-review-verdict file and no push.
 func TestPullRequestGateProfiles(t *testing.T) {
-	workstation := func(w *world, work, tip string) { w.verdict(work, tip, "clean") }
+	workstation := func(w *world, work, tip string) { w.verdict(work, tip) }
 	agent := func(w *world, work, tip string) { w.agentRecord(work, tip, "clean") }
 	unpushed := func(w *world, work, _ string) string {
 		w.write(work+"/f", "three")

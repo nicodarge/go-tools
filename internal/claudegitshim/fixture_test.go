@@ -96,11 +96,11 @@ func (w *world) shim(cwd string, extraEnv ...string) *Shim {
 		RealPaths: map[string]string{"git": w.git, "gh": "/fake/gh"}}
 }
 
-// verdict appends a verdict line for the branch feat to the clone's pr-review-verdict file.
-func (w *world) verdict(work, sha, verdict string) {
+// verdict appends a clean verdict line for the branch feat to the clone's pr-review-verdict file.
+func (w *world) verdict(work, sha string) {
 	w.t.Helper()
 	path := filepath.Join(work, ".git", "pr-review-verdict")
-	w.write(path, w.files[filepath.Clean(path)]+"feat "+sha+" "+verdict+"\n")
+	w.write(path, w.files[filepath.Clean(path)]+"feat "+sha+" clean\n")
 }
 
 // scriptedRun answers the calls of the fake gh and hands everything else to the process.
