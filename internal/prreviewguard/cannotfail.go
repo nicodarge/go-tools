@@ -268,9 +268,10 @@ func plainDecimal(expr syntax.ArithmExpr) bool {
 
 // expansionMayFail is true for a node with an expansion bash may reject, which fails the command: an
 // arithmetic expansion (`$((1/0))`, `$[1/0]`, but not a plain decimal number), a subscript or a slice, which
-// are arithmetic, an indirect expansion, `${x:?}`, and `${x:=y}`, which fails on a positional or special
-// parameter and on a read-only name. A command substitution is not looked into: it runs in a subshell, and
-// its failure is its status.
+// are arithmetic, an indirect expansion, `${x:?}`, and a default assignment of any name (`${x:=y}`,
+// `${x=y}`), which fails on a positional or special parameter and on a read-only name, and the guard does
+// not tell them apart. A command substitution is not looked into: it runs in a subshell, and its failure
+// is its status.
 func expansionMayFail(node syntax.Node) bool {
 	fails := false
 	syntax.Walk(node, func(n syntax.Node) bool {
@@ -280,14 +281,24 @@ func expansionMayFail(node syntax.Node) bool {
 		case *syntax.ArithmExp:
 			fails = !plainDecimal(x.X)
 		case *syntax.ParamExp:
-			if x.Index != nil || x.Slice != nil || x.Excl || (x.Exp != nil && (x.Exp.Op == syntax.ErrorUnset || x.Exp.Op == syntax.ErrorUnsetOrNull ||
-				x.Exp.Op == syntax.AssignUnset || x.Exp.Op == syntax.AssignUnsetOrNull)) {
+			if x.Index != nil || x.Slice != nil || x.Excl || (x.Exp != nil && failsOnExpand(x.Exp.Op)) {
 				fails = true
 			}
 		}
 		return !fails
 	})
 	return fails
+}
+
+// failsOnExpand is true for the parameter expansion operators that can make the expansion itself fail: the
+// error operators (`${x:?}`, `${x?}`) and the default assignments (`${x:=y}`, `${x=y}`).
+func failsOnExpand(op syntax.ParExpOperator) bool {
+	switch op {
+	case syntax.ErrorUnset, syntax.ErrorUnsetOrNull, syntax.AssignUnset, syntax.AssignUnsetOrNull:
+		return true
+	default:
+		return false
+	}
 }
 
 // discardsLine is true for a statement whose own words or redirections hold an expansion bash may reject
