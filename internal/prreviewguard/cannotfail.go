@@ -329,7 +329,9 @@ func expansionMayFail(node syntax.Node) bool {
 		case *syntax.CmdSubst, *syntax.ProcSubst:
 			return false
 		case *syntax.ArithmExp:
-			fails = !plainDecimal(x.X)
+			if !plainDecimal(x.X) {
+				fails = true
+			}
 		case *syntax.ParamExp:
 			if x.Index != nil || x.Slice != nil || x.Excl || (x.Exp != nil && failsOnExpand(x.Exp.Op)) {
 				fails = true
@@ -501,7 +503,7 @@ var testUnary = setOf("-b", "-c", "-d", "-e", "-f", "-g", "-G", "-h", "-k", "-L"
 // given one operand that is plain text, a quoted `$name` included (`[ -z "$x" ]`, `[ -d "$d" ]`): bash
 // does not evaluate what the operand holds, and an unset one is an error only under `set -u`, which ends a
 // non-interactive shell. A parameter is not plain anywhere else, as in `[ "$a" "$b" ]` it may hold `-v`.
-func plainTest(name string, args []string) bool {
+func plainTest(name string, args []*syntax.Word) bool {
 	if name == "[" && len(args) > 0 {
 		if closing, isLiteral := literalWord(args[len(args)-1]); isLiteral && closing == "]" {
 			args = args[:len(args)-1]
