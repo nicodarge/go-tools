@@ -92,6 +92,7 @@ func TestGitRunsStringsAsCommands(t *testing.T) {
 		"send-email --header-c= abbreviated": "git send-email --header-c='" + call + "' x.patch",
 		"send-email --sendm apart":           "git send-email --sendm '" + call + "' x.patch",
 		"send-email --he= of two characters": "git send-email --he='" + call + "' x.patch",
+		"send-email --h= of one character":   "git send-email --h='" + call + "' x.patch",
 		"send-email --to-cm apart":           "git send-email --to-cm '" + call + "' x.patch",
 		"send-email --cc-cm=":                "git send-email --cc-cm='" + call + "' x.patch",
 		"send-email --TO-CMD= in capitals":   "git send-email --TO-CMD='" + call + "' x.patch",

@@ -294,6 +294,7 @@ func TestDecideGit(t *testing.T) {
 		{name: "send-email --smtp-server with one dash", cwd: work, args: "send-email -smtp-server=gh~x x.patch", refused: "git send-email names git or gh"},
 		{name: "send-email --header-c abbreviation", cwd: work, args: "send-email --header-c=git~x x.patch", refused: "git send-email names git or gh"},
 		{name: "send-email --he abbreviation of two characters", cwd: work, args: "send-email --he=git~x x.patch", refused: "git send-email names git or gh"},
+		{name: "send-email --h abbreviation of one character", cwd: work, args: "send-email --h=git~x x.patch", refused: "git send-email names git or gh"},
 		{name: "send-email --to-cm abbreviation", cwd: work, args: "send-email --to-cm=git~x x.patch", refused: "git send-email names git or gh"},
 		{name: "send-email --TO-CMD in capitals", cwd: work, args: "send-email --TO-CMD=git~x x.patch", refused: "git send-email names git or gh"},
 		{name: "send-email --to-cmd that builds a word at run time", cwd: work, args: "send-email --to-cmd=$X x.patch", refused: "runs a command word built at run time"},
