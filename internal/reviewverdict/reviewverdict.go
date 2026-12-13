@@ -334,6 +334,6 @@ func (c Checker) checkAgentRecord(what, cwd, top, branch, tip string) string {
 		last = "none"
 	}
 	return fmt.Sprintf("%s: no clean local review of %s on %s is recorded in %s (last: %q). Review this commit, "+
-		"apply its Critical and Important findings, then `review_record clean` before opening or readying the pull request.",
+		"apply its Critical and Important findings, then `review_record clean` before opening the pull request.",
 		what, Short(tip), branch, top, last)
 }
