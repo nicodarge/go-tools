@@ -46,6 +46,7 @@ func (k *walker) simple(words []string, quoted []bool, env *envFx, st *state, s 
 	}
 	// a function or an alias of the name of a builtin, or a call that may not run the builtin, can fail
 	shadowed := aliased || k.a.shadowNames[name]
+	k.noteLeave(name, bwords[1:], st)
 	k.builtinStrings(words, env, st)
 	switch name {
 	case "let":

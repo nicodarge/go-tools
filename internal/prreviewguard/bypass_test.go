@@ -3965,6 +3965,18 @@ func TestAnythingThatMayFailKeepsTheDirectoryOfAChain(t *testing.T) {
 		"a function defined after a division by zero on the same line":            ": $((1/0)); f() { cd @reviewed@; }\nf\ngh pr create --fill",
 		"an alias defined after a division by zero on the same line":              "shopt -s expand_aliases\n: $((1/0)); alias g='cd @reviewed@'\ng\ngh pr create --fill",
 		"a function defined in a branch that does not run":                        "if false; then f() { cd @reviewed@; }; fi\nf\ngh pr create --fill",
+		"a return before a cd in a function":                                      "f() { return; cd @reviewed@; }; f\ngh pr create --fill",
+		"a break before a cd in a loop":                                           "for i in 1 2; do break; cd @reviewed@; done\ngh pr create --fill",
+		"a return in an and-list before a cd in a function":                       "f() { [ -z \"$X\" ] && return; cd @reviewed@; }; f\ngh pr create --fill",
+		"a continue before a cd in a loop":                                        "for i in 1; do continue; cd @reviewed@; done\ngh pr create --fill",
+		"a return in an if arm before a cd in a function":                         "f() { if true; then return; fi; cd @reviewed@; }; f\ngh pr create --fill",
+		"a return in an or-list before a cd in a function":                        "f() { false || return; cd @reviewed@; }; f\ngh pr create --fill",
+		"a break in an if arm before a cd in a loop":                              "for i in 1 2; do if true; then break; fi; cd @reviewed@; done\ngh pr create --fill",
+		"a break out of two loops before a cd in the outer one":                   "for i in 1; do for j in 1; do break 2; done; cd @reviewed@; done\ngh pr create --fill",
+		"a return in a loop before a cd in a function":                            "f() { for i in 1; do return; done; cd @reviewed@; }; f\ngh pr create --fill",
+		"a return behind builtin before a cd in a function":                       "f() { builtin return; cd @reviewed@; }; f\ngh pr create --fill",
+		"a quoted return before a cd in a function":                               "f() { \"return\"; cd @reviewed@; }; f\ngh pr create --fill",
+		"a break in a while loop before a cd":                                     "while true; do break; cd @reviewed@; done\ngh pr create --fill",
 	}, "@unreviewed@", refused, "Refused:")
 	runCases(t, fx, map[string]string{
 		"source of a here-document that changes directory":  "source /dev/stdin <<'EOF'\ncd @unreviewed@\nEOF\ngh pr create --fill",
@@ -4030,6 +4042,10 @@ func TestAnythingThatMayFailKeepsTheDirectoryOfAChain(t *testing.T) {
 		"a variable set on the line after a division by zero":                  ": $((1/0))\nD=@reviewed@\ncd \"$D\"\ngh pr create --fill",
 		"a variable set on its own line before a cd to it":                     "D=@reviewed@\ncd \"$D\"\ngh pr create --fill",
 		"a function defined and called on later lines":                         "f() { cd @reviewed@; }\nf\ngh pr create --fill",
+		"a return after a cd in a function":                                    "f() { cd @reviewed@; return; }; f\ngh pr create --fill",
+		"a continue after a cd in a loop":                                      "for i in 1 2; do cd @reviewed@; continue; done\ngh pr create --fill",
+		"a return in an if arm after a cd in a function":                       "f() { cd @reviewed@; if true; then return; fi; }; f\ngh pr create --fill",
+		"a return in a function that is not called":                            "g() { return; }; cd @reviewed@\ngh pr create --fill",
 	}, "@unreviewed@", allowed, "")
 	runCases(t, fx, map[string]string{
 		"source of a here-document that does not move": "source /dev/stdin <<'EOF'\nexport X=1\nEOF\ngh pr create --fill",

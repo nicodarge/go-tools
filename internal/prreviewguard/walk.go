@@ -39,19 +39,12 @@ type state struct {
 	ghRepo    string
 	ghRepoSet bool
 	piped     bool
-	dead      bool
 	hidden    string
 }
 
 const ambiguousRepo = ""
 
 func merge(a, b state) state {
-	switch {
-	case a.dead:
-		return b
-	case b.dead:
-		return a
-	}
 	out := a
 	out.cwdKnown = a.cwdKnown && b.cwdKnown && a.cwd == b.cwd
 	if !out.cwdKnown {
@@ -92,6 +85,17 @@ type funcDef struct {
 	maybe bool
 }
 
+// leave is a return, break or continue the walk met: st is the state where it ran, and levels how many
+// enclosing bodies it leaves (a function for a return, a loop for a plain break or continue).
+type leave struct {
+	st     state
+	levels int
+}
+
+// leavesFunction is the levels of a leave that no loop stops: a return, and a break or continue with an
+// argument other than 1, read as leaving everything up to the function.
+const leavesFunction = 1 << 30
+
 type analysis struct {
 	dyn               []string
 	ansi              map[int]string
@@ -117,6 +121,7 @@ type analysis struct {
 	unit              int
 	discards          []state
 	discardPending    *state
+	leaves            []leave
 	quotedWord        bool
 	readonlyMention   bool
 	inFunc            int
@@ -650,10 +655,51 @@ func (k *walker) binary(b *syntax.BinaryCmd, st *state) bool {
 // apart reads statements that run in a child process: one of them that discards its line discards the
 // child's, and the statement the child belongs to stays the one that may discard the caller's.
 func (k *walker) apart(read func()) {
-	kept, pending := len(k.a.discards), k.a.discardPending
+	kept, pending, left := len(k.a.discards), k.a.discardPending, len(k.a.leaves)
 	k.a.discardPending = nil
 	read()
-	k.a.discards, k.a.discardPending = k.a.discards[:kept], pending
+	k.a.discards, k.a.discardPending, k.a.leaves = k.a.discards[:kept], pending, k.a.leaves[:left]
+}
+
+// noteLeave records a return, break or continue where it runs: what follows it in the body it leaves may
+// not run, so the end of that body is merged with the state here (see endLoopLeaves and endFuncLeaves).
+func (k *walker) noteLeave(name string, args []string, st *state) {
+	levels := 1
+	switch name {
+	case "return":
+		levels = leavesFunction
+	case "break", "continue":
+		if len(args) > 0 && args[0] != "1" {
+			levels = leavesFunction
+		}
+	default:
+		return
+	}
+	k.a.leaves = append(k.a.leaves, leave{st: *st, levels: levels})
+}
+
+// endLoopLeaves ends a loop: a break or continue in it (the leaves recorded after kept) may have left the
+// body before its last statements ran, so the state after the loop is merged with the state at each. One
+// that leaves more than the loop stays for the loop around it.
+func (a *analysis) endLoopLeaves(st *state, kept int) {
+	var outer []leave
+	for _, l := range a.leaves[kept:] {
+		*st = merge(*st, l.st)
+		if l.levels > 1 {
+			outer = append(outer, leave{st: l.st, levels: l.levels - 1})
+		}
+	}
+	a.leaves = a.leaves[:kept]
+	a.leaves = append(a.leaves, outer...)
+}
+
+// endFuncLeaves ends a function body: a return, break or continue in it may have left before its last
+// statements ran, so the state after it is merged with the state at each.
+func (a *analysis) endFuncLeaves(st *state, kept int) {
+	for _, l := range a.leaves[kept:] {
+		*st = merge(*st, l.st)
+	}
+	a.leaves = a.leaves[:kept]
 }
 
 // confirmDiscard keeps the state a statement that may discard the rest of its line started from, once
@@ -679,9 +725,7 @@ func (a *analysis) mayHaveDiscarded() bool {
 func (a *analysis) endLine(st *state) {
 	a.discardPending = nil
 	for _, before := range a.discards {
-		if !st.dead {
-			*st = merge(*st, before)
-		}
+		*st = merge(*st, before)
 	}
 	a.discards = nil
 }
@@ -737,6 +781,7 @@ func (k *walker) ifClause(c *syntax.IfClause, st *state) {
 }
 
 func (k *walker) whileClause(c *syntax.WhileClause, st *state) {
+	kept := len(k.a.leaves)
 	start := *st
 	pass := func(from state) (afterCond, afterBody state) {
 		cond := from
@@ -748,6 +793,7 @@ func (k *walker) whileClause(c *syntax.WhileClause, st *state) {
 	c1, b1 := pass(start)
 	c2, _ := pass(merge(start, b1))
 	*st = merge(c1, c2)
+	k.a.endLoopLeaves(st, kept)
 }
 
 func (k *walker) forClause(c *syntax.ForClause, st *state) {
@@ -765,6 +811,7 @@ func (k *walker) forClause(c *syntax.ForClause, st *state) {
 	if loop, ok := c.Loop.(*syntax.WordIter); ok && loop.Name != nil && shellStringVars[loop.Name.Value] {
 		k.shellVar(loop.Name.Value, k.a.addDyn("$FOR"), st, &envFx{})
 	}
+	kept := len(k.a.leaves)
 	start := *st
 	body := start
 	k.stmtList(c.Do, &body)
@@ -772,6 +819,7 @@ func (k *walker) forClause(c *syntax.ForClause, st *state) {
 	second := again
 	k.stmtList(c.Do, &second)
 	*st = merge(again, second)
+	k.a.endLoopLeaves(st, kept)
 }
 
 func (k *walker) caseClause(c *syntax.CaseClause, st *state) {
@@ -803,11 +851,11 @@ func (k *walker) funcDecl(c *syntax.FuncDecl, st *state) {
 	unconditional := k.root && top != nil && top.Cmd == syntax.Command(c) && !top.Background && !top.Coprocess && !top.Negated
 	k.a.funcs[name] = funcDef{body: c.Body, src: k.src, maybe: k.a.mayHaveDiscarded() || !unconditional}
 	inner := *st
-	kept := len(k.a.discards)
+	kept, left := len(k.a.discards), len(k.a.leaves)
 	k.a.inFunc++
 	k.stmt(c.Body, &inner)
 	k.a.inFunc--
-	k.a.discards, k.a.discardPending = k.a.discards[:kept], nil
+	k.a.discards, k.a.discardPending, k.a.leaves = k.a.discards[:kept], nil, k.a.leaves[:left]
 	k.rerunTraps(st)
 }
 
@@ -837,9 +885,11 @@ func (k *walker) callFunc(def funcDef, st *state) {
 		giveUp("shell functions nested too deeply")
 	}
 	nk := k.nested(def.src)
+	left := len(k.a.leaves)
 	k.a.inFunc++
 	nk.stmt(def.body, st)
 	k.a.inFunc--
+	k.a.endFuncLeaves(st, left)
 }
 
 const claudeCode = "CLAUDECODE"
