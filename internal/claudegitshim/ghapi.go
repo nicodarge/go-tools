@@ -185,13 +185,17 @@ func (s *Shim) apiCreate(endpoint, path string, fields []apiField, hasInput bool
 	return s.checkReview(req, "")
 }
 
-// apiMerge allows PUT repos/<owner>/<repo>/pulls/<n>/merge only with merge_method=squash and the sha of
-// the head that was checked, as `gh pr merge` needs --squash and --match-head-commit, and scans the
-// commit title and message for an assistant attribution. The fields come from -f/-F or from an --input
+// apiMerge allows PUT repos/<owner>/<repo>/pulls/<n>/merge (and its merge-async twin) only with
+// merge_method=squash and the sha of the head that was checked, as `gh pr merge` needs --squash and
+// --match-head-commit, refuses a bypass_rules field of any value, and scans the commit title and message
+// for an assistant attribution. The fields come from -f/-F or from an --input
 // JSON file; a body the shim cannot read is refused.
 func (s *Shim) apiMerge(path string, fields []apiField, input string, hasInput bool) string {
 	values := map[string]string{}
 	for _, f := range fields {
+		if isBypassRules(f.key) {
+			return bypassRulesReason(path)
+		}
 		text, reason := s.fieldText(f)
 		if reason != "" {
 			return reason
@@ -211,6 +215,9 @@ func (s *Shim) apiMerge(path string, fields []apiField, input string, hasInput b
 			return fmt.Sprintf("gh api PUT %s --input %s is not a JSON object, so it cannot be checked", path, input)
 		}
 		for key, value := range body {
+			if isBypassRules(key) {
+				return bypassRulesReason(path)
+			}
 			if text, ok := value.(string); ok {
 				values[key] = text
 			}
@@ -226,6 +233,16 @@ func (s *Shim) apiMerge(path string, fields []apiField, input string, hasInput b
 		}
 	}
 	return ""
+}
+
+// isBypassRules reports whether a request field is GitHub's bypass_rules, spelled alone or as an array
+// (`bypass_rules[]`, `bypass_rules[key]`), which merges past the branch rules.
+func isBypassRules(key string) bool {
+	return strings.HasPrefix(strings.ToLower(key), "bypass_rules")
+}
+
+func bypassRulesReason(path string) string {
+	return "gh api PUT " + path + " sends bypass_rules, which merges past the branch rules"
 }
 
 // fieldText is the text a -f/-F field carries: -F reads `@file`.

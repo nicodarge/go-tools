@@ -269,7 +269,7 @@ func (c Checker) Check(req Request) string {
 	}
 	if len(mine) == 0 || len(mine[len(mine)-1]) < 3 {
 		return fmt.Sprintf("%s: no pr-reviewer verdict is recorded for %s in %s. Run pr-reviewer on the "+
-			"branch tip, then `%s`, before opening or readying the pull request.", what, branch, top, recorded)
+			"branch tip, then `%s`, before opening the pull request.", what, branch, top, recorded)
 	}
 	last := mine[len(mine)-1]
 	if last[2] != "clean" {
@@ -334,6 +334,6 @@ func (c Checker) checkAgentRecord(what, cwd, top, branch, tip string) string {
 		last = "none"
 	}
 	return fmt.Sprintf("%s: no clean local review of %s on %s is recorded in %s (last: %q). Review this commit, "+
-		"apply its Critical and Important findings, then `review_record clean` before opening or readying the pull request.",
+		"apply its Critical and Important findings, then `review_record clean` before opening the pull request.",
 		what, Short(tip), branch, top, last)
 }

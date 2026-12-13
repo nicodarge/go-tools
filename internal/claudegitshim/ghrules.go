@@ -24,7 +24,7 @@ var (
 	archivedQualifier  = regexp.MustCompile(`(?i)(?:^|[\s(])archived:\s*false(?:$|[\s)])`)
 	hexSHA             = regexp.MustCompile(`^[0-9a-fA-F]{7,64}$`)
 	prCreateAPIPath    = regexp.MustCompile(`(?i)^(?:repos/[^/]+/[^/]+|repositories/[^/]+)/pulls$`)
-	prMergeAPIPath     = regexp.MustCompile(`(?i)^(?:repos/[^/]+/[^/]+|repositories/[^/]+)/pulls/[^/]+/merge$`)
+	prMergeAPIPath     = regexp.MustCompile(`(?i)^(?:repos/[^/]+/[^/]+|repositories/[^/]+)/pulls/[^/]+/merge(?:-async)?$`)
 	prMutationPattern  = regexp.MustCompile(`(?i)\b(?:createPullRequest|markPullRequestReadyForReview|mergePullRequest|enablePullRequestAutoMerge)\b`)
 	methodOverrideName = "x-http-method-override"
 )

@@ -10,18 +10,23 @@ import (
 var spawnEnv = []string{"GIT_EDITOR", "GIT_SEQUENCE_EDITOR", "GIT_PAGER", "GIT_SSH_COMMAND", "GIT_SSH", "GIT_ASKPASS",
 	"SSH_ASKPASS", "GIT_EXTERNAL_DIFF", "GIT_PROXY_COMMAND", "EDITOR", "VISUAL", "PAGER"}
 
-// spawnConfig matches, in lower case, the configuration keys whose value git runs as a program or a
-// shell command.
-const spawnConfig = `^(core\.(editor|pager|sshcommand|askpass|fsmonitor)|sequence\.editor|pager\..+|` +
-	`credential\.(.+\.)?helper|gpg\.(.+\.)?program|diff\.external|.+\.textconv|filter\..+\.(clean|smudge|process)|merge\..+\.driver)$`
+// credentialHelperPattern is the configuration key of a credential helper; the subsection may be empty
+// (`[credential ""]`), which git reads as the key `credential..helper`.
+const credentialHelperPattern = `credential\.(.*\.)?helper`
 
-var credentialHelperKey = regexp.MustCompile(`^credential\.(.+\.)?helper$`)
+// spawnConfig matches, in lower case, the configuration keys whose value git runs as a program or a
+// shell command. A subsection may be empty, so `.*` and not `.+` stands for it.
+const spawnConfig = `^(core\.(editor|pager|sshcommand|askpass|fsmonitor)|sequence\.editor|pager\..+|` +
+	credentialHelperPattern + `|gpg\.(.*\.)?program|diff\.external|.+\.textconv|filter\..*\.(clean|smudge|process)|merge\..*\.driver)$`
+
+var credentialHelperKey = regexp.MustCompile(`^` + credentialHelperPattern + `$`)
 
 // isGhCredentialHelper reports whether a configuration entry is the credential helper `gh auth setup-git`
 // writes: a credential helper key whose value is exactly `!`, the absolute path of the real gh and
 // `auth git-credential`. That helper only answers git's credential protocol, and its absolute path is the
 // real gh, which no PATH entry can replace. Any other word, path, blank or shell character keeps the
-// value refused; git has already trimmed the value of a configuration file.
+// value refused; git trims an unquoted value of a configuration file, and a value from -c or the
+// environment is compared as written.
 func isGhCredentialHelper(key, value string) bool {
 	if !credentialHelperKey.MatchString(key) {
 		return false

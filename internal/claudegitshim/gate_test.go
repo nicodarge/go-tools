@@ -262,9 +262,23 @@ func TestPullRequestGateProfiles(t *testing.T) {
 		{name: "sandbox: the body rules still apply", sandbox: true, args: "pr create --body x", record: agent, refused: "--body-file"},
 		{name: "sandbox: merge still needs --match-head-commit", sandbox: true, args: "pr merge 5 --squash", refused: "--match-head-commit"},
 		{name: "sandbox: merge with both flags", sandbox: true, args: "pr merge 5 --squash --match-head-commit 0123456789abcdef0123456789abcdef01234567"},
+		{name: "sandbox: ready of two numbers passes through to gh", sandbox: true, args: "pr ready 5 6"},
 		{name: "sandbox: the REST merge stays refused", sandbox: true, args: "api -X PUT repos/nicodarge/ours/pulls/5/merge", refused: "merge"},
+		{name: "sandbox: the async REST merge stays refused", sandbox: true, args: "api -X PUT repos/nicodarge/ours/pulls/5/merge-async", refused: "merges a pull request"},
+		{name: "sandbox: the async REST merge with the squash and the sha", sandbox: true,
+			args: "api -X PUT repos/nicodarge/ours/pulls/5/merge-async -f merge_method=squash -f sha=0123456789abcdef0123456789abcdef01234567"},
+		{name: "sandbox: the REST merge with bypass_rules", sandbox: true,
+			args:    "api -X PUT repos/nicodarge/ours/pulls/5/merge -f merge_method=squash -f sha=0123456789abcdef0123456789abcdef01234567 -F bypass_rules=true",
+			refused: "bypass_rules"},
+		{name: "sandbox: the async REST merge with bypass_rules", sandbox: true,
+			args:    "api -X PUT repos/nicodarge/ours/pulls/5/merge-async -f merge_method=squash -f sha=0123456789abcdef0123456789abcdef01234567 -F bypass_rules=true",
+			refused: "bypass_rules"},
 		{name: "sandbox: pr view is allowed", sandbox: true, args: "pr view 5"},
 		{name: "workstation: pr view is refused", args: "pr view 5", refused: "GraphQL"},
+		{name: "workstation: the async REST merge stays refused", args: "api -X PUT repos/nicodarge/ours/pulls/5/merge-async", refused: "merges a pull request"},
+		{name: "workstation: the async REST merge with bypass_rules",
+			args:    "api -X PUT repos/nicodarge/ours/pulls/5/merge-async -f merge_method=squash -f sha=0123456789abcdef0123456789abcdef01234567 -F bypass_rules=true",
+			refused: "bypass_rules"},
 		{name: "workstation: merge needs --match-head-commit as well", args: "pr merge 5 --squash", refused: "--match-head-commit"},
 	}
 	for _, tc := range tests {
@@ -279,7 +293,9 @@ func TestPullRequestGateProfiles(t *testing.T) {
 					cwd = dir
 				}
 			}
-			tip = w.run(cwd, "rev-parse", "HEAD")
+			if cwd == work {
+				tip = w.run(work, "rev-parse", "HEAD")
+			}
 			head := `{"head":{"ref":"feat","sha":"` + tip + `","repo":{"full_name":"nicodarge/ours"}}}`
 			s := gateShim(w, cwd, map[string]string{"api repos/{owner}/{repo}/pulls/5": head})
 			s.Profile = Profile{Sandbox: tc.sandbox}
