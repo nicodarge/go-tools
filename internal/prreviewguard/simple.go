@@ -370,7 +370,7 @@ func shellQuote(word string) string {
 const deadAlias = int(^uint(0) >> 1)
 
 func (k *walker) defineAliases(args []string, env *envFx, st *state, s *syntax.Stmt) {
-	unconditional := s != nil && s == k.a.topStmt && !s.Background && !s.Negated && !s.Coprocess
+	unconditional := s != nil && s == k.a.topStmt && !s.Background && !s.Negated && !s.Coprocess && !k.a.mayHaveDiscarded()
 	for _, w := range args {
 		if hasDyn(w) {
 			k.a.aliasUnread = true

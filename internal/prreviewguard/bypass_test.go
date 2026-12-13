@@ -3961,6 +3961,10 @@ func TestAnythingThatMayFailKeepsTheDirectoryOfAChain(t *testing.T) {
 		"an arithmetic command of a division by zero before a cd":                 "(( $((1/0)) )); cd @reviewed@\ngh pr create --fill",
 		"an arithmetic command of a default assignment before a cd":               "(( ${1:=5} )); cd @reviewed@\ngh pr create --fill",
 		"a C-style loop of a division by zero before a cd":                        "for ((i=0; i<$((1/0)); i++)); do :; done; cd @reviewed@\ngh pr create --fill",
+		"a variable set after a division by zero on the same line":                ": $((1/0)); D=@reviewed@\ncd \"$D\"\ngh pr create --fill",
+		"a function defined after a division by zero on the same line":            ": $((1/0)); f() { cd @reviewed@; }\nf\ngh pr create --fill",
+		"an alias defined after a division by zero on the same line":              "shopt -s expand_aliases\n: $((1/0)); alias g='cd @reviewed@'\ng\ngh pr create --fill",
+		"a function defined in a branch that does not run":                        "if false; then f() { cd @reviewed@; }; fi\nf\ngh pr create --fill",
 	}, "@unreviewed@", refused, "Refused:")
 	runCases(t, fx, map[string]string{
 		"source of a here-document that changes directory":  "source /dev/stdin <<'EOF'\ncd @unreviewed@\nEOF\ngh pr create --fill",
@@ -4023,6 +4027,9 @@ func TestAnythingThatMayFailKeepsTheDirectoryOfAChain(t *testing.T) {
 		"a let of a plain number before a cd on the same line":                 "let 1; cd @reviewed@\ngh pr create --fill",
 		"an arithmetic command of a plain number before a cd on the same line": "(( 1 )); cd @reviewed@\ngh pr create --fill",
 		"a C-style loop of plain numbers before a cd on the same line":         "for ((i=0; i<2; i++)); do :; done; cd @reviewed@\ngh pr create --fill",
+		"a variable set on the line after a division by zero":                  ": $((1/0))\nD=@reviewed@\ncd \"$D\"\ngh pr create --fill",
+		"a variable set on its own line before a cd to it":                     "D=@reviewed@\ncd \"$D\"\ngh pr create --fill",
+		"a function defined and called on later lines":                         "f() { cd @reviewed@; }\nf\ngh pr create --fill",
 	}, "@unreviewed@", allowed, "")
 	runCases(t, fx, map[string]string{
 		"source of a here-document that does not move": "source /dev/stdin <<'EOF'\nexport X=1\nEOF\ngh pr create --fill",

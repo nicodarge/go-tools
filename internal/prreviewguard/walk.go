@@ -83,9 +83,13 @@ type entry struct {
 	origin   string
 }
 
+// funcDef is a function the program defines. maybe is true when the definition may not have run: it follows a
+// statement that may discard its line, or is not a statement of the top level of the program (a branch, a
+// loop, a block, a text another command runs), so a call of the function may run another definition or none.
 type funcDef struct {
-	body *syntax.Stmt
-	src  string
+	body  *syntax.Stmt
+	src   string
+	maybe bool
 }
 
 type analysis struct {
@@ -664,6 +668,12 @@ func (a *analysis) confirmDiscard() {
 	a.discardPending = nil
 }
 
+// mayHaveDiscarded is true while a statement of the current command line may have made bash abandon the rest
+// of the line, the one being read included: what it assigns or defines may never have happened.
+func (a *analysis) mayHaveDiscarded() bool {
+	return a.discardPending != nil || len(a.discards) > 0
+}
+
 // endLine ends a command line: what a statement after one that may discard the rest of the line did to
 // st may not have happened, so st is merged with the state each such statement started from.
 func (a *analysis) endLine(st *state) {
@@ -789,7 +799,9 @@ func (k *walker) funcDecl(c *syntax.FuncDecl, st *state) {
 		giveUp("a function named %s hides the command the hook reads", name)
 	}
 	k.a.shadowNames[name] = true
-	k.a.funcs[name] = funcDef{body: c.Body, src: k.src}
+	top := k.a.topStmt
+	unconditional := k.root && top != nil && top.Cmd == syntax.Command(c) && !top.Background && !top.Coprocess && !top.Negated
+	k.a.funcs[name] = funcDef{body: c.Body, src: k.src, maybe: k.a.mayHaveDiscarded() || !unconditional}
 	inner := *st
 	kept := len(k.a.discards)
 	k.a.inFunc++
@@ -811,7 +823,11 @@ func (k *walker) callFuncWith(def funcDef, env *envFx, st *state) {
 	folded := *env
 	folded.ghRepoSet = false
 	fold(&folded, st)
+	pre := *st
 	k.callFunc(def, st)
+	if def.maybe {
+		*st = merge(pre, *st)
+	}
 }
 
 func (k *walker) callFunc(def funcDef, st *state) {

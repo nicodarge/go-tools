@@ -264,8 +264,12 @@ func (k *walker) knownValue(p *syntax.ParamExp) (string, bool) {
 	return value, true
 }
 
-// setKnown notes the variables an assignment made now holds a known value.
+// setKnown notes the variables an assignment made now holds a known value, unless a statement before it on
+// the command line may have made bash abandon the line: the assignment may never have run.
 func (k *walker) setKnown(name string) {
+	if k.a.mayHaveDiscarded() {
+		return
+	}
 	if value, ok := k.a.constVars[name]; ok && k.root {
 		k.a.known[name] = value
 	}
