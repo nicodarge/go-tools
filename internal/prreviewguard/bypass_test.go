@@ -1729,6 +1729,7 @@ func TestConfigurationKeysNamedByTheUserRunCommands(t *testing.T) {
 		"alternate refs command":             "git -c 'core.alternateRefsCommand=" + call + "' fetch origin",
 		"imap tunnel":                        "git -c 'imap.tunnel=" + call + "' imap-send",
 		"browser cmd":                        "git -c 'browser.t.cmd=" + call + "' web--browse -b t http://h.example",
+		"instaweb httpd":                     "git -c 'instaweb.httpd=" + call + "' instaweb",
 		"browser path":                       "git -c 'browser.firefox.path=" + call + "' web--browse -b firefox http://h.example",
 		"man cmd":                            "git -c man.viewer=t -c 'man.t.cmd=" + call + "' help -m log",
 		"man path":                           "git -c man.viewer=man -c 'man.man.path=" + call + "' help -m log",
