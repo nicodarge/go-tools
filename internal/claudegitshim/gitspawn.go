@@ -165,7 +165,7 @@ func sendEmailCommands(args []string) []string {
 
 func namesSendEmailCommand(name string) bool {
 	name = strings.ToLower(name)
-	if (len(name) < 2 && name != "h") || slices.Contains(sendEmailOtherOptions, name) {
+	if len(name) < 2 || slices.Contains(sendEmailOtherOptions, name) {
 		return false
 	}
 	for _, option := range sendEmailCommandOptions {

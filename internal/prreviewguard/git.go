@@ -362,7 +362,7 @@ var mailCmdOptions = []string{"to-cmd", "cc-cmd", "header-cmd", "sendmail-cmd", 
 var mailOtherOptions = []string{"to", "cc"}
 
 // isMailCmdFlag is true for one of mailCmdOptions with one or two dashes, glued to its value or not, in any
-// letter case, or for a name of two characters or more (or `h`, which only --header-cmd starts) that starts one and is not another option: Getopt::Long
+// letter case, or for a name of two characters or more that starts one and is not another option: Getopt::Long
 // ignores case and takes an abbreviation. The shortest abbreviation that names one is longer for most of them
 // (`--to-c` is ambiguous with `--to-cover`), so this refuses more than send-email runs.
 func isMailCmdFlag(arg string) bool {
@@ -371,7 +371,7 @@ func isMailCmdFlag(arg string) bool {
 	}
 	name, _, _ := strings.Cut(strings.TrimPrefix(strings.TrimPrefix(arg, "-"), "-"), "=")
 	name = strings.ToLower(name)
-	if (len(name) < 2 && name != "h") || slices.Contains(mailOtherOptions, name) {
+	if len(name) < 2 || slices.Contains(mailOtherOptions, name) {
 		return false
 	}
 	for _, option := range mailCmdOptions {
