@@ -19,21 +19,46 @@ var hunkHeader = regexp.MustCompile(`^@@ -([0-9]+)(?:,([0-9]+))? \+[0-9]+(?:,([0
 
 // patchedFile is a file a patch writes, by the name the patch gives it: created is true for a file it
 // creates, whose content is then the lines it adds; any other file keeps what it held with the patch applied
-// to it, which is not known. The lines are gathered in added and joined into text once the patch is read.
+// to it, which is not known. The lines are gathered in added, with noEOL true for a line that a `\ No newline
+// at end of file` marker follows, and joined into text once the patch is read; fixed is text with the blanks
+// at the end of each line dropped.
 type patchedFile struct {
 	name    string
 	created bool
 	text    string
+	fixed   string
 	added   []string
+	noEOL   []bool
+}
+
+// render is the content of a created file: its added lines, each ended by a newline unless a marker says
+// it has none, which joins it to the next line. With trim the blanks at the end of each line are dropped, as
+// are the blank lines at the end of the file.
+func (f patchedFile) render(trim bool) string {
+	var sb strings.Builder
+	for index, line := range f.added {
+		if trim {
+			line = strings.TrimRight(line, " \t\r")
+		}
+		sb.WriteString(line)
+		if !f.noEOL[index] {
+			sb.WriteByte('\n')
+		}
+	}
+	text := sb.String()
+	if trim && strings.HasSuffix(text, "\n") {
+		text = strings.TrimRight(text, "\n") + "\n"
+	}
+	return text
 }
 
 // noteGitApply notes the files `git apply` writes: each file the patch names, by that name, with the lines
-// it adds when the patch creates it, as written and with the blanks at the end of each line dropped, which git
-// does under `--whitespace=fix`, `--whitespace=strip` and `apply.whitespace`, however they reach it. Git writes the names relative to its working directory, which the
-// guard does not track here, so a file is noted by its base name and a run of a file of that name in any
-// directory is read with its text. A patch that is not read (from a file, with an option that moves or
-// reverses it, a binary one, one that renames, copies or links, or that does not parse) may write any file
-// with any text.
+// it adds when the patch creates it, as written and with the blanks at the end of each line dropped, which
+// git does under `--whitespace=fix`, `--whitespace=strip` and `apply.whitespace`, however they reach it.
+// Git writes the names relative to its working directory, which the guard does not track here, so a file is
+// noted by its base name and a run of a file of that name in any directory is read with its text. A patch
+// that is not read (from a file, with an option that moves or reverses it, a binary one, one that renames,
+// copies or links, or that does not parse) may write any file with any text.
 func (k *walker) noteGitApply(args []string, s *syntax.Stmt, note func(path, text string, known bool)) {
 	text, known := "", false
 	if s != nil && plainGitApply(args) {
@@ -43,12 +68,8 @@ func (k *walker) noteGitApply(args []string, s *syntax.Stmt, note func(path, tex
 		if files, ok := parsePatch(text); ok && len(files) > 0 {
 			for _, file := range files {
 				k.a.noteWrite(fileWrite{path: file.name, text: file.text, known: file.created, by: k.a.seq})
-				lines := strings.Split(strings.TrimSuffix(file.text, "\n"), "\n")
-				for index, line := range lines {
-					lines[index] = strings.TrimRight(line, " \t\r")
-				}
-				if fixed := strings.TrimRight(strings.Join(lines, "\n"), "\n") + "\n"; file.created && fixed != file.text {
-					k.a.noteWrite(fileWrite{path: file.name, text: fixed, known: file.created, by: k.a.seq})
+				if file.created && file.fixed != file.text {
+					k.a.noteWrite(fileWrite{path: file.name, text: file.fixed, known: file.created, by: k.a.seq})
 				}
 			}
 			return
@@ -140,6 +161,7 @@ func parsePatch(text string) ([]patchedFile, bool) {
 				return nil, false
 			}
 			index++
+			addedLast := false
 			for oldCount > 0 || newCount > 0 {
 				if index >= len(lines) {
 					return nil, false
@@ -150,14 +172,19 @@ func parsePatch(text string) ([]patchedFile, bool) {
 				case body == "" || body[0] == ' ':
 					oldCount--
 					newCount--
+					addedLast = false
 				case body[0] == '-':
 					oldCount--
+					addedLast = false
 				case body[0] == '+':
 					newCount--
-					if files[current].created {
+					addedLast = files[current].created
+					if addedLast {
 						files[current].added = append(files[current].added, body[1:])
+						files[current].noEOL = append(files[current].noEOL, false)
 					}
 				case body[0] == '\\':
+					files[current].markNoEOL(addedLast)
 				default:
 					return nil, false
 				}
@@ -166,6 +193,7 @@ func parsePatch(text string) ([]patchedFile, bool) {
 				}
 			}
 			for index < len(lines) && strings.HasPrefix(lines[index], "\\") {
+				files[current].markNoEOL(addedLast)
 				index++
 			}
 		default:
@@ -173,11 +201,18 @@ func parsePatch(text string) ([]patchedFile, bool) {
 		}
 	}
 	for index := range files {
-		if len(files[index].added) > 0 {
-			files[index].text = strings.Join(files[index].added, "\n") + "\n"
-		}
+		files[index].text = files[index].render(false)
+		files[index].fixed = files[index].render(true)
 	}
 	return files, true
+}
+
+// markNoEOL records that the line a `\ No newline at end of file` marker follows has no newline, when it is a
+// line the patch adds to a file it creates.
+func (f *patchedFile) markNoEOL(afterAdded bool) {
+	if afterAdded && len(f.noEOL) > 0 {
+		f.noEOL[len(f.noEOL)-1] = true
+	}
 }
 
 // hunkCounts are the number of old and new lines of a hunk, which is one when the header names none.

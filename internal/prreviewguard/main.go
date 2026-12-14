@@ -296,7 +296,7 @@ func messageMasked(text string, file *syntax.File) string {
 }
 
 func (r *runner) newAnalysis(command string) *analysis {
-	return &analysis{keys: map[string]bool{}, funcs: map[string]funcDef{}, aliases: map[string]string{}, aliasAt: map[string]int{},
+	return &analysis{keys: map[string]bool{}, funcs: map[string][]funcDef{}, aliases: map[string]string{}, aliasAt: map[string]int{},
 		expanding: map[string]bool{}, known: map[string]string{}, home: r.home(), deadline: r.deadline,
 		ghRepoMentioned: strings.Contains(command, "GH_REPO"),
 		cdpath:          r.getenv("CDPATH") != "" || strings.Contains(command, "CDPATH"),
@@ -366,10 +366,12 @@ func (r *runner) analyze(command, sessionCwd string) (entries []entry, reason st
 	for index, s := range file.Stmts {
 		if index > 0 && endsLine(command, file.Stmts[index-1], s) {
 			a.unit++
+			a.endLine(&st)
 		}
 		a.topStmt = s
 		root.stmt(s, &st)
 	}
+	a.endLine(&st)
 	root.rerunAllTraps(&st)
 	root.trapped()
 	root.settleAll()

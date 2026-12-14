@@ -47,11 +47,16 @@ const (
 var braceGroup = regexp.MustCompile(`\{[^{}]*,[^{}]*\}`)
 
 // blankContinuation is a backslash, the blanks git drops under --whitespace=fix and a newline; linePrefixes
-// strip the one or two characters a patch puts before each line (+, -, a space, > , + , ! ), so the text of
-// a patch reads as the file it writes. Form feed and vertical tab are not blanks to git.
+// strip the one or two characters a patch puts before each line (`+`, `-` or a space for a unified diff,
+// `> ` for a normal one, `+ ` or `! ` for a context one), so the text of a patch reads as the file it writes.
+// Form feed and vertical tab are not blanks to git. removedLines and addedLines delete the lines a patch
+// removes and the lines it adds, so a word split across a removed line reads joined in the file the patch
+// makes, and in the file a reversed patch makes.
 var (
 	blankContinuation = regexp.MustCompile(`\\[ \t\r]*\n`)
 	linePrefixes      = []*regexp.Regexp{regexp.MustCompile(`(?m)^[^\n]`), regexp.MustCompile(`(?m)^[^\n][^\n]?`)}
+	removedLines      = regexp.MustCompile(`(?m)^[-<][^\n]*(?:\n|$)`)
+	addedLines        = regexp.MustCompile(`(?m)^[+>][^\n]*(?:\n|$)`)
 )
 
 // expandBraceToken is the words a brace expansion makes of one word, joined by spaces; a word with no
@@ -106,6 +111,12 @@ func hintText(command string) string {
 			texts = append(texts, blankContinuation.ReplaceAllString(text, ""))
 			for _, strip := range linePrefixes {
 				texts = append(texts, blankContinuation.ReplaceAllString(strip.ReplaceAllString(text, ""), ""))
+			}
+			for _, drop := range []*regexp.Regexp{removedLines, addedLines} {
+				kept := drop.ReplaceAllString(text, "")
+				for _, strip := range linePrefixes {
+					texts = append(texts, blankContinuation.ReplaceAllString(strip.ReplaceAllString(kept, ""), ""))
+				}
 			}
 		}
 	}

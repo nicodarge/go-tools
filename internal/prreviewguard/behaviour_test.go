@@ -307,7 +307,7 @@ func TestLongCommandsAreLinear(t *testing.T) {
 	} {
 		began := time.Now()
 		code, stderr, _ := fx.run(bashPayload(tc.command, unreviewed), invocation{entrypoint: cli(), procCwd: fx.tmp})
-		if elapsed := time.Since(began); elapsed > 15*time.Second {
+		if elapsed := time.Since(began); elapsed > wallBound(15*time.Second) {
 			t.Errorf("%s: took %s", tc.name, elapsed)
 		}
 		if code != tc.want {

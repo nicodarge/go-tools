@@ -566,9 +566,13 @@ func (k *walker) heredocText(r *syntax.Redirect) string {
 	if r.Hdoc == nil {
 		return ""
 	}
+	parts := r.Hdoc.Parts
+	if r.Op == syntax.DashHdoc {
+		parts = withoutLeadingTabs(parts)
+	}
 	var sb strings.Builder
 	if delimiterQuoted(r.Word) {
-		for _, part := range r.Hdoc.Parts {
+		for _, part := range parts {
 			if lit, ok := part.(*syntax.Lit); ok {
 				sb.WriteString(lit.Value)
 			} else {
@@ -577,8 +581,38 @@ func (k *walker) heredocText(r *syntax.Redirect) string {
 		}
 		return sb.String()
 	}
-	k.writeParts(&sb, r.Hdoc.Parts, true)
+	k.writeParts(&sb, parts, true)
 	return sb.String()
+}
+
+// withoutLeadingTabs are the parts of a `<<-` here-document body with the tabs at the start of each line
+// removed, as the shell removes them. The parser keeps the tabs in its literals. Where the delimiter is
+// quoted a line is a physical line, and the backslash and newline ending one stay in the text; where it is
+// not, the parser has already dropped a backslash and newline, so the next physical line continues the
+// logical one and keeps its tabs.
+func withoutLeadingTabs(parts []syntax.WordPart) []syntax.WordPart {
+	out := make([]syntax.WordPart, len(parts))
+	atLineStart := true
+	for i, part := range parts {
+		lit, ok := part.(*syntax.Lit)
+		if !ok {
+			out[i] = part
+			atLineStart = false
+			continue
+		}
+		var sb strings.Builder
+		for j, line := range strings.SplitAfter(lit.Value, "\n") {
+			if j > 0 || atLineStart {
+				line = strings.TrimLeft(line, "\t")
+			}
+			sb.WriteString(line)
+		}
+		stripped := *lit
+		stripped.Value = sb.String()
+		out[i] = &stripped
+		atLineStart = strings.HasSuffix(lit.Value, "\n")
+	}
+	return out
 }
 
 func delimiterQuoted(w *syntax.Word) bool {

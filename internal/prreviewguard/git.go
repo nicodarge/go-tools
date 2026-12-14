@@ -19,7 +19,7 @@ var (
 
 	// commandKeys are the configuration keys whose value git runs as a command.
 	commandKeys = setOf("core.sshcommand", "core.editor", "core.pager", "core.askpass", "core.fsmonitor", "core.gitproxy",
-		"sequence.editor", "diff.external", "gpg.program", "credential.helper")
+		"sequence.editor", "diff.external", "gpg.program", "credential.helper", "instaweb.httpd")
 	filterFlag = regexp.MustCompile(`^--(?:tree|index|env|msg|commit|parent|tag-name)-filter(?:=|$)`)
 )
 
@@ -237,8 +237,9 @@ func (k *walker) gitHit(args []string, st *state, env *envFx) (h *hit, cwd strin
 }
 
 // gitRuns reads the strings that git itself runs as commands: the commands of rebase --exec, bisect run,
-// submodule foreach, the filters of filter-branch, difftool --extcmd, and the programs that fetch, clone
-// and push run on the other side (--upload-pack, --receive-pack, --exec, clone -u).
+// submodule foreach, the filters of filter-branch, difftool --extcmd, the commands of send-email
+// (--to-cmd, --cc-cmd, --header-cmd, --sendmail-cmd, --smtp-server), and the programs that fetch, clone and push run on
+// the other side (--upload-pack, --receive-pack, --exec, clone -u).
 func (k *walker) gitRuns(sub string, rest []string, st *state, env *envFx) {
 	run := func(text string) {
 		if text != "" {
@@ -258,9 +259,9 @@ func (k *walker) gitRuns(sub string, rest []string, st *state, env *envFx) {
 		case strings.HasPrefix(arg, "ext::"):
 			run(strings.TrimPrefix(arg, "ext::"))
 		case hasGlued && (name == "--exec" || name == "--upload-pack" || name == "--receive-pack" || name == "--extcmd" ||
-			filterFlag.MatchString(arg)):
+			filterFlag.MatchString(arg) || (sub == "send-email" && isMailCmdFlag(arg))):
 			run(glued)
-		case arg == "--exec" || arg == "--upload-pack" || arg == "--receive-pack" || arg == "--extcmd" || filterFlag.MatchString(arg):
+		case arg == "--exec" || arg == "--upload-pack" || arg == "--receive-pack" || arg == "--extcmd" || filterFlag.MatchString(arg) || (sub == "send-email" && isMailCmdFlag(arg)):
 			run(value)
 		case sub == "rebase" && arg == "-x", sub == "difftool" && arg == "-x", sub == "clone" && arg == "-u":
 			run(value)
@@ -349,4 +350,34 @@ func (k *walker) configReasons(rest []string, st *state, env *envFx) []string {
 		return nil
 	}
 	return k.settingReasons(positionals[0], strings.Join(positionals[1:], " "), "config", st, env)
+}
+
+// mailCmdOptions are the options of git send-email whose value it runs: through a shell for the commands
+// (to, cc, header, sendmail), as a program for the mail server (--smtp-server takes a host or the path of a sendmail-like
+// program, the twin of sendemail.smtpServer).
+var mailCmdOptions = []string{"to-cmd", "cc-cmd", "header-cmd", "sendmail-cmd", "smtp-server"}
+
+// mailOtherOptions are the send-email options that a name which starts one of mailCmdOptions can equal:
+// Getopt::Long takes the option a name spells in full over any it abbreviates.
+var mailOtherOptions = []string{"to", "cc"}
+
+// isMailCmdFlag is true for one of mailCmdOptions with one or two dashes, glued to its value or not, in any
+// letter case, or for a name of two characters or more that starts one and is not another option: Getopt::Long
+// ignores case and takes an abbreviation. The shortest abbreviation that names one is longer for most of them
+// (`--to-c` is ambiguous with `--to-cover`), so this refuses more than send-email runs.
+func isMailCmdFlag(arg string) bool {
+	if !strings.HasPrefix(arg, "-") {
+		return false
+	}
+	name, _, _ := strings.Cut(strings.TrimPrefix(strings.TrimPrefix(arg, "-"), "-"), "=")
+	name = strings.ToLower(name)
+	if len(name) < 2 || slices.Contains(mailOtherOptions, name) {
+		return false
+	}
+	for _, option := range mailCmdOptions {
+		if strings.HasPrefix(option, name) {
+			return true
+		}
+	}
+	return false
 }

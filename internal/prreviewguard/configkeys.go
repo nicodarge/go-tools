@@ -24,10 +24,11 @@ var commandKeyPattern = regexp.MustCompile(`^(?:` +
 	`|tar\..*\.command` +
 	`|remote\..*\.(?:receivepack|uploadpack)` +
 	`|submodule\..*\.update` +
+	`|hook\..*\.command` +
 	`|pager\..+` +
 	`|gpg\.ssh\.defaultkeycommand|core\.alternaterefscommand|uploadpack\.packobjectshook|gc\.recentobjectshook` +
 	`|interactive\.difffilter|imap\.tunnel` +
-	`|sendemail\.(?:.*\.)?(?:smtpserver|tocmd|cccmd)` +
+	`|sendemail\.(?:.*\.)?(?:smtpserver|tocmd|cccmd|headercmd|sendmailcmd)` +
 	`)$`)
 
 func isCommandKey(lower string) bool {

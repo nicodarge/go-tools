@@ -29,8 +29,8 @@ func (k *walker) simple(words []string, quoted []bool, env *envFx, st *state, s 
 	if runsTrap(wrapped) {
 		k.a.trapMentioned = true
 	}
-	if def, ok := k.a.funcs[wrapped[0]]; ok {
-		k.callFuncWith(def, env, st)
+	if defs, ok := k.a.funcs[wrapped[0]]; ok {
+		k.callFuncWith(defs, env, st)
 	}
 	if text, ok := k.a.aliases[wrapped[0]]; ok && !k.a.expanding[wrapped[0]] && !quotedFirst {
 		k.expandAlias(wrapped[0], text, wrapped[1:], tailOf(quoted), env, st)
@@ -46,6 +46,7 @@ func (k *walker) simple(words []string, quoted []bool, env *envFx, st *state, s 
 	}
 	// a function or an alias of the name of a builtin, or a call that may not run the builtin, can fail
 	shadowed := aliased || k.a.shadowNames[name]
+	k.noteLeave(name, bwords[1:], st)
 	k.builtinStrings(words, env, st)
 	switch name {
 	case "let":
@@ -69,6 +70,7 @@ func (k *walker) simple(words []string, quoted []bool, env *envFx, st *state, s 
 			}
 			k.homeUnseen(w, st, nil)
 		}
+		k.unsetFunctions(bwords[1:])
 		return !shadowed && k.unsetCannotFail(bwords[1:])
 	case "read", "mapfile", "readarray", "getopts", "printf":
 		for _, written := range writtenNames(name, bwords[1:]) {
@@ -87,6 +89,9 @@ func (k *walker) simple(words []string, quoted []bool, env *envFx, st *state, s 
 		for _, w := range bwords[1:] {
 			if strings.Contains(w, "lastpipe") {
 				giveUp("shopt %s changes how the shell runs the next commands", w)
+			}
+			if w == "extdebug" || hasDyn(w) || strings.ContainsAny(w, "*?[") {
+				k.a.cdLost = true
 			}
 		}
 		if shoptUnsetsAliases(bwords[1:]) {
@@ -326,7 +331,7 @@ func unwrapBuiltin(words []string) []string {
 }
 
 // setOptions notes the option that makes cd follow symbolic links physically: once it may be on, a
-// directory reached with cd is not known.
+// directory reached with cd is not known. The same holds for `-r`, which makes cd fail.
 func (k *walker) setOptions(args []string, st *state) {
 	for index, w := range args {
 		if physicalFlag.MatchString(w) || ((w == "-o" || w == "+o") && index+1 < len(args) && args[index+1] == "physical") {
@@ -334,6 +339,36 @@ func (k *walker) setOptions(args []string, st *state) {
 			st.cwd, st.cwdKnown = "", false
 		}
 	}
+	if setMayRestrict(args) {
+		k.a.cdLost = true
+	}
+}
+
+var restrictedFlag = regexp.MustCompile(`^-[A-Za-z]*r`)
+
+// setMayRestrict is true for the options of `set` that may hold `-r`: one given as a bundle with an `r`
+// in it, or a word built at run time before the first operand, which may split into several options.
+func setMayRestrict(args []string) bool {
+	for index := 0; index < len(args); index++ {
+		w := args[index]
+		switch {
+		case hasDyn(w):
+			return true
+		case w == "--":
+			return false
+		case restrictedFlag.MatchString(w):
+			return true
+		case shortOptions.MatchString(w) && strings.Contains(w, "o"):
+			if index+1 < len(args) && hasDyn(args[index+1]) {
+				return true
+			}
+			index++
+		case strings.HasPrefix(w, "-") || strings.HasPrefix(w, "+"):
+		default:
+			return false
+		}
+	}
+	return false
 }
 
 var aliasPlain = regexp.MustCompile(`^[A-Za-z0-9_./ \t=-]+$`)
@@ -370,7 +405,7 @@ func shellQuote(word string) string {
 const deadAlias = int(^uint(0) >> 1)
 
 func (k *walker) defineAliases(args []string, env *envFx, st *state, s *syntax.Stmt) {
-	unconditional := s != nil && s == k.a.topStmt && !s.Background && !s.Negated && !s.Coprocess
+	unconditional := s != nil && s == k.a.topStmt && !s.Background && !s.Negated && !s.Coprocess && !k.a.mayHaveDiscarded()
 	for _, w := range args {
 		if hasDyn(w) {
 			k.a.aliasUnread = true
@@ -966,9 +1001,37 @@ func shellNoExec(words []string) bool {
 
 var shortOptions = regexp.MustCompile(`^[-+][A-Za-z]+$`)
 
+// shellLosesCd is true for a shell started restricted (`-r`, `--restricted`, `rbash`): cd fails in it, so the
+// directory a cd names is not known.
+func shellLosesCd(words []string) bool {
+	if baseName(words[0]) == "busybox" && len(words) > 1 {
+		words = words[1:]
+	}
+	if baseName(words[0]) == "rbash" {
+		return true
+	}
+	valueOptions := setOf("-o", "+o", "-O", "+O", "--rcfile", "--init-file")
+	for position := 1; position < len(words); position++ {
+		word := words[position]
+		switch {
+		case word == "--" || !strings.HasPrefix(word, "-") && !strings.HasPrefix(word, "+"):
+			return false
+		case word == "--restricted" || restrictedFlag.MatchString(word):
+			return true
+		case valueOptions[word]:
+			position++
+		}
+	}
+	return false
+}
+
 func (k *walker) shell(words []string, env *envFx, st *state, s *syntax.Stmt) {
 	if shellNoExec(words) {
 		return
+	}
+	if shellLosesCd(words) && !st.cdLost {
+		st.cdLost = true
+		defer func() { st.cdLost = false }()
 	}
 	k.rcFile(words)
 	k.noteStartFiles(words, env, st)

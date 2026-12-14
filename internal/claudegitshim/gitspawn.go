@@ -3,6 +3,7 @@ package claudegitshim
 import (
 	"fmt"
 	"regexp"
+	"slices"
 	"strings"
 )
 
@@ -15,9 +16,15 @@ var spawnEnv = []string{"GIT_EDITOR", "GIT_SEQUENCE_EDITOR", "GIT_PAGER", "GIT_S
 const helperKeyPattern = `credential\.(.*\.)?helper`
 
 // spawnConfig matches, in lower case, the configuration keys whose value git runs as a program or a
-// shell command. A subsection may be empty, so `.*` and not `.+` stands for it.
-const spawnConfig = `^(core\.(editor|pager|sshcommand|askpass|fsmonitor)|sequence\.editor|pager\..+|` +
-	helperKeyPattern + `|gpg\.(.*\.)?program|diff\.external|.+\.textconv|filter\..*\.(clean|smudge|process)|merge\..*\.driver)$`
+// shell command: the flat ones and the ones named by a section, a name the user picks and a variable.
+// A subsection may be empty, so `.*` and not `.+` stands for it. It is the extended regular expression
+// `git config --get-regexp` reads, so it holds no `(?:`.
+const spawnConfig = `^(core\.(editor|pager|sshcommand|askpass|fsmonitor|gitproxy|alternaterefscommand)|sequence\.editor|pager\..+|` +
+	helperKeyPattern + `|gpg\.(.*\.)?program|diff\.external|.+\.textconv|diff\..*\.command|` +
+	`filter\..*\.(clean|smudge|process)|merge\..*\.driver|trailer\..*\.(cmd|command)|tar\..*\.command|` +
+	`remote\..*\.(receivepack|uploadpack)|submodule\..*\.update|hook\..*\.command|(difftool|mergetool|browser|man)\..*\.(cmd|path)|` +
+	`guitool\..*\.cmd|instaweb\.httpd|gpg\.ssh\.defaultkeycommand|uploadpack\.packobjectshook|gc\.recentobjectshook|` +
+	`interactive\.difffilter|imap\.tunnel|sendemail\.(.*\.)?(smtpserver|tocmd|cccmd|headercmd|sendmailcmd))$`
 
 var credentialHelperKey = regexp.MustCompile(`^` + helperKeyPattern + `$`)
 
@@ -103,12 +110,70 @@ func (s *Shim) checkSpawners(gitPath string, cmd gitCmd) string {
 				return reason
 			}
 		}
+	case "send-email":
+		for _, command := range sendEmailCommands(cmd.rest) {
+			if reason := shellBodyReason("git send-email", command); reason != "" {
+				return reason
+			}
+		}
 	case "filter-branch", "difftool":
 		if reason := shellBodyReason("git "+cmd.sub, strings.Join(cmd.rest, " ")); reason != "" {
 			return reason
 		}
 	}
 	return ""
+}
+
+// sendEmailCommandOptions are the options of git send-email whose value it runs: through a shell for the
+// commands (to, cc, header, sendmail), as a program for the mail server (--smtp-server takes a host or the path of a sendmail-like
+// program, the twin of sendemail.smtpServer).
+var sendEmailCommandOptions = []string{"to-cmd", "cc-cmd", "header-cmd", "sendmail-cmd", "smtp-server"}
+
+// sendEmailOtherOptions are the send-email options that a name which starts one of sendEmailCommandOptions
+// can equal: Getopt::Long takes the option a name spells in full over any it abbreviates.
+var sendEmailOtherOptions = []string{"to", "cc"}
+
+// sendEmailCommands are the values of the send-email options that name a command, with one or two dashes
+// as Getopt::Long reads them, in any letter case, glued or apart. A name of two characters or more that starts
+// one of them and is not another option counts as an abbreviation of it: send-email's own option table is
+// longer than sendEmailCommandOptions, so a name that is ambiguous there is read as a command here, which
+// only refuses more.
+func sendEmailCommands(args []string) []string {
+	var values []string
+	for index := 0; index < len(args); index++ {
+		arg := args[index]
+		if arg == "--" {
+			break
+		}
+		if !strings.HasPrefix(arg, "-") {
+			continue
+		}
+		name, value, glued := strings.Cut(strings.TrimPrefix(strings.TrimPrefix(arg, "-"), "-"), "=")
+		if !namesSendEmailCommand(name) {
+			continue
+		}
+		switch {
+		case glued:
+			values = append(values, value)
+		case index+1 < len(args):
+			index++
+			values = append(values, args[index])
+		}
+	}
+	return values
+}
+
+func namesSendEmailCommand(name string) bool {
+	name = strings.ToLower(name)
+	if len(name) < 2 || slices.Contains(sendEmailOtherOptions, name) {
+		return false
+	}
+	for _, option := range sendEmailCommandOptions {
+		if strings.HasPrefix(option, name) {
+			return true
+		}
+	}
+	return false
 }
 
 // matchLong is the option of the subcommand a long option name stands for, spelled in full or as the one

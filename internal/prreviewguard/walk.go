@@ -39,19 +39,13 @@ type state struct {
 	ghRepo    string
 	ghRepoSet bool
 	piped     bool
-	dead      bool
 	hidden    string
+	cdLost    bool
 }
 
 const ambiguousRepo = ""
 
 func merge(a, b state) state {
-	switch {
-	case a.dead:
-		return b
-	case b.dead:
-		return a
-	}
 	out := a
 	out.cwdKnown = a.cwdKnown && b.cwdKnown && a.cwd == b.cwd
 	if !out.cwdKnown {
@@ -65,6 +59,7 @@ func merge(a, b state) state {
 	out.gitAlias = a.gitAlias || b.gitAlias
 	out.gitDir = a.gitDir || b.gitDir
 	out.cmdVar = a.cmdVar || b.cmdVar
+	out.cdLost = a.cdLost || b.cdLost
 	switch {
 	case a.ghRepoSet && b.ghRepoSet && a.ghRepo != b.ghRepo:
 		out.ghRepo = ambiguousRepo
@@ -83,10 +78,29 @@ type entry struct {
 	origin   string
 }
 
+// funcDef is a function the program defines. maybe is true when the definition may not have run, or may have
+// been refused: it follows a statement that may discard its line, is not a statement of the top level of the
+// program (a branch, a loop, a block, a text another command runs), or the command makes a function
+// read-only, which makes bash keep the definition it has. A call of the function may run any of the
+// definitions the program makes of its name, and none when one of them is maybe.
 type funcDef struct {
-	body *syntax.Stmt
-	src  string
+	body  *syntax.Stmt
+	src   string
+	maybe bool
 }
+
+// leave is a return, break or continue the walk met: st is the state where it ran, levels how many
+// enclosing bodies it leaves (a function for a return, a loop for a plain break or continue), and next is
+// true for a continue, which starts the next iteration of the loop it names.
+type leave struct {
+	st     state
+	levels int
+	next   bool
+}
+
+// leavesFunction is the levels of a leave that no loop stops: a return, and a break or continue with an
+// argument other than 1, read as leaving everything up to the function.
+const leavesFunction = 1 << 30
 
 type analysis struct {
 	dyn               []string
@@ -94,7 +108,7 @@ type analysis struct {
 	ansiCut           map[int]bool
 	entries           []entry
 	keys              map[string]bool
-	funcs             map[string]funcDef
+	funcs             map[string][]funcDef
 	traps             []trapDef
 	trapSeen          map[string]bool
 	rerunning         bool
@@ -111,6 +125,9 @@ type analysis struct {
 	topStmt           *syntax.Stmt
 	aliasAt           map[string]int
 	unit              int
+	discards          []state
+	discardPending    *state
+	leaves            []leave
 	quotedWord        bool
 	readonlyMention   bool
 	inFunc            int
@@ -144,6 +161,7 @@ type analysis struct {
 	ourMentioned      bool
 	cdpath            bool
 	physical          bool
+	cdLost            bool
 	home              string
 	steps             int
 	depth             int
@@ -433,7 +451,7 @@ func (k *walker) runScript(text string, st *state) {
 
 // script reads text as a script run by a child shell: nothing it does reaches the caller's state.
 func (k *walker) script(text string, st state) {
-	k.runScript(text, &st)
+	k.apart(func() { k.runScript(text, &st) })
 }
 
 func (k *walker) stmtList(list []*syntax.Stmt, st *state) {
@@ -462,12 +480,12 @@ func (k *walker) subs(node syntax.Node, st *state) {
 		case *syntax.CmdSubst:
 			inner := *st
 			inner.piped = false
-			k.stmtList(x.Stmts, &inner)
+			k.apart(func() { k.stmtList(x.Stmts, &inner) })
 			return false
 		case *syntax.ProcSubst:
 			inner := *st
 			inner.piped = false
-			k.stmtList(x.Stmts, &inner)
+			k.apart(func() { k.stmtList(x.Stmts, &inner) })
 			return false
 		case *syntax.ParamExp:
 			k.expansionAssigns(x, st)
@@ -542,9 +560,14 @@ func (k *walker) expansionAssigns(x *syntax.ParamExp, st *state) {
 // stmt reads one statement, updating st as the shell would; it reports a command that cannot fail.
 func (k *walker) stmt(s *syntax.Stmt, st *state) bool {
 	k.tick()
+	k.a.confirmDiscard()
+	if k.discardsLine(s) {
+		pre := *st
+		k.a.discardPending = &pre
+	}
 	if s.Background || s.Coprocess {
 		inner := *st
-		k.inner(s, &inner)
+		k.apart(func() { k.inner(s, &inner) })
 		return false
 	}
 	return k.inner(s, st)
@@ -560,8 +583,13 @@ func (k *walker) inner(s *syntax.Stmt, st *state) bool {
 	if s.Cmd == nil {
 		return !redirectsMayFail(s)
 	}
+	pre := *st
 	sure := k.command(s, st)
-	return sure && !s.Negated && !redirectsMayFail(s)
+	if redirectsMayFail(s) {
+		*st = merge(pre, *st)
+		return false
+	}
+	return sure && !s.Negated
 }
 
 func (k *walker) command(s *syntax.Stmt, st *state) bool {
@@ -577,7 +605,7 @@ func (k *walker) command(s *syntax.Stmt, st *state) bool {
 		return k.declCannotFail(c)
 	case *syntax.Subshell:
 		inner := *st
-		k.stmtList(c.Stmts, &inner)
+		k.apart(func() { k.stmtList(c.Stmts, &inner) })
 	case *syntax.Block:
 		k.stmtList(c.Stmts, st)
 	case *syntax.BinaryCmd:
@@ -602,7 +630,7 @@ func (k *walker) command(s *syntax.Stmt, st *state) bool {
 			k.subs(c.Name, st)
 		}
 		inner := *st
-		k.stmt(c.Stmt, &inner)
+		k.apart(func() { k.stmt(c.Stmt, &inner) })
 	case *syntax.TestDecl:
 		inner := *st
 		k.stmt(c.Body, &inner)
@@ -621,12 +649,103 @@ func (k *walker) binary(b *syntax.BinaryCmd, st *state) bool {
 		return sure
 	default:
 		left := *st
-		k.stmt(b.X, &left)
 		right := *st
 		right.piped = true
-		k.stmt(b.Y, &right)
+		k.apart(func() {
+			k.stmt(b.X, &left)
+			k.stmt(b.Y, &right)
+		})
 		return false
 	}
+}
+
+// apart reads statements that run in a child process: one of them that discards its line discards the
+// child's, and the statement the child belongs to stays the one that may discard the caller's.
+func (k *walker) apart(read func()) {
+	kept, pending, left := len(k.a.discards), k.a.discardPending, len(k.a.leaves)
+	k.a.discardPending = nil
+	read()
+	k.a.discards, k.a.discardPending, k.a.leaves = k.a.discards[:kept], pending, k.a.leaves[:left]
+}
+
+// noteLeave records a return, break or continue where it runs: what follows it in the body it leaves may
+// not run, so the end of that body is merged with the state here (see endLoopLeaves and endFuncLeaves).
+func (k *walker) noteLeave(name string, args []string, st *state) {
+	levels := 1
+	switch name {
+	case "return":
+		levels = leavesFunction
+	case "break", "continue":
+		if len(args) > 0 && args[0] != "1" {
+			levels = leavesFunction
+		}
+	default:
+		return
+	}
+	k.a.leaves = append(k.a.leaves, leave{st: *st, levels: levels, next: name == "continue"})
+}
+
+// endLoopLeaves ends a loop: a break or continue in it (the leaves recorded after kept) may have left the
+// body before its last statements ran, so the state after the loop is merged with the state at each. One
+// that leaves more than the loop stays for the loop around it.
+func (a *analysis) endLoopLeaves(st *state, kept int) {
+	var outer []leave
+	for _, l := range a.leaves[kept:] {
+		*st = merge(*st, l.st)
+		if l.levels > 1 {
+			outer = append(outer, leave{st: l.st, levels: l.levels - 1, next: l.next})
+		}
+	}
+	a.leaves = a.leaves[:kept]
+	a.leaves = append(a.leaves, outer...)
+}
+
+// nextIteration is the state the next iteration of a loop starts from: from, merged with the state at each
+// continue the walk met in its body (the leaves recorded after kept), which jumps over the end of the body.
+func (a *analysis) nextIteration(from state, kept int) state {
+	for _, l := range a.leaves[kept:] {
+		if l.next {
+			from = merge(from, l.st)
+		}
+	}
+	return from
+}
+
+// endFuncLeaves ends a function body: a return, break or continue in it may have left before its last
+// statements ran, so the state after it is merged with the state at each.
+func (a *analysis) endFuncLeaves(st *state, kept int) {
+	for _, l := range a.leaves[kept:] {
+		*st = merge(*st, l.st)
+	}
+	a.leaves = a.leaves[:kept]
+}
+
+// confirmDiscard keeps the state a statement that may discard the rest of its line started from, once
+// another statement follows it on that line: a statement that ends the line has nothing to discard.
+func (a *analysis) confirmDiscard() {
+	if a.discardPending == nil {
+		return
+	}
+	if last := len(a.discards) - 1; last < 0 || a.discards[last] != *a.discardPending {
+		a.discards = append(a.discards, *a.discardPending)
+	}
+	a.discardPending = nil
+}
+
+// mayHaveDiscarded is true while a statement of the current command line may have made bash abandon the rest
+// of the line, the one being read included: what it assigns or defines may never have happened.
+func (a *analysis) mayHaveDiscarded() bool {
+	return a.discardPending != nil || len(a.discards) > 0
+}
+
+// endLine ends a command line: what a statement after one that may discard the rest of the line did to
+// st may not have happened, so st is merged with the state each such statement started from.
+func (a *analysis) endLine(st *state) {
+	a.discardPending = nil
+	for _, before := range a.discards {
+		*st = merge(*st, before)
+	}
+	a.discards = nil
 }
 
 // operand is a side of && or ||: the state if everything ran, the state after the operand ran or
@@ -680,6 +799,7 @@ func (k *walker) ifClause(c *syntax.IfClause, st *state) {
 }
 
 func (k *walker) whileClause(c *syntax.WhileClause, st *state) {
+	kept := len(k.a.leaves)
 	start := *st
 	pass := func(from state) (afterCond, afterBody state) {
 		cond := from
@@ -689,8 +809,9 @@ func (k *walker) whileClause(c *syntax.WhileClause, st *state) {
 		return cond, body
 	}
 	c1, b1 := pass(start)
-	c2, _ := pass(merge(start, b1))
+	c2, _ := pass(k.a.nextIteration(merge(start, b1), kept))
 	*st = merge(c1, c2)
+	k.a.endLoopLeaves(st, kept)
 }
 
 func (k *walker) forClause(c *syntax.ForClause, st *state) {
@@ -708,13 +829,15 @@ func (k *walker) forClause(c *syntax.ForClause, st *state) {
 	if loop, ok := c.Loop.(*syntax.WordIter); ok && loop.Name != nil && shellStringVars[loop.Name.Value] {
 		k.shellVar(loop.Name.Value, k.a.addDyn("$FOR"), st, &envFx{})
 	}
+	kept := len(k.a.leaves)
 	start := *st
 	body := start
 	k.stmtList(c.Do, &body)
-	again := merge(start, body)
+	again := k.a.nextIteration(merge(start, body), kept)
 	second := again
 	k.stmtList(c.Do, &second)
 	*st = merge(again, second)
+	k.a.endLoopLeaves(st, kept)
 }
 
 func (k *walker) caseClause(c *syntax.CaseClause, st *state) {
@@ -741,11 +864,21 @@ func (k *walker) funcDecl(c *syntax.FuncDecl, st *state) {
 	case "cd", "pushd", "popd", "unset", "eval", "exec", "command", "builtin", "env", "source", ".", "export", "declare", "typeset":
 		giveUp("a function named %s hides the command the hook reads", name)
 	}
-	k.a.funcs[name] = funcDef{body: c.Body, src: k.src}
+	k.a.shadowNames[name] = true
+	top := k.a.topStmt
+	unconditional := k.root && top != nil && top.Cmd == syntax.Command(c) && !top.Background && !top.Coprocess && !top.Negated
+	def := funcDef{body: c.Body, src: k.src, maybe: k.a.mayHaveDiscarded() || !unconditional || k.a.readonlyMention}
+	if def.maybe {
+		k.a.funcs[name] = appendDef(k.a.funcs[name], def)
+	} else {
+		k.a.funcs[name] = []funcDef{def}
+	}
 	inner := *st
+	kept, left := len(k.a.discards), len(k.a.leaves)
 	k.a.inFunc++
 	k.stmt(c.Body, &inner)
 	k.a.inFunc--
+	k.a.discards, k.a.discardPending, k.a.leaves = k.a.discards[:kept], nil, k.a.leaves[:left]
 	k.rerunTraps(st)
 }
 
@@ -754,14 +887,41 @@ func (k *walker) funcDecl(c *syntax.FuncDecl, st *state) {
 // set itself; that can refuse a later push the assignment never reached. A prefix assignment of GH_REPO is
 // not applied, since the function table cannot tell which definition the shell runs: beside a push or a pull
 // request anywhere in the command the call is refused, elsewhere the function is read with the GH_REPO the shell had.
-func (k *walker) callFuncWith(def funcDef, env *envFx, st *state) {
+func (k *walker) callFuncWith(defs []funcDef, env *envFx, st *state) {
 	if env.ghRepoSet && k.mentionsPushOrPR() {
 		giveUp("a prefix assignment of GH_REPO before a function call")
 	}
 	folded := *env
 	folded.ghRepoSet = false
 	fold(&folded, st)
-	k.callFunc(def, st)
+	pre := *st
+	var after state
+	maybe := false
+	for index, def := range defs {
+		run := pre
+		k.callFunc(def, &run)
+		if index == 0 {
+			after = run
+		} else {
+			after = merge(after, run)
+		}
+		maybe = maybe || def.maybe
+	}
+	if maybe {
+		after = merge(pre, after)
+	}
+	*st = after
+}
+
+// appendDef adds a definition that may not have run to the ones a function name already has, unless it is
+// one of them: a loop reads its body twice.
+func appendDef(defs []funcDef, def funcDef) []funcDef {
+	for _, known := range defs {
+		if known.body == def.body && known.src == def.src {
+			return defs
+		}
+	}
+	return append(defs, def)
 }
 
 func (k *walker) callFunc(def funcDef, st *state) {
@@ -771,9 +931,11 @@ func (k *walker) callFunc(def funcDef, st *state) {
 		giveUp("shell functions nested too deeply")
 	}
 	nk := k.nested(def.src)
+	left := len(k.a.leaves)
 	k.a.inFunc++
 	nk.stmt(def.body, st)
 	k.a.inFunc--
+	k.a.endFuncLeaves(st, left)
 }
 
 const claudeCode = "CLAUDECODE"
@@ -1037,7 +1199,55 @@ func (k *walker) call(c *syntax.CallExpr, s *syntax.Stmt, st *state) bool {
 		}
 	}
 	k.a.quotedWord = !plainLiteral(c.Args[head])
-	return k.simple(words, quoted, env, st, s)
+	pre := *st
+	sure := k.simple(words, quoted, env, st, s)
+	if callExpansionMayFail(c) {
+		*st = merge(pre, *st)
+		return false
+	}
+	return sure && !callGlobMayFail(c)
+}
+
+// callGlobMayFail is true for a call with an unquoted word that may expand to a glob pattern: a glob
+// character, or a parameter or command substitution whose text may hold one. With failglob set a pattern
+// that matches nothing fails the call, and the guard does not read how that option was switched on.
+func callGlobMayFail(c *syntax.CallExpr) bool {
+	for _, w := range c.Args {
+		if wordGlobMayFail(w) {
+			return true
+		}
+	}
+	return false
+}
+
+// wordGlobMayFail is true for an unquoted word that may expand to a glob pattern (see callGlobMayFail).
+func wordGlobMayFail(w *syntax.Word) bool {
+	if globbed(w) {
+		return true
+	}
+	for _, part := range w.Parts {
+		switch part.(type) {
+		case *syntax.ParamExp, *syntax.CmdSubst:
+			return true
+		}
+	}
+	return false
+}
+
+// callExpansionMayFail is true for a call whose words or prefix assignments hold an expansion bash may
+// reject (see expansionMayFail): the call is not run and fails, whichever builtin it names.
+func callExpansionMayFail(c *syntax.CallExpr) bool {
+	for _, as := range c.Assigns {
+		if expansionMayFail(as) {
+			return true
+		}
+	}
+	for _, w := range c.Args {
+		if expansionMayFail(w) {
+			return true
+		}
+	}
+	return false
 }
 
 // globReadBuiltins are the builtins whose options and names the guard reads: an unquoted glob in their
