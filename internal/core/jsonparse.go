@@ -216,10 +216,8 @@ func (j *jsonReader) readString(build bool) string {
 
 func (j *jsonReader) readNumber() string {
 	var buf []byte
-	take := func() byte {
-		b := j.next()
-		buf = append(buf, b)
-		return b
+	take := func() {
+		buf = append(buf, j.next())
 	}
 	digits := func() {
 		for {
