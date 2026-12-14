@@ -23,9 +23,11 @@ type touchedFile struct {
 	paths []string
 }
 
-// noteFilesystemChange notes the operands of a command that changes files. An operand built at run time, a
-// glob, one the guard cannot place (a relative path in a directory it does not know) or one past maxTouched
-// may be any file, and every directory after it is unknown.
+// noteFilesystemChange notes the operands of a command that changes files, the value of a long option given
+// with `=` (`--target-directory=D`, which `mv` and `ln` take under any abbreviation) and the rest of a short
+// option word after its first `t` (`-tD`, `-sftD`). An operand built at run time, a glob, one the guard cannot
+// place (a relative path in a directory it does not know) or one past maxTouched may be any file, and every
+// directory after it is unknown.
 func (k *walker) noteFilesystemChange(words []string, st *state) {
 	index := wrappedAt(words)
 	if index >= len(words) || !fsChangers[baseName(words[index])] {
@@ -36,7 +38,14 @@ func (k *walker) noteFilesystemChange(words []string, st *state) {
 		switch {
 		case options && word == "--":
 			options = false
+		case options && strings.HasPrefix(word, "--"):
+			if _, value, ok := strings.Cut(word, "="); ok {
+				k.touch(value, st)
+			}
 		case options && len(word) > 1 && strings.HasPrefix(word, "-"):
+			if _, value, ok := strings.Cut(word, "t"); ok && value != "" {
+				k.touch(value, st)
+			}
 		default:
 			k.touch(word, st)
 		}
@@ -86,8 +95,7 @@ func pathVariants(path string) []string {
 
 // touches is true when a file an earlier command changed may be a directory one of paths names, or hold it,
 // or be the `.git` of it: the cd or the git -C to it is then not read as reaching what it reaches now.
-func (k *walker) touches(paths ...string) bool {
-	a := k.a
+func (a *analysis) touches(paths ...string) bool {
 	if a.touchedAny {
 		return true
 	}

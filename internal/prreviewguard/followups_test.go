@@ -133,22 +133,57 @@ func TestAFilesystemChangeBeforeACdLeavesTheDirectoryUnknown(t *testing.T) {
 		"rm of a glob":                                  "rm -rf *.log; cd @reviewed@\ngh pr create --fill",
 		"mv by a relative path, cd to it":               "cd @tmp@; mv reviewed reviewed.x; cd reviewed\ngh pr create --fill",
 		"mv by a relative path, cd by an absolute path": "cd @tmp@; mv reviewed reviewed.x; cd @reviewed@\ngh pr create --fill",
+		"mv --target-directory=":                        "ln -s @unreviewed@ @tmp@/rlnk; mv --target-directory=@other@ @tmp@/rlnk; cd @other@/rlnk\ngh pr create --fill",
+		"mv --target-dir=, an abbreviation":             "ln -s @unreviewed@ @tmp@/rlnk; mv --target-dir=@other@ @tmp@/rlnk; cd @other@/rlnk\ngh pr create --fill",
+		"mv -t with the directory glued":                "ln -s @unreviewed@ @tmp@/rlnk; mv -t@other@ @tmp@/rlnk; cd @other@/rlnk\ngh pr create --fill",
+		"mv -t with the directory apart":                "ln -s @unreviewed@ @tmp@/rlnk; mv -t @other@ @tmp@/rlnk; cd @other@/rlnk\ngh pr create --fill",
+		"ln -sf --target-directory=":                    "ln -sf --target-directory=@other@ @tmp@/rlnk; cd @other@/rlnk\ngh pr create --fill",
+		"ln -sft with the directory glued":              "ln -sft@other@ @tmp@/rlnk; cd @other@/rlnk\ngh pr create --fill",
+		"mv --target-directory= a run-time word":        "mv --target-directory=$X @tmp@/rlnk; cd @reviewed@\ngh pr create --fill",
 	}, "@unreviewed@", refused, "cannot determine")
 	runCases(t, fx, map[string]string{
 		"git -C after ln over a link": "ln -sfn @unreviewed@ @other@/flnk; HOME=@tmp@ git -C @other@/flnk push origin feat",
 		"git -C after mv of the repo": "mv @foreign@ @foreign@.x; HOME=@tmp@ git -C @foreign@ push origin feat",
 	}, "@plain@", refused, "cannot determine")
 	runCases(t, fx, map[string]string{
-		"rm of a file":                       "rm -f x; cd @reviewed@\ngh pr create --fill",
-		"rm of a directory inside the clone": "rm -rf @reviewed@/build; cd @reviewed@\ngh pr create --fill",
-		"rm of a directory beside it":        "rm -rf @tmp@/other_thing; cd @reviewed@\ngh pr create --fill",
-		"mkdir":                              "mkdir -p @tmp@/new; cd @reviewed@\ngh pr create --fill",
-		"a word that is only text":           "echo mv @reviewed@ x; cd @reviewed@\ngh pr create --fill",
+		"rm of a file":                        "rm -f x; cd @reviewed@\ngh pr create --fill",
+		"rm of a directory inside the clone":  "rm -rf @reviewed@/build; cd @reviewed@\ngh pr create --fill",
+		"rm of a directory beside it":         "rm -rf @tmp@/other_thing; cd @reviewed@\ngh pr create --fill",
+		"mkdir":                               "mkdir -p @tmp@/new; cd @reviewed@\ngh pr create --fill",
+		"mv --suffix=":                        "mv --suffix=.bak x y; cd @reviewed@\ngh pr create --fill",
+		"mv -t into an unrelated directory":   "mv -t@tmp@/other_thing x; cd @reviewed@\ngh pr create --fill",
+		"ln -sft into an unrelated directory": "ln -sft@tmp@/other_thing @tmp@/y; cd @reviewed@\ngh pr create --fill",
+		"a word that is only text":            "echo mv @reviewed@ x; cd @reviewed@\ngh pr create --fill",
 	}, "@unreviewed@", allowed, "")
 	runCases(t, fx, map[string]string{
 		"git -C through a link nothing changed": "HOME=@tmp@ git -C @other@/flnk push origin feat",
 		"git -C after an unrelated rm":          "rm -f x; HOME=@tmp@ git -C @other@/flnk push origin feat",
 	}, "@plain@", allowed, "")
+}
+
+// A command that replaces the .git of the directory a pull request or a push runs in, or the directory, or one
+// above it, leaves that directory unknown even with no cd or git -C after it.
+func TestAFilesystemChangeUnderTheDirectoryACallRunsInLeavesItUnknown(t *testing.T) {
+	fx := bypassFixture(t)
+	runCases(t, fx, map[string]string{
+		"rm and ln of the .git":              "rm -rf .git; ln -s @unreviewed@/.git .git\ngh pr create --fill",
+		"mv and ln of the .git":              "mv .git .git.x; ln -s @unreviewed@/.git .git\ngh pr create --fill",
+		"rm and ln of the .git after a cd":   "cd @reviewed@; rm -rf .git; ln -s @unreviewed@/.git .git\ngh pr create --fill",
+		"rm and ln of the .git by its path":  "rm -rf @reviewed@/.git; ln -s @unreviewed@/.git @reviewed@/.git\ngh pr create --fill",
+		"ln -sfn over the .git":              "ln -sfn @unreviewed@/.git .git\ngh pr create --fill",
+		"chmod of the directory":             "chmod 000 .\ngh pr create --fill",
+		"mv of the directory":                "mv @reviewed@ @reviewed@.x\ngh pr create --fill",
+		"rm of a directory above it":         "rm -rf @tmp@\ngh pr create --fill",
+		"rm of a run-time word":              "rm -rf $X\ngh pr create --fill",
+		"a replaced .git, a call in a group": "rm -rf .git; ln -s @unreviewed@/.git .git; { gh pr create --fill; }",
+	}, "@reviewed@", refused, "cannot determine")
+	runCases(t, fx, map[string]string{
+		"rm of a directory inside the clone": "rm -rf build\ngh pr create --fill",
+		"rm of a file":                       "rm -f x\ngh pr create --fill",
+		"rm of a directory beside it":        "rm -rf @tmp@/other_thing\ngh pr create --fill",
+		"mv of a file inside the clone":      "mv a b\ngh pr create --fill",
+		"chmod of a file":                    "chmod +x run.sh\ngh pr create --fill",
+	}, "@reviewed@", allowed, "")
 }
 
 // A body that the first walk of a loop wrote to, a function or an alias it defines, or a change of

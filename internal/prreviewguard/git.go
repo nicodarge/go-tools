@@ -131,7 +131,7 @@ func (k *walker) gitHit(args []string, st *state, env *envFx) (h *hit, cwd strin
 			ok := cwdKnown && !hasDyn(value) && value != ""
 			if ok {
 				moved, ok = physicalPath(cwd, k.expandUser(value))
-				ok = ok && !k.touches(joinPath(cwd, k.expandUser(value)), moved)
+				ok = ok && !k.a.touches(joinPath(cwd, k.expandUser(value)), moved)
 			}
 			if ok {
 				cwd = moved

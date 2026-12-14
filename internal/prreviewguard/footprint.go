@@ -14,7 +14,8 @@ import (
 // the first one exactly, and is skipped. What a body writes is its footprint on the analysis: the fields
 // that a walk changes and a walk reads. A field a walk changes and no walk reads is not in it (the calls
 // to judge, the caches, the markers of words built at run time, the counters of the limits), and neither
-// is a field that is only set before the walk starts.
+// is a field that is only set before the walk starts. TestEveryAnalysisFieldIsClassified lists each field of
+// the analysis as in the footprint or out of it, so a new field has to be placed in one.
 
 const (
 	fnvOffset = 14695981039346656037
@@ -39,8 +40,8 @@ func mix(h uint64, parts ...string) uint64 {
 // summaries are equal when the analysis has not changed between them.
 type footprint struct {
 	hashes [7]uint64
-	sizes  [16]int
-	flags  [14]bool
+	sizes  [17]int
+	flags  [15]bool
 	hidden string
 }
 
@@ -71,11 +72,13 @@ func (a *analysis) footprint() footprint {
 			f.hashes[6] += mix(fnvOffset, name, strings.Join(pair.keys, "\x00"), "\x01", strings.Join(pair.values, "\x00"))
 		}
 	}
-	f.sizes = [16]int{len(a.shadowNames), len(a.traps), len(a.trapSeen), len(a.writes), len(a.links), len(a.runs),
+	// [...] makes the compiler refuse a list that is not as long as the array it fills
+	f.sizes = [...]int{len(a.shadowNames), len(a.traps), len(a.trapSeen), len(a.writes), len(a.links), len(a.runs),
 		a.generation, len(a.uses), len(a.writeKeys), len(a.runKeys), len(a.globText), len(a.oneWord), len(a.subscripted),
-		a.subscriptBytes, len(a.judged), len(a.touched)}
-	f.flags = [14]bool{a.aliasUnread, a.aliasDead, a.aliasOff, a.trapMentioned, a.trapUnread, a.physical, a.cdLost,
-		a.configExpanded, a.usesOverflow, a.writesOverflow, a.runsOverflow, a.touchedAny, a.rerunning, a.inTrap}
+		a.subscriptBytes, len(a.judged), len(a.touched), len(a.discards)}
+	f.flags = [...]bool{a.aliasUnread, a.aliasDead, a.aliasOff, a.trapMentioned, a.trapUnread, a.physical, a.cdLost,
+		a.configExpanded, a.usesOverflow, a.writesOverflow, a.runsOverflow, a.touchedAny, a.rerunning, a.inTrap,
+		a.discardPending != nil}
 	f.hidden = a.hiddenReason
 	return f
 }

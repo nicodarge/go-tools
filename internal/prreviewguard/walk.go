@@ -212,6 +212,9 @@ func entryKey(h *hit, cwd string, known bool) string {
 }
 
 func (a *analysis) add(h *hit, cwd string, known bool) {
+	if known && a.touches(cwd, joinPath(cwd, ".git")) {
+		known = false
+	}
 	key := entryKey(h, cwd, known)
 	if a.keys[key] {
 		return
@@ -813,6 +816,7 @@ func (k *walker) whileClause(c *syntax.WhileClause, st *state) {
 	}
 	c1, b1 := pass(start)
 	again := k.a.nextIteration(merge(start, b1), kept)
+	// a skipped second pass leaves c2 == c1, so the result is merge(c1, c1)
 	c2 := c1
 	if again != start || k.a.footprint() != before {
 		c2, _ = pass(again)

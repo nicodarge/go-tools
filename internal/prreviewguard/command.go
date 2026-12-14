@@ -109,7 +109,7 @@ options:
 	}
 	switch {
 	case len(rest) == 0:
-		st.cwd, st.cwdKnown = k.a.home, k.a.home != "" && !k.touches(k.a.home)
+		st.cwd, st.cwdKnown = k.a.home, k.a.home != "" && !k.a.touches(k.a.home)
 		if !st.cwdKnown {
 			st.cwd = ""
 		}
@@ -142,7 +142,7 @@ options:
 			st.cwd, st.cwdKnown = "", false
 			return false
 		}
-		if isDir(target) && !k.touches(target) {
+		if isDir(target) && !k.a.touches(target) {
 			st.cwd, st.cwdKnown = target, true
 		} else {
 			st.cwd, st.cwdKnown = "", false
