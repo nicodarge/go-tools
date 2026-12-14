@@ -25,7 +25,7 @@ var outOfFootprint = map[string]string{
 	"dyn": "markers", "ansi": "markers", "ansiCut": "markers", "braced": "markers", "globRunes": "markers",
 	"vanishing": "markers",
 	"entries":   "output", "keys": "cache",
-	"expanding": "scoped", "prCreateMentioned": "scoped", "inFunc": "scoped", "origin": "scoped", "depth": "scoped",
+	"expanding": "scoped", "prCreateMentioned": "scoped", "inFunc": "scoped", "ghRepoLocal": "scoped", "origin": "scoped", "depth": "scoped",
 	"prose": "scoped", "dataBody": "scoped", "storedBody": "scoped", "visiting": "scoped",
 	"leaves": "transient", "quotedWord": "transient",
 	"seq": "counter", "steps": "counter",

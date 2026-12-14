@@ -41,9 +41,12 @@ type state struct {
 	// ghRepoAmbiguous is true when the paths to here disagree on GH_REPO: set on some and not on others,
 	// or set to different values.
 	ghRepoAmbiguous bool
-	piped           bool
-	hidden          string
-	cdLost          bool
+	// ghRepoReadonly is true when GH_REPO was made readonly on a path to here: a later write fails and
+	// leaves the old value.
+	ghRepoReadonly bool
+	piped          bool
+	hidden         string
+	cdLost         bool
 }
 
 func merge(a, b state) state {
@@ -63,6 +66,7 @@ func merge(a, b state) state {
 	out.cdLost = a.cdLost || b.cdLost
 	out.ghRepoAmbiguous = a.ghRepoAmbiguous || b.ghRepoAmbiguous || a.ghRepoSet != b.ghRepoSet ||
 		(a.ghRepoSet && a.ghRepo != b.ghRepo)
+	out.ghRepoReadonly = a.ghRepoReadonly || b.ghRepoReadonly
 	if !a.ghRepoSet && b.ghRepoSet {
 		out.ghRepo = b.ghRepo
 	}
@@ -131,6 +135,7 @@ type analysis struct {
 	quotedWord        bool
 	readonlyMention   bool
 	inFunc            int
+	ghRepoLocal       bool
 	wholeMention      bool
 	scriptsOpens      bool
 	scriptsBypass     bool
@@ -953,7 +958,13 @@ func (k *walker) callFunc(def funcDef, st *state) {
 	nk := k.nested(def.src)
 	left := len(k.a.leaves)
 	k.a.inFunc++
+	declared := k.a.ghRepoLocal
+	k.a.ghRepoLocal = false
 	nk.stmt(def.body, st)
+	if k.a.ghRepoLocal {
+		st.ghRepoAmbiguous = true
+	}
+	k.a.ghRepoLocal = declared
 	k.a.inFunc--
 	k.a.endFuncLeaves(st, left)
 }
@@ -1049,7 +1060,7 @@ func fold(e *envFx, st *state) {
 	st.cmdVar = st.cmdVar || e.cmdVar
 	if e.ghRepoSet {
 		switch {
-		case e.ghRepoAppend && (st.ghRepoSet || st.ghRepoAmbiguous):
+		case st.ghRepoReadonly || (e.ghRepoAppend && (st.ghRepoSet || st.ghRepoAmbiguous)):
 			st.ghRepoSet, st.ghRepoAmbiguous = true, true
 		default:
 			st.ghRepo, st.ghRepoSet, st.ghRepoAmbiguous = e.ghRepo, true, hasDyn(e.ghRepo)
@@ -1202,7 +1213,39 @@ func (k *walker) decl(c *syntax.DeclClause, st *state) {
 	fold(scoped, st)
 	if declaresLocal(c.Variant.Value, words, k.a.inFunc > 0) {
 		st.ghRepoAmbiguous = true
+		k.a.ghRepoLocal = true
 	}
+	if makesReadonly(c.Variant.Value, words) && declaresName(words, false) {
+		st.ghRepoReadonly = true
+	}
+}
+
+// declaresName is true when a word of a declaration names GH_REPO, or with runTime a name built at run time.
+func declaresName(words []string, runTime bool) bool {
+	for _, w := range words {
+		if strings.HasPrefix(w, "-") || strings.HasPrefix(w, "+") {
+			continue
+		}
+		if name := w[:strings.IndexAny(w+"=", "=+[")]; name == ghRepoName || (runTime && hasDyn(name)) {
+			return true
+		}
+	}
+	return false
+}
+
+// makesReadonly is true for a declaration that makes its names readonly: `readonly`, or an -r option.
+func makesReadonly(variant string, words []string) bool {
+	switch variant {
+	case "readonly":
+		return true
+	case "declare", "typeset", "local":
+		for _, w := range words {
+			if !hasDyn(w) && strings.HasPrefix(w, "-") && !strings.HasPrefix(w, "--") && strings.Contains(w, "r") {
+				return true
+			}
+		}
+	}
+	return false
 }
 
 // declaresLocal is true for a declaration that gives GH_REPO, or a name built at run time, a scope of its own:
@@ -1223,15 +1266,7 @@ func declaresLocal(variant string, words []string, inFunc bool) bool {
 	default:
 		return false
 	}
-	for _, w := range words {
-		if strings.HasPrefix(w, "-") || strings.HasPrefix(w, "+") {
-			continue
-		}
-		if w[:strings.IndexAny(w+"=", "=+[")] == ghRepoName || hasDyn(w) {
-			return true
-		}
-	}
-	return false
+	return declaresName(words, true)
 }
 
 // markdownBullet is true for a line of the here-document body of a command that takes it as data that

@@ -906,6 +906,9 @@ func carryBack(before, inner state, st *state) {
 	if inner.ghRepo != before.ghRepo || inner.ghRepoSet != before.ghRepoSet || inner.ghRepoAmbiguous != before.ghRepoAmbiguous {
 		st.ghRepo, st.ghRepoSet, st.ghRepoAmbiguous = inner.ghRepo, inner.ghRepoSet, inner.ghRepoAmbiguous
 	}
+	if inner.ghRepoReadonly != before.ghRepoReadonly {
+		st.ghRepoReadonly = inner.ghRepoReadonly
+	}
 }
 
 // stdinLike is true for a shell script argument that names the shell's own standard input.

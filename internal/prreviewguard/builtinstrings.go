@@ -530,6 +530,7 @@ func carry(st *state, before, after state) {
 	if after.ghRepo != before.ghRepo || after.ghRepoSet != before.ghRepoSet || after.ghRepoAmbiguous != before.ghRepoAmbiguous {
 		changed.ghRepo, changed.ghRepoSet, changed.ghRepoAmbiguous = after.ghRepo, after.ghRepoSet, after.ghRepoAmbiguous
 	}
+	changed.ghRepoReadonly = st.ghRepoReadonly || (after.ghRepoReadonly && !before.ghRepoReadonly)
 	*st = merge(*st, changed)
 }
 
