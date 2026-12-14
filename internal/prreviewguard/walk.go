@@ -38,12 +38,16 @@ type state struct {
 	cmdVar    bool
 	ghRepo    string
 	ghRepoSet bool
-	piped     bool
-	hidden    string
-	cdLost    bool
+	// ghRepoAmbiguous is true when the paths to here disagree on GH_REPO: set on some and not on others,
+	// or set to different values.
+	ghRepoAmbiguous bool
+	// ghRepoReadonly is true when GH_REPO was made readonly on a path to here: a later write fails and
+	// leaves the old value.
+	ghRepoReadonly bool
+	piped          bool
+	hidden         string
+	cdLost         bool
 }
-
-const ambiguousRepo = ""
 
 func merge(a, b state) state {
 	out := a
@@ -60,10 +64,10 @@ func merge(a, b state) state {
 	out.gitDir = a.gitDir || b.gitDir
 	out.cmdVar = a.cmdVar || b.cmdVar
 	out.cdLost = a.cdLost || b.cdLost
-	switch {
-	case a.ghRepoSet && b.ghRepoSet && a.ghRepo != b.ghRepo:
-		out.ghRepo = ambiguousRepo
-	case !a.ghRepoSet && b.ghRepoSet:
+	out.ghRepoAmbiguous = a.ghRepoAmbiguous || b.ghRepoAmbiguous || a.ghRepoSet != b.ghRepoSet ||
+		(a.ghRepoSet && a.ghRepo != b.ghRepo)
+	out.ghRepoReadonly = a.ghRepoReadonly || b.ghRepoReadonly
+	if !a.ghRepoSet && b.ghRepoSet {
 		out.ghRepo = b.ghRepo
 	}
 	out.ghRepoSet = a.ghRepoSet || b.ghRepoSet
@@ -131,6 +135,7 @@ type analysis struct {
 	quotedWord        bool
 	readonlyMention   bool
 	inFunc            int
+	ghRepoLocal       bool
 	wholeMention      bool
 	scriptsOpens      bool
 	scriptsBypass     bool
@@ -162,6 +167,8 @@ type analysis struct {
 	cdpath            bool
 	physical          bool
 	cdLost            bool
+	touched           []touchedFile
+	touchedAny        bool
 	home              string
 	steps             int
 	depth             int
@@ -205,11 +212,14 @@ type analysis struct {
 }
 
 func entryKey(h *hit, cwd string, known bool) string {
-	return fmt.Sprintf("%s|%q|%s|%s|%s|%v|%v|%s|%v|%v|%q|%v", h.action, h.argv, h.repo, h.head, h.target, h.headSet, h.api,
-		h.reason, h.envRepo, h.ours, cwd, known)
+	return fmt.Sprintf("%s|%q|%s|%s|%s|%v|%v|%s|%s|%v|%v|%q|%v", h.action, h.argv, h.repo, h.head, h.target, h.headSet, h.api,
+		h.reason, h.repoUnreadable, h.envRepo, h.ours, cwd, known)
 }
 
 func (a *analysis) add(h *hit, cwd string, known bool) {
+	if known && a.touches(cwd, joinPath(cwd, ".git")) {
+		known = false
+	}
 	key := entryKey(h, cwd, known)
 	if a.keys[key] {
 		return
@@ -545,6 +555,10 @@ func (k *walker) expansionAssigns(x *syntax.ParamExp, st *state) {
 	if x.Excl {
 		env.clear = true
 		env.cmdVar = true
+		env.ghRepoUnread = true
+	} else if x.Param.Value == ghRepoName && (st.ghRepoSet || st.ghRepoAmbiguous) {
+		// the default is assigned only when the variable is unset or empty
+		env.ghRepoUnread = true
 	} else {
 		value := k.word(x.Exp.Word)
 		env.note(x.Param.Value, value)
@@ -801,6 +815,7 @@ func (k *walker) ifClause(c *syntax.IfClause, st *state) {
 func (k *walker) whileClause(c *syntax.WhileClause, st *state) {
 	kept := len(k.a.leaves)
 	start := *st
+	before := k.a.footprint()
 	pass := func(from state) (afterCond, afterBody state) {
 		cond := from
 		k.stmtList(c.Cond, &cond)
@@ -809,7 +824,12 @@ func (k *walker) whileClause(c *syntax.WhileClause, st *state) {
 		return cond, body
 	}
 	c1, b1 := pass(start)
-	c2, _ := pass(k.a.nextIteration(merge(start, b1), kept))
+	again := k.a.nextIteration(merge(start, b1), kept)
+	// a skipped second pass leaves c2 == c1, so the result is merge(c1, c1)
+	c2 := c1
+	if again != start || k.a.footprint() != before {
+		c2, _ = pass(again)
+	}
 	*st = merge(c1, c2)
 	k.a.endLoopLeaves(st, kept)
 }
@@ -822,6 +842,7 @@ func (k *walker) forClause(c *syntax.ForClause, st *state) {
 	if loop, ok := c.Loop.(*syntax.WordIter); ok && loop.Name != nil {
 		st.clear = st.clear || loop.Name.Value == claudeCode
 		st.cmdVar = st.cmdVar || commandVars[loop.Name.Value]
+		ghRepoWritten(loop.Name.Value, st)
 	}
 	if loop, ok := c.Loop.(*syntax.WordIter); ok && loop.Name != nil {
 		k.homeUnseen(loop.Name.Value, st, nil)
@@ -831,11 +852,15 @@ func (k *walker) forClause(c *syntax.ForClause, st *state) {
 	}
 	kept := len(k.a.leaves)
 	start := *st
+	before := k.a.footprint()
 	body := start
 	k.stmtList(c.Do, &body)
 	again := k.a.nextIteration(merge(start, body), kept)
-	second := again
-	k.stmtList(c.Do, &second)
+	second := body
+	if again != start || k.a.footprint() != before {
+		second = again
+		k.stmtList(c.Do, &second)
+	}
 	*st = merge(again, second)
 	k.a.endLoopLeaves(st, kept)
 }
@@ -892,7 +917,7 @@ func (k *walker) callFuncWith(defs []funcDef, env *envFx, st *state) {
 		giveUp("a prefix assignment of GH_REPO before a function call")
 	}
 	folded := *env
-	folded.ghRepoSet = false
+	folded.ghRepoSet, folded.ghRepoAppend, folded.ghRepoUnread, folded.ghRepoUnset = false, false, false, false
 	fold(&folded, st)
 	pre := *st
 	var after state
@@ -933,7 +958,13 @@ func (k *walker) callFunc(def funcDef, st *state) {
 	nk := k.nested(def.src)
 	left := len(k.a.leaves)
 	k.a.inFunc++
+	declared := k.a.ghRepoLocal
+	k.a.ghRepoLocal = false
 	nk.stmt(def.body, st)
+	if k.a.ghRepoLocal {
+		st.ghRepoAmbiguous = true
+	}
+	k.a.ghRepoLocal = declared
 	k.a.inFunc--
 	k.a.endFuncLeaves(st, left)
 }
@@ -948,7 +979,13 @@ type envFx struct {
 	cmdVar    bool
 	ghRepo    string
 	ghRepoSet bool
-	hidden    string
+	// ghRepoAppend is true for GH_REPO+=, which adds to the value the shell holds, and ghRepoUnread for a
+	// write whose value the walk does not read: an element, an array, a name built at run time.
+	ghRepoAppend bool
+	ghRepoUnread bool
+	// ghRepoUnset is true for `env -u GH_REPO`, which removes the variable for the command it runs.
+	ghRepoUnset bool
+	hidden      string
 	// pairs are the NAME=value texts noted, kept for the commands that read a file named by a variable
 	pairs []string
 }
@@ -961,7 +998,7 @@ func (e *envFx) note(name, value string) {
 		if value == "" || hasDyn(value) {
 			e.clear = true
 		}
-	case name == "GH_REPO":
+	case name == ghRepoName:
 		e.ghRepo, e.ghRepoSet = value, true
 	case gitConfigEnv.MatchString(name):
 		e.gitCfg = true
@@ -976,6 +1013,30 @@ func (e *envFx) note(name, value string) {
 func (e *envFx) noteWord(word string) {
 	if name, value, ok := splitAssignment(word); ok {
 		e.note(name, value)
+		e.noteAppend(word)
+	}
+}
+
+// noteUnset notes a name `env -u` removes: GH_REPO, or a name built at run time that may be it.
+func (e *envFx) noteUnset(name string) {
+	if base, _, _ := strings.Cut(name, "["); base == ghRepoName || hasDyn(name) {
+		e.ghRepoUnset = true
+	}
+}
+
+// noteAppend notes that a `NAME+=value` word, which the shell takes as an assignment, appends to GH_REPO.
+func (e *envFx) noteAppend(word string) {
+	if name, _, ok := splitAssignment(word); ok && name == ghRepoName && strings.HasSuffix(assignment.FindString(word), "+=") {
+		e.ghRepoAppend = true
+	}
+}
+
+// noteAssign notes an assignment the parser split into a name and a value.
+func (e *envFx) noteAssign(as *syntax.Assign, value string) {
+	e.note(as.Name.Value, value)
+	if as.Name.Value == ghRepoName {
+		e.ghRepoAppend = e.ghRepoAppend || as.Append
+		e.ghRepoUnread = e.ghRepoUnread || as.Index != nil || as.Array != nil
 	}
 }
 
@@ -998,7 +1059,25 @@ func fold(e *envFx, st *state) {
 	st.gitDir = st.gitDir || e.gitDir
 	st.cmdVar = st.cmdVar || e.cmdVar
 	if e.ghRepoSet {
-		st.ghRepo, st.ghRepoSet = e.ghRepo, true
+		switch {
+		case st.ghRepoReadonly || (e.ghRepoAppend && (st.ghRepoSet || st.ghRepoAmbiguous)):
+			st.ghRepoSet, st.ghRepoAmbiguous = true, true
+		default:
+			st.ghRepo, st.ghRepoSet, st.ghRepoAmbiguous = e.ghRepo, true, hasDyn(e.ghRepo)
+		}
+	}
+	if e.ghRepoUnread || (e.ghRepoUnset && (st.ghRepoSet || st.ghRepoAmbiguous)) {
+		st.ghRepoAmbiguous = true
+	}
+}
+
+const ghRepoName = "GH_REPO"
+
+// ghRepoWritten notes a write by name whose value the walk does not read: to GH_REPO, to an element of it
+// or to a name built at run time, which may be GH_REPO.
+func ghRepoWritten(name string, st *state) {
+	if base, _, _ := strings.Cut(name, "["); base == ghRepoName || hasDyn(name) {
+		st.ghRepoAmbiguous = true
 	}
 }
 
@@ -1022,7 +1101,7 @@ func (k *walker) assignEnv(assigns []*syntax.Assign) *envFx {
 		if as.Value != nil && as.Array == nil {
 			value = k.word(as.Value)
 		}
-		e.note(as.Name.Value, value)
+		e.noteAssign(as, value)
 	}
 	return e
 }
@@ -1057,6 +1136,9 @@ func (k *walker) decl(c *syntax.DeclClause, st *state) {
 			}
 			if strings.IndexByte(word, '[') > 0 {
 				k.homeUnseen(word, st, scoped)
+				if base, _, _ := strings.Cut(word, "["); base == ghRepoName {
+					scoped.ghRepoUnread = true
+				}
 			}
 			if globbed(arg.Value) {
 				word = k.a.addDyn(k.slice(arg.Value))
@@ -1065,6 +1147,7 @@ func (k *walker) decl(c *syntax.DeclClause, st *state) {
 			if name, value, ok := splitAssignment(word); ok {
 				// the parser keeps a quoted `NAME=value` as a plain word, but the shell assigns it.
 				scoped.note(name, value)
+				scoped.noteAppend(word)
 				k.commandVar(name, value, st, scoped)
 				k.hiddenWord(word, st, scoped)
 				k.noteStartupFile(name, value, st, scoped)
@@ -1080,6 +1163,7 @@ func (k *walker) decl(c *syntax.DeclClause, st *state) {
 			if hasDyn(word) || (c.Variant.Value != "export" && c.Variant.Value != "readonly" && namerefFlag.MatchString(word)) {
 				scoped.cmdVar = true
 			}
+			scoped.ghRepoUnread = scoped.ghRepoUnread || hasDyn(word)
 			words = append(words, word)
 		case arg.Naked:
 			words = append(words, arg.Name.Value)
@@ -1088,7 +1172,7 @@ func (k *walker) decl(c *syntax.DeclClause, st *state) {
 			if arg.Value != nil {
 				value = k.word(arg.Value)
 			}
-			scoped.note(arg.Name.Value, value)
+			scoped.noteAssign(arg, value)
 			k.commandVar(arg.Name.Value, value, st, scoped)
 			k.hiddenAssign(arg.Name.Value, arg.Append, value, arg.Value, st, scoped)
 			k.noteStartupFile(arg.Name.Value, value, st, scoped)
@@ -1127,6 +1211,62 @@ func (k *walker) decl(c *syntax.DeclClause, st *state) {
 	}
 	fold(env, st)
 	fold(scoped, st)
+	if declaresLocal(c.Variant.Value, words, k.a.inFunc > 0) {
+		st.ghRepoAmbiguous = true
+		k.a.ghRepoLocal = true
+	}
+	if makesReadonly(c.Variant.Value, words) && declaresName(words, false) {
+		st.ghRepoReadonly = true
+	}
+}
+
+// declaresName is true when a word of a declaration names GH_REPO, or with runTime a name built at run time.
+func declaresName(words []string, runTime bool) bool {
+	for _, w := range words {
+		if strings.HasPrefix(w, "-") || strings.HasPrefix(w, "+") {
+			continue
+		}
+		if name := w[:strings.IndexAny(w+"=", "=+[")]; name == ghRepoName || (runTime && hasDyn(name)) {
+			return true
+		}
+	}
+	return false
+}
+
+// makesReadonly is true for a declaration that makes its names readonly: `readonly`, or an -r option.
+func makesReadonly(variant string, words []string) bool {
+	switch variant {
+	case "readonly":
+		return true
+	case "declare", "typeset", "local":
+		for _, w := range words {
+			if !hasDyn(w) && strings.HasPrefix(w, "-") && !strings.HasPrefix(w, "--") && strings.Contains(w, "r") {
+				return true
+			}
+		}
+	}
+	return false
+}
+
+// declaresLocal is true for a declaration that gives GH_REPO, or a name built at run time, a scope of its own:
+// `local`, which is no more global outside a function than in one, and `declare` or `typeset` in a function
+// without -g. The value it gives is not the one the shell holds after the function returns.
+func declaresLocal(variant string, words []string, inFunc bool) bool {
+	switch variant {
+	case "local":
+	case "declare", "typeset":
+		if !inFunc {
+			return false
+		}
+		for _, w := range words {
+			if !hasDyn(w) && strings.HasPrefix(w, "-") && !strings.HasPrefix(w, "--") && strings.Contains(w, "g") {
+				return false
+			}
+		}
+	default:
+		return false
+	}
+	return declaresName(words, true)
 }
 
 // markdownBullet is true for a line of the here-document body of a command that takes it as data that

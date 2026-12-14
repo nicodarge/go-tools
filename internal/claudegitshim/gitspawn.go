@@ -3,8 +3,9 @@ package claudegitshim
 import (
 	"fmt"
 	"regexp"
-	"slices"
 	"strings"
+
+	"github.com/nicodarge/go-tools/internal/gitargs"
 )
 
 // spawnEnv are the environment variables whose value git runs as a program or a shell command.
@@ -116,6 +117,12 @@ func (s *Shim) checkSpawners(gitPath string, cmd gitCmd) string {
 				return reason
 			}
 		}
+	case "instaweb":
+		for _, command := range optionValues("instaweb", cmd.rest, "httpd", 'd') {
+			if reason := shellBodyReason("git instaweb --httpd", command); reason != "" {
+				return reason
+			}
+		}
 	case "filter-branch", "difftool":
 		if reason := shellBodyReason("git "+cmd.sub, strings.Join(cmd.rest, " ")); reason != "" {
 			return reason
@@ -124,20 +131,8 @@ func (s *Shim) checkSpawners(gitPath string, cmd gitCmd) string {
 	return ""
 }
 
-// sendEmailCommandOptions are the options of git send-email whose value it runs: through a shell for the
-// commands (to, cc, header, sendmail), as a program for the mail server (--smtp-server takes a host or the path of a sendmail-like
-// program, the twin of sendemail.smtpServer).
-var sendEmailCommandOptions = []string{"to-cmd", "cc-cmd", "header-cmd", "sendmail-cmd", "smtp-server"}
-
-// sendEmailOtherOptions are the send-email options that a name which starts one of sendEmailCommandOptions
-// can equal: Getopt::Long takes the option a name spells in full over any it abbreviates.
-var sendEmailOtherOptions = []string{"to", "cc"}
-
-// sendEmailCommands are the values of the send-email options that name a command, with one or two dashes
-// as Getopt::Long reads them, in any letter case, glued or apart. A name of two characters or more that starts
-// one of them and is not another option counts as an abbreviation of it: send-email's own option table is
-// longer than sendEmailCommandOptions, so a name that is ambiguous there is read as a command here, which
-// only refuses more.
+// sendEmailCommands are the values of the send-email options that name a command (see
+// gitargs.IsMailCommandFlag), glued or apart.
 func sendEmailCommands(args []string) []string {
 	var values []string
 	for index := 0; index < len(args); index++ {
@@ -145,35 +140,17 @@ func sendEmailCommands(args []string) []string {
 		if arg == "--" {
 			break
 		}
-		if !strings.HasPrefix(arg, "-") {
+		if !gitargs.IsMailCommandFlag(arg) {
 			continue
 		}
-		name, value, glued := strings.Cut(strings.TrimPrefix(strings.TrimPrefix(arg, "-"), "-"), "=")
-		if !namesSendEmailCommand(name) {
-			continue
-		}
-		switch {
-		case glued:
+		if _, value, glued := strings.Cut(arg, "="); glued {
 			values = append(values, value)
-		case index+1 < len(args):
+		} else if index+1 < len(args) {
 			index++
 			values = append(values, args[index])
 		}
 	}
 	return values
-}
-
-func namesSendEmailCommand(name string) bool {
-	name = strings.ToLower(name)
-	if len(name) < 2 || slices.Contains(sendEmailOtherOptions, name) {
-		return false
-	}
-	for _, option := range sendEmailCommandOptions {
-		if strings.HasPrefix(option, name) {
-			return true
-		}
-	}
-	return false
 }
 
 // matchLong is the option of the subcommand a long option name stands for, spelled in full or as the one

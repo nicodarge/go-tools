@@ -375,6 +375,9 @@ func (k *walker) arithmeticWord(word string, st *state, names bool) {
 	if names {
 		for _, name := range arithmeticName.FindAllString(word, -1) {
 			k.homeUnseen(name, st, nil)
+			if name == ghRepoName {
+				st.ghRepoAmbiguous = true
+			}
 		}
 	}
 	marked := strings.Map(func(r rune) rune {
@@ -385,6 +388,7 @@ func (k *walker) arithmeticWord(word string, st *state, names bool) {
 	}, word)
 	if runTimeName.MatchString(marked) {
 		k.homeUnseen("HOME", st, nil)
+		st.ghRepoAmbiguous = true
 	}
 	if index := strings.IndexByte(word, '['); index >= 0 {
 		k.subscriptHome(word[index:], st, nil)
@@ -467,12 +471,18 @@ func (k *walker) runTimeWrite(node syntax.Node, st *state) {
 	}
 	text.WriteString(k.src[at:end])
 	if runTimeName.MatchString(text.String()) {
+		st.ghRepoAmbiguous = true
 		k.homeUnseen("HOME", st, nil)
 	}
 }
 
 // namesInArithmetic reads the names in a text an arithmetic evaluation reads (`let "HOME=1"`, `a[HOME=1]`).
 func (k *walker) namesInArithmetic(text string, st *state) {
+	if strings.Contains(text, ghRepoName) {
+		for _, name := range arithmeticName.FindAllString(text, -1) {
+			ghRepoWritten(name, st)
+		}
+	}
 	if !k.a.callMentioned || !strings.Contains(text, "HOME") {
 		return
 	}

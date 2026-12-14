@@ -527,9 +527,10 @@ func carry(st *state, before, after state) {
 	changed.gitCfg = st.gitCfg || (after.gitCfg && !before.gitCfg)
 	changed.gitAlias = st.gitAlias || (after.gitAlias && !before.gitAlias)
 	changed.gitDir = st.gitDir || (after.gitDir && !before.gitDir)
-	if after.ghRepo != before.ghRepo || after.ghRepoSet != before.ghRepoSet {
-		changed.ghRepo, changed.ghRepoSet = after.ghRepo, after.ghRepoSet
+	if after.ghRepo != before.ghRepo || after.ghRepoSet != before.ghRepoSet || after.ghRepoAmbiguous != before.ghRepoAmbiguous {
+		changed.ghRepo, changed.ghRepoSet, changed.ghRepoAmbiguous = after.ghRepo, after.ghRepoSet, after.ghRepoAmbiguous
 	}
+	changed.ghRepoReadonly = st.ghRepoReadonly || (after.ghRepoReadonly && !before.ghRepoReadonly)
 	*st = merge(*st, changed)
 }
 

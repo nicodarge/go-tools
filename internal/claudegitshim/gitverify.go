@@ -40,8 +40,12 @@ func shorts(none, required, optional string) map[byte]argKind {
 
 // gitSpecs are read from `git <subcommand> -h` and git-<subcommand>(1) of the git this shim was written
 // against. -n is --no-verify only in commit and am; in push it is --dry-run, in merge and rebase
-// --no-stat, in cherry-pick --no-commit.
+// --no-stat, in cherry-pick --no-commit. instaweb is here for the value of its --httpd, which it runs.
 var gitSpecs = map[string]subSpec{
+	"instaweb": {
+		long:  options("local start stop restart", "httpd port browser modules", ""),
+		short: shorts("l", "dpbm", ""),
+	},
 	"push": {
 		long: options("verbose quiet all branches mirror delete tags dry-run porcelain force force-if-includes thin "+
 			"set-upstream progress prune follow-tags atomic ipv4 ipv6 verify no-verify",
