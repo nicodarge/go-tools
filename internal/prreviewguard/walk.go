@@ -162,6 +162,8 @@ type analysis struct {
 	cdpath            bool
 	physical          bool
 	cdLost            bool
+	touched           []touchedFile
+	touchedAny        bool
 	home              string
 	steps             int
 	depth             int
@@ -801,6 +803,7 @@ func (k *walker) ifClause(c *syntax.IfClause, st *state) {
 func (k *walker) whileClause(c *syntax.WhileClause, st *state) {
 	kept := len(k.a.leaves)
 	start := *st
+	before := k.a.footprint()
 	pass := func(from state) (afterCond, afterBody state) {
 		cond := from
 		k.stmtList(c.Cond, &cond)
@@ -809,7 +812,11 @@ func (k *walker) whileClause(c *syntax.WhileClause, st *state) {
 		return cond, body
 	}
 	c1, b1 := pass(start)
-	c2, _ := pass(k.a.nextIteration(merge(start, b1), kept))
+	again := k.a.nextIteration(merge(start, b1), kept)
+	c2 := c1
+	if again != start || k.a.footprint() != before {
+		c2, _ = pass(again)
+	}
 	*st = merge(c1, c2)
 	k.a.endLoopLeaves(st, kept)
 }
@@ -831,11 +838,15 @@ func (k *walker) forClause(c *syntax.ForClause, st *state) {
 	}
 	kept := len(k.a.leaves)
 	start := *st
+	before := k.a.footprint()
 	body := start
 	k.stmtList(c.Do, &body)
 	again := k.a.nextIteration(merge(start, body), kept)
-	second := again
-	k.stmtList(c.Do, &second)
+	second := body
+	if again != start || k.a.footprint() != before {
+		second = again
+		k.stmtList(c.Do, &second)
+	}
 	*st = merge(again, second)
 	k.a.endLoopLeaves(st, kept)
 }

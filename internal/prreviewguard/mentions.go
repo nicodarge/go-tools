@@ -47,8 +47,9 @@ const (
 var braceGroup = regexp.MustCompile(`\{[^{}]*,[^{}]*\}`)
 
 // blankContinuation is a backslash, the blanks git drops under --whitespace=fix and a newline; linePrefixes
-// strip the one or two characters a patch puts before each line (`+`, `-` or a space for a unified diff,
-// `> ` for a normal one, `+ ` or `! ` for a context one), so the text of a patch reads as the file it writes.
+// strip the one or two characters a patch puts before each line (`+`, `-` or a space for a unified diff;
+// `< ` or `> ` for a normal one; `+ `, `- `, `! ` or two blanks for a context one), so the text of a patch
+// reads as the file it writes.
 // Form feed and vertical tab are not blanks to git. removedLines and addedLines delete the lines a patch
 // removes and the lines it adds, so a word split across a removed line reads joined in the file the patch
 // makes, and in the file a reversed patch makes.

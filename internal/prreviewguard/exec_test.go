@@ -96,6 +96,12 @@ func TestGitRunsStringsAsCommands(t *testing.T) {
 		"send-email --cc-cm=":                "git send-email --cc-cm='" + call + "' x.patch",
 		"send-email --TO-CMD= in capitals":   "git send-email --TO-CMD='" + call + "' x.patch",
 		"send-email --Header-Cmd= mixed":     "git send-email --Header-Cmd='" + call + "' x.patch",
+		"instaweb --httpd=":                  "git instaweb --httpd='" + call + "'",
+		"instaweb --httpd apart":             "git instaweb --httpd '" + call + "'",
+		"instaweb -d apart":                  "git instaweb -d '" + call + "'",
+		"instaweb -d glued":                  "git instaweb -d'" + call + "'",
+		"instaweb -ld apart":                 "git instaweb -ld '" + call + "'",
+		"instaweb --http= abbreviated":       "git instaweb --http='" + call + "'",
 		"clone -u":                           "git clone -u '" + call + "' ssh://h/x",
 		"clone --upload-pack":                "git clone --upload-pack='" + call + "' ssh://h/x",
 		"fetch --upload-pack":                "git fetch --upload-pack '" + call + "' origin",
@@ -130,6 +136,9 @@ func TestGitRunsStringsAsCommands(t *testing.T) {
 	}, "@unreviewed@", refused, "Refused:")
 	runCases(t, fx, map[string]string{
 		"rebase -x of a test run":                            "git rebase -x 'make test' HEAD~1",
+		"instaweb --httpd of a server":                       "git instaweb --httpd=lighttpd",
+		"instaweb -d of a server and a port":                 "git instaweb -d apache2 --port 8080",
+		"instaweb --port":                                    "git instaweb --port 8080 start",
 		"send-email to an address":                           "git send-email --to=a@b.c x.patch",
 		"send-email --cc to an address":                      "git send-email --cc=a@b.c x.patch",
 		"send-email --TO to an address in capitals":          "git send-email --TO=a@b.c x.patch",

@@ -27,6 +27,12 @@ func bypassFixture(t *testing.T) *fixture {
 	if err := os.Symlink(fx.repo["reviewed"], filepath.Join(other, "a b")); err != nil {
 		t.Fatal(err)
 	}
+	if err := os.Symlink(fx.repo["reviewed"], filepath.Join(other, "rlnk")); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Symlink(fx.repo["foreign"], filepath.Join(other, "flnk")); err != nil {
+		t.Fatal(err)
+	}
 	fx.git(fx.build("renamed"), "remote", "rename", "origin", "up")
 	fx.build("local_origin", unreviewed)
 	fx.build("port_origin", "https://github.com:443/nicodarge/{name}.git")

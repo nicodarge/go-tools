@@ -25,6 +25,7 @@ func (k *walker) simple(words []string, quoted []bool, env *envFx, st *state, s 
 	first := baseName(words[0])
 	k.a.seq++
 	k.noteCommandWrites(words, st, s)
+	k.noteFilesystemChange(words, st)
 	k.noteUse(words, env, st)
 	if runsTrap(wrapped) {
 		k.a.trapMentioned = true
@@ -54,12 +55,18 @@ func (k *walker) simple(words []string, quoted []bool, env *envFx, st *state, s 
 			k.arithmeticWord(w, st, true)
 		}
 		return false
-	case "cd", "pushd":
+	case "cd":
 		if aliased {
 			st.cwd, st.cwdKnown = "", false
 			return false
 		}
 		return k.changeDir(bwords[1:], st)
+	case "pushd":
+		if aliased {
+			st.cwd, st.cwdKnown = "", false
+			return false
+		}
+		return k.changeDir(pushdOperand(bwords[1:]), st)
 	case "popd":
 		st.cwd, st.cwdKnown = "", false
 		return false
@@ -135,8 +142,8 @@ func (k *walker) simple(words []string, quoted []bool, env *envFx, st *state, s 
 		if len(bwords) > 1 && (k.procSubstitution(bwords[1]) || (stdinLike(bwords[1]) && st.piped && !hasStdinRedirect(s))) {
 			giveUp("source of a script it reads from a pipe or a process substitution")
 		}
-		if len(bwords) > 1 && stdinLike(bwords[1]) {
-			k.sourceStdin(s, env, st)
+		if len(bwords) > 1 && stdinLike(bwords[1]) && !k.sourceStdin(s, env, st) {
+			st.cwd, st.cwdKnown = "", false
 		}
 		if operands := withoutDashes(bwords[1:]); len(operands) > 0 {
 			path := operands[0]
@@ -330,6 +337,22 @@ func unwrapBuiltin(words []string) []string {
 	return words
 }
 
+// pushdOperand is the arguments of a `cd` that move the directory as the `pushd` with these arguments does:
+// only a directory name does. Without an operand `pushd` swaps the two directories on top of the stack, and
+// `+N` and `-N` rotate it; `-n` moves nothing, and any other option is an error that moves nothing. Each of
+// them is returned as an argument `cd` cannot name (`-`), which leaves the directory unknown, as does a list of
+// operands.
+func pushdOperand(args []string) []string {
+	rest := args
+	if len(rest) > 0 && rest[0] == "--" {
+		rest = rest[1:]
+	}
+	if len(rest) != 1 || strings.HasPrefix(rest[0], "-") || strings.HasPrefix(rest[0], "+") {
+		return []string{"-"}
+	}
+	return []string{"--", rest[0]}
+}
+
 // setOptions notes the option that makes cd follow symbolic links physically: once it may be on, a
 // directory reached with cd is not known. The same holds for `-r`, which makes cd fail.
 func (k *walker) setOptions(args []string, st *state) {
@@ -339,27 +362,28 @@ func (k *walker) setOptions(args []string, st *state) {
 			st.cwd, st.cwdKnown = "", false
 		}
 	}
-	if setMayRestrict(args) {
+	if k.setMayRestrict(args) {
 		k.a.cdLost = true
 	}
 }
 
 var restrictedFlag = regexp.MustCompile(`^-[A-Za-z]*r`)
 
-// setMayRestrict is true for the options of `set` that may hold `-r`: one given as a bundle with an `r`
-// in it, or a word built at run time before the first operand, which may split into several options.
-func setMayRestrict(args []string) bool {
+// setMayRestrict is true for the options of `set` that may hold `-r` or `-P`: one given as a bundle with an
+// `r` in it, or a word built at run time or with an unquoted glob in it before the first operand, which may
+// split into several options or expand to a file named like one (`set -?`, `set *`).
+func (k *walker) setMayRestrict(args []string) bool {
 	for index := 0; index < len(args); index++ {
 		w := args[index]
 		switch {
-		case hasDyn(w):
+		case k.runTime(w):
 			return true
 		case w == "--":
 			return false
 		case restrictedFlag.MatchString(w):
 			return true
 		case shortOptions.MatchString(w) && strings.Contains(w, "o"):
-			if index+1 < len(args) && hasDyn(args[index+1]) {
+			if index+1 < len(args) && k.runTime(args[index+1]) {
 				return true
 			}
 			index++
@@ -1007,7 +1031,7 @@ func shellLosesCd(words []string) bool {
 	if baseName(words[0]) == "busybox" && len(words) > 1 {
 		words = words[1:]
 	}
-	if baseName(words[0]) == "rbash" {
+	if strings.TrimLeft(baseName(words[0]), "-") == "rbash" {
 		return true
 	}
 	valueOptions := setOf("-o", "+o", "-O", "+O", "--rcfile", "--init-file")
@@ -1020,6 +1044,34 @@ func shellLosesCd(words []string) bool {
 			return true
 		case valueOptions[word]:
 			position++
+		}
+	}
+	return false
+}
+
+// wrappedShellRestricted is true for a wrapper line whose first shell is started restricted, as shellLosesCd
+// reads it from the shell word on, or under the name rbash by a wrapper that sets the name a program is
+// started under (`exec -a rbash bash -c ...`, `env --argv0=rbash bash`): cd fails in it, so the directory a cd
+// names is not known. A word before the shell that is named rbash counts, whatever option takes it.
+func wrappedShellRestricted(words []string) bool {
+	for position := 1; position < len(words); position++ {
+		tool := baseName(words[position])
+		switch {
+		case printers[tool] || tool == "gh" || tool == "git" || tool == "hub":
+			return false
+		case shells[tool]:
+			if shellLosesCd(words[position:]) {
+				return true
+			}
+			for _, before := range words[1:position] {
+				if _, value, glued := strings.Cut(before, "="); glued {
+					before = value
+				}
+				if strings.TrimLeft(baseName(before), "-") == "rbash" {
+					return true
+				}
+			}
+			return false
 		}
 	}
 	return false
@@ -1128,6 +1180,10 @@ func (k *walker) wrapper(words []string, env *envFx, st *state, s *syntax.Stmt) 
 	chdir, skip := false, false
 	shellAt := -1
 	wrapsFile := false
+	if wrappedShellRestricted(words) && !st.cdLost {
+		st.cdLost = true
+		defer func() { st.cdLost = false }()
+	}
 	reset := func() {
 		if resets && !preserves {
 			env.clear = true
@@ -1409,10 +1465,12 @@ func hasDotSegment(path string) bool {
 }
 
 // sourceStdin reads the here-document or here-string that `source /dev/stdin` runs as code of the current
-// shell, so a cd in it moves the directory of the commands after it.
-func (k *walker) sourceStdin(s *syntax.Stmt, env *envFx, st *state) {
+// shell, so a cd in it moves the directory of the commands after it. It reports whether the statement has
+// one: a here-document on a function call or a group that encloses the statement, or a redirection of the
+// standard input from elsewhere, is not followed, and what `source` runs may move the directory.
+func (k *walker) sourceStdin(s *syntax.Stmt, env *envFx, st *state) bool {
 	if s == nil {
-		return
+		return false
 	}
 	for _, r := range s.Redirs {
 		if r.N != nil && r.N.Value != "0" {
@@ -1421,10 +1479,11 @@ func (k *walker) sourceStdin(s *syntax.Stmt, env *envFx, st *state) {
 		switch r.Op {
 		case syntax.Hdoc, syntax.DashHdoc:
 			k.runInShell(k.heredocText(r), env, st)
-			return
+			return true
 		case syntax.WordHdoc:
 			k.runInShell(k.word(r.Word)+"\n", env, st)
-			return
+			return true
 		}
 	}
+	return false
 }

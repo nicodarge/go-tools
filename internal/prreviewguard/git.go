@@ -5,6 +5,7 @@ import (
 	"slices"
 	"strings"
 
+	"github.com/nicodarge/go-tools/internal/gitargs"
 	"github.com/nicodarge/go-tools/internal/reviewverdict"
 )
 
@@ -130,6 +131,7 @@ func (k *walker) gitHit(args []string, st *state, env *envFx) (h *hit, cwd strin
 			ok := cwdKnown && !hasDyn(value) && value != ""
 			if ok {
 				moved, ok = physicalPath(cwd, k.expandUser(value))
+				ok = ok && !k.touches(joinPath(cwd, k.expandUser(value)), moved)
 			}
 			if ok {
 				cwd = moved
@@ -237,7 +239,7 @@ func (k *walker) gitHit(args []string, st *state, env *envFx) (h *hit, cwd strin
 }
 
 // gitRuns reads the strings that git itself runs as commands: the commands of rebase --exec, bisect run,
-// submodule foreach, the filters of filter-branch, difftool --extcmd, the commands of send-email
+// submodule foreach, the filters of filter-branch, difftool --extcmd, instaweb --httpd, the commands of send-email
 // (--to-cmd, --cc-cmd, --header-cmd, --sendmail-cmd, --smtp-server), and the programs that fetch, clone and push run on
 // the other side (--upload-pack, --receive-pack, --exec, clone -u).
 func (k *walker) gitRuns(sub string, rest []string, st *state, env *envFx) {
@@ -259,14 +261,20 @@ func (k *walker) gitRuns(sub string, rest []string, st *state, env *envFx) {
 		case strings.HasPrefix(arg, "ext::"):
 			run(strings.TrimPrefix(arg, "ext::"))
 		case hasGlued && (name == "--exec" || name == "--upload-pack" || name == "--receive-pack" || name == "--extcmd" ||
-			filterFlag.MatchString(arg) || (sub == "send-email" && isMailCmdFlag(arg))):
+			filterFlag.MatchString(arg) || (sub == "send-email" && gitargs.IsMailCommandFlag(arg))):
 			run(glued)
-		case arg == "--exec" || arg == "--upload-pack" || arg == "--receive-pack" || arg == "--extcmd" || filterFlag.MatchString(arg) || (sub == "send-email" && isMailCmdFlag(arg)):
+		case arg == "--exec" || arg == "--upload-pack" || arg == "--receive-pack" || arg == "--extcmd" || filterFlag.MatchString(arg) || (sub == "send-email" && gitargs.IsMailCommandFlag(arg)):
 			run(value)
 		case sub == "rebase" && arg == "-x", sub == "difftool" && arg == "-x", sub == "clone" && arg == "-u":
 			run(value)
 		case sub == "rebase" && strings.HasPrefix(arg, "-x") && !strings.HasPrefix(arg, "--"):
 			run(arg[2:])
+		case sub == "instaweb":
+			if command, apart, isHttpd := instawebHttpd(arg); isHttpd && apart {
+				run(value)
+			} else if isHttpd {
+				run(command)
+			}
 		}
 	}
 	switch {
@@ -352,32 +360,21 @@ func (k *walker) configReasons(rest []string, st *state, env *envFx) []string {
 	return k.settingReasons(positionals[0], strings.Join(positionals[1:], " "), "config", st, env)
 }
 
-// mailCmdOptions are the options of git send-email whose value it runs: through a shell for the commands
-// (to, cc, header, sendmail), as a program for the mail server (--smtp-server takes a host or the path of a sendmail-like
-// program, the twin of sendemail.smtpServer).
-var mailCmdOptions = []string{"to-cmd", "cc-cmd", "header-cmd", "sendmail-cmd", "smtp-server"}
-
-// mailOtherOptions are the send-email options that a name which starts one of mailCmdOptions can equal:
-// Getopt::Long takes the option a name spells in full over any it abbreviates.
-var mailOtherOptions = []string{"to", "cc"}
-
-// isMailCmdFlag is true for one of mailCmdOptions with one or two dashes, glued to its value or not, in any
-// letter case, or for a name of two characters or more that starts one and is not another option: Getopt::Long
-// ignores case and takes an abbreviation. The shortest abbreviation that names one is longer for most of them
-// (`--to-c` is ambiguous with `--to-cover`), so this refuses more than send-email runs.
-func isMailCmdFlag(arg string) bool {
-	if !strings.HasPrefix(arg, "-") {
-		return false
+// instawebHttpd reads one argument of git instaweb: isHttpd when it is -d or --httpd (or an abbreviation of
+// the long one, which starts with h: no other long option of instaweb does), command the value glued to it
+// (`--httpd=cmd`, `-dcmd`, `-ldcmd`), and apart when the value is the next argument.
+func instawebHttpd(arg string) (command string, apart, isHttpd bool) {
+	if long, ok := strings.CutPrefix(arg, "--"); ok {
+		name, value, glued := strings.Cut(long, "=")
+		if name == "" || !strings.HasPrefix("httpd", name) {
+			return "", false, false
+		}
+		return value, !glued, true
 	}
-	name, _, _ := strings.Cut(strings.TrimPrefix(strings.TrimPrefix(arg, "-"), "-"), "=")
-	name = strings.ToLower(name)
-	if len(name) < 2 || slices.Contains(mailOtherOptions, name) {
-		return false
-	}
-	for _, option := range mailCmdOptions {
-		if strings.HasPrefix(option, name) {
-			return true
+	if cluster, ok := strings.CutPrefix(arg, "-"); ok && cluster != "" {
+		if before, after, found := strings.Cut(cluster, "d"); found && !strings.ContainsAny(before, "pbm") {
+			return after, after == "", true
 		}
 	}
-	return false
+	return "", false, false
 }

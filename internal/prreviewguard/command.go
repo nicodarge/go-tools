@@ -109,7 +109,10 @@ options:
 	}
 	switch {
 	case len(rest) == 0:
-		st.cwd, st.cwdKnown = k.a.home, k.a.home != ""
+		st.cwd, st.cwdKnown = k.a.home, k.a.home != "" && !k.touches(k.a.home)
+		if !st.cwdKnown {
+			st.cwd = ""
+		}
 	case len(rest) == 1 && !strings.HasPrefix(rest[0], "-") && !hasDyn(rest[0]) && !strings.ContainsAny(rest[0], "$`*?[{ \t\n"):
 		target := k.expandUser(rest[0])
 		if (k.a.cdpath && relativeToCDPATH(target)) || (k.a.physical && !explicit) {
@@ -139,7 +142,7 @@ options:
 			st.cwd, st.cwdKnown = "", false
 			return false
 		}
-		if isDir(target) {
+		if isDir(target) && !k.touches(target) {
 			st.cwd, st.cwdKnown = target, true
 		} else {
 			st.cwd, st.cwdKnown = "", false

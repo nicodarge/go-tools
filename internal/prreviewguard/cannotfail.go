@@ -2,6 +2,7 @@ package prreviewguard
 
 import (
 	"regexp"
+	"slices"
 	"strings"
 
 	"mvdan.cc/sh/v3/syntax"
@@ -452,9 +453,17 @@ func plainAssign(as *syntax.Assign) bool {
 	return as.Value == nil || plainText(as.Value, true)
 }
 
+// optionWord is true for a word that starts with a dash and holds more.
+func optionWord(w *syntax.Word) bool {
+	text, isLiteral := literalWord(w)
+	return !isLiteral || (len(text) > 1 && text[0] == '-')
+}
+
 // plainWords is true for the words of a call that cannot make bash abandon its line. The command word is
 // written out, so it is known which builtin runs; `builtin` and `command` are read through to the word they
-// run. `[` and `test` are plain by plainTest; `printf` when it is not given `-v` or an option built at run time.
+// run. `[` and `test` are plain by plainTest; `printf` when it is not given `-v` or an option built at run time;
+// `unset`, and `wait` given an option (`-p` names a variable), when none of their words is built at run time
+// or holds a `[`, since a subscript is evaluated as arithmetic (`unset 'a[1/0]'`, `wait -p 'a[1/0]'`).
 func plainWords(words []*syntax.Word) bool {
 	name, literal := literalWord(words[0])
 	if !literal {
@@ -478,6 +487,14 @@ func plainWords(words []*syntax.Word) bool {
 			format, isLiteral := literalWord(args[0])
 			if !isLiteral || strings.HasPrefix(format, "-") {
 				return false
+			}
+		}
+	case "unset", "wait":
+		if name == "unset" || slices.ContainsFunc(args, optionWord) {
+			for _, w := range args {
+				if text, isLiteral := literalWord(w); !isLiteral || strings.Contains(text, "[") {
+					return false
+				}
 			}
 		}
 	default:
