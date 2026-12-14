@@ -126,9 +126,15 @@ func TestAFilesystemChangeBeforeACdLeavesTheDirectoryUnknown(t *testing.T) {
 	if err := os.Symlink(fx.repo["reviewed"], filepath.Join(dashed, "rlnk")); err != nil {
 		t.Fatal(err)
 	}
+	if err := os.Mkdir(filepath.Join(fx.repo["reviewed"], "sub"), 0o755); err != nil {
+		t.Fatal(err)
+	}
 	runCases(t, fx, map[string]string{
-		"mv -t with a directory that starts with -":  "cd @tmp@; ln -s @unreviewed@ @tmp@/rlnk; mv -t -X @tmp@/rlnk; cd ./-X/rlnk\ngh pr create --fill",
-		"mv --target-directory apart, a - directory": "cd @tmp@; ln -s @unreviewed@ @tmp@/rlnk; mv --target-directory -X @tmp@/rlnk; cd ./-X/rlnk\ngh pr create --fill",
+		"mv --t, the shortest abbreviation, apart":             "cd @tmp@; ln -s @unreviewed@ @tmp@/rlnk; mv --t -X @tmp@/rlnk; cd ./-X/rlnk\ngh pr create --fill",
+		"the .git of the clone replaced, cd to a subdirectory": "rm -rf @reviewed@/.git; ln -s @unreviewed@/.git @reviewed@/.git; cd @reviewed@/sub\ngh pr create --fill",
+		"the .git above replaced from a subdirectory":          "cd @reviewed@/sub; rm -rf ../.git; ln -s @unreviewed@/.git ../.git\ngh pr create --fill",
+		"mv -t with a directory that starts with -":            "cd @tmp@; ln -s @unreviewed@ @tmp@/rlnk; mv -t -X @tmp@/rlnk; cd ./-X/rlnk\ngh pr create --fill",
+		"mv --target-directory apart, a - directory":           "cd @tmp@; ln -s @unreviewed@ @tmp@/rlnk; mv --target-directory -X @tmp@/rlnk; cd ./-X/rlnk\ngh pr create --fill",
 		"mv of the clone":                               "mv @reviewed@ @reviewed@.x; cd @reviewed@\ngh pr create --fill",
 		"mv of the clone elsewhere":                     "mv @reviewed@ @tmp@/zzz; cd @reviewed@\ngh pr create --fill",
 		"chmod of the clone":                            "chmod 000 @reviewed@; cd @reviewed@\ngh pr create --fill",

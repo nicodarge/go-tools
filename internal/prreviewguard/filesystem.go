@@ -45,7 +45,7 @@ func (k *walker) noteFilesystemChange(words []string, st *state) {
 		case options && strings.HasPrefix(word, "--"):
 			if _, value, ok := strings.Cut(word, "="); ok {
 				k.touch(value, st)
-			} else if len(word) > 3 && strings.HasPrefix("--target-directory", word) {
+			} else if strings.HasPrefix("--target-directory", word) {
 				takesNext = true
 			}
 		case options && len(word) > 1 && strings.HasPrefix(word, "-"):
@@ -121,13 +121,26 @@ func (a *analysis) touches(paths ...string) bool {
 	for _, changed := range a.touched {
 		for _, from := range changed.paths {
 			for _, to := range targets {
-				if from == to || strings.HasPrefix(to, strings.TrimSuffix(from, "/")+"/") || isGitOf(from, to) {
+				if from == to || strings.HasPrefix(to, strings.TrimSuffix(from, "/")+"/") || isGitAbove(from, to) {
 					return true
 				}
 			}
 		}
 	}
 	return false
+}
+
+// isGitAbove is true for the `.git` of dir or of a directory above it, or a file in one: git finds the
+// repository of a subdirectory by walking up to the first `.git`.
+func isGitAbove(path, dir string) bool {
+	for d := dir; ; d = filepath.Dir(d) {
+		if isGitOf(path, d) {
+			return true
+		}
+		if d == "/" || d == "." {
+			return false
+		}
+	}
 }
 
 // isGitOf is true for the `.git` of dir, or a file in it.
