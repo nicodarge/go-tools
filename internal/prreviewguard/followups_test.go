@@ -120,13 +120,13 @@ func TestSourceOfStdinFedByAFunctionOrAGroupLosesTheDirectory(t *testing.T) {
 func TestAFilesystemChangeBeforeACdLeavesTheDirectoryUnknown(t *testing.T) {
 	fx := bypassFixture(t)
 	dashed := filepath.Join(fx.tmp, "-X")
-	if err := os.Mkdir(dashed, 0o755); err != nil {
+	if err := os.Mkdir(dashed, 0o750); err != nil {
 		t.Fatal(err)
 	}
 	if err := os.Symlink(fx.repo["reviewed"], filepath.Join(dashed, "rlnk")); err != nil {
 		t.Fatal(err)
 	}
-	if err := os.Mkdir(filepath.Join(fx.repo["reviewed"], "sub"), 0o755); err != nil {
+	if err := os.Mkdir(filepath.Join(fx.repo["reviewed"], "sub"), 0o750); err != nil {
 		t.Fatal(err)
 	}
 	runCases(t, fx, map[string]string{
@@ -251,14 +251,225 @@ func TestAGHRepoThatDiffersBetweenPathsIsRefused(t *testing.T) {
 		"a value, then an unset on one path": "export GH_REPO=nicodarge/reviewed; if [ -f /x ]; then unset GH_REPO; fi; gh pr create --fill",
 	}, "@unreviewed@", refused, "GH_REPO is set on some paths")
 	runCases(t, fx, map[string]string{
-		"one value":                    "export GH_REPO=nicodarge/reviewed; gh pr create --fill",
-		"the same value on both paths": "if [ -f /x ]; then export GH_REPO=nicodarge/reviewed; else export GH_REPO=nicodarge/reviewed; fi; gh pr create --fill",
-		"a prefix after two values":    ifOther + "GH_REPO=nicodarge/reviewed gh pr create --fill",
-		"-R after two values":          ifOther + "gh pr create --fill -R nicodarge/reviewed",
-		"an overwrite after one path":  "if [ -f /x ]; then export GH_REPO=nicodarge/unreviewed; fi; export GH_REPO=nicodarge/reviewed; gh pr create --fill",
-		"an unset after a value":       "export GH_REPO=nicodarge/unreviewed; unset GH_REPO; gh pr create --fill",
-		"an unset after one path":      "if [ -f /x ]; then export GH_REPO=nicodarge/unreviewed; fi; unset GH_REPO; gh pr create --fill",
-		"a prefix and a repository":    "GH_REPO=nicodarge/other gh pr create --fill -R nicodarge/reviewed",
-		"no GH_REPO at all":            "if [ -f /x ]; then echo a; else echo b; fi; gh pr create --fill",
+		"a case whose arms all export the same value": "case $x in a) export GH_REPO=nicodarge/reviewed;; *) export GH_REPO=nicodarge/reviewed;; esac; gh pr create --fill",
+	}, "@reviewed@", refused, "GH_REPO is set on some paths")
+	runCases(t, fx, map[string]string{
+		"one value":                     "export GH_REPO=nicodarge/reviewed; gh pr create --fill",
+		"the same value on both paths":  "if [ -f /x ]; then export GH_REPO=nicodarge/reviewed; else export GH_REPO=nicodarge/reviewed; fi; gh pr create --fill",
+		"a prefix after two values":     ifOther + "GH_REPO=nicodarge/reviewed gh pr create --fill",
+		"-R after two values":           ifOther + "gh pr create --fill -R nicodarge/reviewed",
+		"an overwrite after one path":   "if [ -f /x ]; then export GH_REPO=nicodarge/unreviewed; fi; export GH_REPO=nicodarge/reviewed; gh pr create --fill",
+		"an unset of an unset variable": "unset GH_REPO; gh pr create --fill",
+		"an unset of another variable":  "export GH_REPO=nicodarge/reviewed; unset OTHER; gh pr create --fill",
+		"a prefix and a repository":     "GH_REPO=nicodarge/other gh pr create --fill -R nicodarge/reviewed",
+		"no GH_REPO at all":             "if [ -f /x ]; then echo a; else echo b; fi; gh pr create --fill",
+	}, "@reviewed@", allowed, "")
+}
+
+// An unset naming GH_REPO never clears it: bash keeps the variable for `unset -f`, for `unset -n`, when it
+// is readonly, when an alias or `enable -n` replaced the builtin, when a temporary assignment is restored
+// after the command and when a function declared it local. When GH_REPO was set, an unset leaves it
+// unreadable; when it was not, there is nothing to leave.
+func TestAnUnsetOfGHRepoNeverClearsIt(t *testing.T) {
+	fx := bypassFixture(t)
+	earlier := "export GH_REPO=nicodarge/unreviewed; "
+	runCases(t, fx, map[string]string{
+		"a plain unset":                          earlier + "unset GH_REPO; gh pr create --fill",
+		"unset -v":                               earlier + "unset -v GH_REPO; gh pr create --fill",
+		"unset -f":                               earlier + "unset -f GH_REPO; gh pr create --fill",
+		"unset -fv":                              earlier + "unset -fv GH_REPO; gh pr create --fill",
+		"unset -vf":                              earlier + "unset -vf GH_REPO; gh pr create --fill",
+		"unset -v -f":                            earlier + "unset -v -f GH_REPO; gh pr create --fill",
+		"unset -f -v":                            earlier + "unset -f -v GH_REPO; gh pr create --fill",
+		"unset -n":                               earlier + "unset -n GH_REPO; gh pr create --fill",
+		"an unset of an element":                 earlier + "unset 'GH_REPO[0]'; gh pr create --fill",
+		"readonly":                               earlier + "readonly GH_REPO; unset GH_REPO; gh pr create --fill",
+		"declare -r":                             earlier + "declare -r GH_REPO; unset GH_REPO; gh pr create --fill",
+		"declare -rx":                            earlier + "declare -rx GH_REPO; unset GH_REPO; gh pr create --fill",
+		"typeset -r":                             earlier + "typeset -r GH_REPO; unset GH_REPO; gh pr create --fill",
+		"local -rx":                              earlier + "f() { local -rx GH_REPO; unset GH_REPO; }; f; gh pr create --fill",
+		"local -rx outside a function":           earlier + "local -rx GH_REPO; unset GH_REPO; gh pr create --fill",
+		"env -u":                                 "export GH_REPO=nicodarge/reviewed; env -u GH_REPO gh pr create --fill",
+		"env -uGH_REPO":                          "export GH_REPO=nicodarge/reviewed; env -uGH_REPO gh pr create --fill",
+		"env --unset":                            "export GH_REPO=nicodarge/reviewed; env --unset GH_REPO gh pr create --fill",
+		"env --unset=":                           "export GH_REPO=nicodarge/reviewed; env --unset=GH_REPO gh pr create --fill",
+		"env -u after one path set it":           "if [ -f /x ]; then export GH_REPO=nicodarge/reviewed; fi; env -u GH_REPO gh pr create --fill",
+		"an alias of unset":                      earlier + "shopt -s expand_aliases; alias unset=true; unset GH_REPO; gh pr create --fill",
+		"a temporary assignment":                 earlier + "GH_REPO=nicodarge/reviewed unset GH_REPO; gh pr create --fill",
+		"a local variable of a function":         earlier + "f() { local GH_REPO; unset GH_REPO; }; f; gh pr create --fill",
+		"an unset after one path set it":         "if [ -f /x ]; then export GH_REPO=nicodarge/unreviewed; fi; unset GH_REPO; gh pr create --fill",
+		"an unset after a value read from input": "read GH_REPO <<< nicodarge/unreviewed; unset GH_REPO; gh pr create --fill",
+		"builtin unset":                          earlier + "builtin unset -f GH_REPO; gh pr create --fill",
+		"command unset":                          earlier + "command unset -n GH_REPO; gh pr create --fill",
+		"an unset of a name with an escape":      earlier + "unset -f G\\H_REPO; gh pr create --fill",
+		"an unset, a command, a call":            earlier + "unset -f GH_REPO; echo x; gh pr create --fill",
+		"an unset, a loop that may not run":      earlier + "unset -f GH_REPO; for i in $L; do :; done; gh pr create --fill",
+	}, "@reviewed@", refused, "GH_REPO is set on some paths")
+	runCases(t, fx, map[string]string{
+		"an unset of a name built at run time": earlier + "unset $n; gh pr create --fill",
+		"unset disabled":                       earlier + "enable -n unset; unset GH_REPO; gh pr create --fill",
+	}, "@reviewed@", refused, "Refused")
+	runCases(t, fx, map[string]string{
+		"an unset of a variable that was never set":    "unset GH_REPO; gh pr create --fill",
+		"an unset -f of a variable that was never set": "unset -f GH_REPO; gh pr create --fill",
+		"env -u of a variable that was never set":      "env -u GH_REPO gh pr create --fill",
+		"env -u of another variable":                   "export GH_REPO=nicodarge/reviewed; env -u OTHER gh pr create --fill",
+		"env -u, then -R naming the clone":             "export GH_REPO=nicodarge/unreviewed; env -u GH_REPO gh pr create --fill -R nicodarge/reviewed",
+		"an unset of another variable":                 "export GH_REPO=nicodarge/reviewed; unset OTHER; gh pr create --fill",
+		"an unset, then the clone's own value":         earlier + "unset GH_REPO; export GH_REPO=nicodarge/reviewed; gh pr create --fill",
+		"an unset, then -R naming the clone":           earlier + "unset -f GH_REPO; gh pr create --fill -R nicodarge/reviewed",
+		"an unset, then a prefix naming the clone":     earlier + "unset -n GH_REPO; GH_REPO=nicodarge/reviewed gh pr create --fill",
+	}, "@reviewed@", allowed, "")
+}
+
+// A write to GH_REPO the guard cannot read the value of leaves it unreadable, whether or not it was set:
+// a variable a builtin writes by name from input, a loop variable, an arithmetic assignment, an element or
+// an array, and a name built at run time that may be GH_REPO.
+func TestAWriteToGHRepoTheGuardCannotReadIsRefused(t *testing.T) {
+	fx := bypassFixture(t)
+	runCases(t, fx, map[string]string{
+		"read":                           "read GH_REPO <<< nicodarge/unreviewed; gh pr create --fill",
+		"read -r":                        "read -r GH_REPO <<< nicodarge/unreviewed; gh pr create --fill",
+		"read -a":                        "read -a GH_REPO <<< nicodarge/unreviewed; gh pr create --fill",
+		"read of an element":             "read 'GH_REPO[0]' <<< nicodarge/unreviewed; gh pr create --fill",
+		"read, a value before":           "export GH_REPO=nicodarge/reviewed; read GH_REPO <<< nicodarge/unreviewed; gh pr create --fill",
+		"mapfile -t":                     "mapfile -t GH_REPO <<< nicodarge/unreviewed; gh pr create --fill",
+		"readarray":                      "readarray GH_REPO <<< nicodarge/unreviewed; gh pr create --fill",
+		"getopts":                        "getopts 'U:' GH_REPO -U nicodarge/unreviewed; gh pr create --fill",
+		"printf -v":                      "printf -v GH_REPO %s nicodarge/unreviewed; gh pr create --fill",
+		"printf -vGH_REPO":               "printf -vGH_REPO %s nicodarge/unreviewed; gh pr create --fill",
+		"builtin read":                   "builtin read GH_REPO <<< nicodarge/unreviewed; gh pr create --fill",
+		"a for loop":                     "for GH_REPO in nicodarge/unreviewed; do gh pr create --fill; done",
+		"a for loop, then the call":      "for GH_REPO in nicodarge/unreviewed; do :; done; gh pr create --fill",
+		"a select loop":                  "select GH_REPO in nicodarge/unreviewed; do break; done; gh pr create --fill",
+		"let":                            "let GH_REPO=1; gh pr create --fill",
+		"an arithmetic command":          "((GH_REPO=1)); gh pr create --fill",
+		"an arithmetic loop":             "for ((GH_REPO=0; GH_REPO<1; GH_REPO++)); do :; done; gh pr create --fill",
+		"an element assigned":            "GH_REPO[0]=nicodarge/unreviewed; gh pr create --fill",
+		"an array assigned":              "GH_REPO=(nicodarge/unreviewed); gh pr create --fill",
+		"a default on a set variable":    "export GH_REPO=nicodarge/unreviewed; : ${GH_REPO:=nicodarge/reviewed}; gh pr create --fill",
+		"a default on an unreadable one": "if [ -f /x ]; then export GH_REPO=nicodarge/unreviewed; fi; : ${GH_REPO:=nicodarge/reviewed}; gh pr create --fill",
+	}, "@reviewed@", refused, "GH_REPO is set on some paths")
+	runCases(t, fx, map[string]string{
+		"printf -v of a run-time name": "printf -v \"$n\" %s nicodarge/unreviewed; gh pr create --fill",
+		"read of a run-time name":      "read \"$n\" <<< nicodarge/unreviewed; gh pr create --fill",
+		"declare of a run-time name":   "declare \"$n=nicodarge/unreviewed\"; gh pr create --fill",
+		"export of a run-time name":    "export \"$n=nicodarge/unreviewed\"; gh pr create --fill",
+		"a name built from a variable": "n=GH_REP; printf -v \"${n}O\" %s nicodarge/unreviewed; gh pr create --fill",
+		"a name from a substitution":   "mapfile -t \"$(echo GH_REPO)\" <<< nicodarge/unreviewed; gh pr create --fill",
+		"an indirect assignment":       "n=GH_REPO; : ${!n:=nicodarge/unreviewed}; gh pr create --fill",
+	}, "@reviewed@", refused, "Refused")
+	runCases(t, fx, map[string]string{
+		"read of another name":                "read x <<< nicodarge/unreviewed; gh pr create --fill",
+		"read of another name, a value kept":  "export GH_REPO=nicodarge/reviewed; read x <<< nicodarge/unreviewed; gh pr create --fill",
+		"mapfile of another name":             "mapfile -t lines <<< a; gh pr create --fill",
+		"getopts of another name":             "getopts 'U:' opt -U a; gh pr create --fill",
+		"printf to the output":                "printf '%s\\n' nicodarge/unreviewed; gh pr create --fill",
+		"printf -v of another name":           "printf -v x %s nicodarge/unreviewed; gh pr create --fill",
+		"a loop over another name":            "for x in a b; do :; done; gh pr create --fill",
+		"let of another name":                 "let x=1; gh pr create --fill",
+		"an arithmetic command, another name": "((x=1)); gh pr create --fill",
+		"an element of another name":          "x[0]=a; gh pr create --fill",
+		"a default on another name":           ": ${x:=a}; gh pr create --fill",
+		"a default on an unset GH_REPO":       ": ${GH_REPO:=nicodarge/reviewed}; gh pr create --fill",
+		"a read after the clone's value":      "read x <<< y; export GH_REPO=nicodarge/reviewed; gh pr create --fill",
+		"a value after a read of GH_REPO":     "read GH_REPO <<< nicodarge/unreviewed; export GH_REPO=nicodarge/reviewed; gh pr create --fill",
+		"-R after a read of GH_REPO":          "read GH_REPO <<< nicodarge/unreviewed; gh pr create --fill -R nicodarge/reviewed",
+	}, "@reviewed@", allowed, "")
+}
+
+// The repository a call names is read as written: one built at run time, in -R, in --repo, in a GH_REPO
+// prefix or in a GH_REPO the shell exported, cannot be checked against a verdict.
+func TestARepositoryBuiltAtRunTimeIsRefused(t *testing.T) {
+	fx := bypassFixture(t)
+	runCases(t, fx, map[string]string{
+		"a prefix from a variable":                  "GH_REPO=$X gh pr create --fill",
+		"a prefix from a substitution":              "GH_REPO=$(echo nicodarge/unreviewed) gh pr create --fill",
+		"a prefix from a quoted substitution":       "GH_REPO=\"$(echo nicodarge/unreviewed)\" gh pr create --fill",
+		"a prefix with a run-time tail":             "GH_REPO=nicodarge/$X gh pr create --fill",
+		"an export from a variable":                 "export GH_REPO=$x; gh pr create --fill",
+		"an export from a quoted substitution":      "export GH_REPO=\"$(echo nicodarge/unreviewed)\"; gh pr create --fill",
+		"an assignment from a variable":             "GH_REPO=$x; gh pr create --fill",
+		"a declare from a variable":                 "declare -x GH_REPO=$x; gh pr create --fill",
+		"-R from a variable":                        "gh pr create --fill -R $X",
+		"-R from a substitution":                    "gh pr create --fill -R $(echo nicodarge/unreviewed)",
+		"-R from a quoted variable":                 "gh pr create --fill -R \"$X\"",
+		"-R glued to a variable":                    "gh pr create --fill -R$X",
+		"--repo from a variable":                    "gh pr create --fill --repo=$X",
+		"--repo from a variable, apart":             "gh pr create --fill --repo $X",
+		"gh pr ready, -R from a variable":           "gh pr ready 5 -R $X",
+		"a prefix of an env wrapper":                "env GH_REPO=$X gh pr create --fill",
+		"a prefix from a variable, a value before":  "export GH_REPO=nicodarge/reviewed; GH_REPO=$X gh pr create --fill",
+		"a value from a variable, then another one": "export GH_REPO=$x; export GH_REPO=nicodarge/reviewed$y; gh pr create --fill",
+	}, "@reviewed@", refused, "built at run time")
+	runCases(t, fx, map[string]string{
+		"a value from a variable, then the clone's own": "export GH_REPO=$x; export GH_REPO=nicodarge/reviewed; gh pr create --fill",
+		"a variable, then -R naming the clone":          "export GH_REPO=$x; gh pr create --fill -R nicodarge/reviewed",
+		"a prefix from a variable, then -R":             "GH_REPO=$X gh pr create --fill -R nicodarge/reviewed",
+		"-R naming the clone":                           "gh pr create --fill -R nicodarge/reviewed",
+		"-R from a variable the walk knows":             "X=nicodarge/reviewed; gh pr create --fill -R $X",
+		"--repo naming the clone":                       "gh pr create --fill --repo=nicodarge/reviewed",
+		"a prefix naming the clone":                     "GH_REPO=nicodarge/reviewed gh pr create --fill",
+		"a prefix naming the clone, a variable beside":  "GH_REPO=nicodarge/reviewed X=$y gh pr create --fill",
+		"the title from a variable":                     "gh pr create --fill --title $T",
+		"a body from a substitution":                    "gh pr create --fill --body \"$(date)\"",
+	}, "@reviewed@", allowed, "")
+}
+
+// A function that declares GH_REPO local changes it for its own body: the guard cannot tell which of the
+// two values a call after it reads, so GH_REPO is unreadable after the call.
+func TestAFunctionThatDeclaresGHRepoLocalLeavesItUnreadable(t *testing.T) {
+	fx := bypassFixture(t)
+	earlier := "export GH_REPO=nicodarge/unreviewed; "
+	runCases(t, fx, map[string]string{
+		"local":                       earlier + "f() { local GH_REPO=nicodarge/reviewed; }; f; gh pr create --fill",
+		"local, no value":             earlier + "f() { local GH_REPO; }; f; gh pr create --fill",
+		"local -x":                    earlier + "f() { local -x GH_REPO=nicodarge/reviewed; }; f; gh pr create --fill",
+		"declare":                     earlier + "f() { declare GH_REPO=nicodarge/reviewed; }; f; gh pr create --fill",
+		"declare -x":                  earlier + "f() { declare -x GH_REPO=nicodarge/reviewed; }; f; gh pr create --fill",
+		"typeset":                     earlier + "f() { typeset GH_REPO=nicodarge/reviewed; }; f; gh pr create --fill",
+		"local, nothing set before":   "f() { local GH_REPO=nicodarge/reviewed; }; f; gh pr create --fill",
+		"local, called by a function": earlier + "g() { local GH_REPO=nicodarge/reviewed; }; f() { g; }; f; gh pr create --fill",
+		"local, a loop calls it":      earlier + "f() { local GH_REPO=nicodarge/reviewed; }; for i in 1 2; do f; done; gh pr create --fill",
+		"local, the call inside":      "f() { local GH_REPO=nicodarge/reviewed; gh pr create --fill; }; f",
+		"local outside a function":    earlier + "local GH_REPO=nicodarge/reviewed; gh pr create --fill",
+	}, "@reviewed@", refused, "GH_REPO is set on some paths")
+	runCases(t, fx, map[string]string{
+		"declare with a run-time option": earlier + "f() { declare $o GH_REPO=nicodarge/reviewed; }; f; gh pr create --fill",
+	}, "@reviewed@", refused, "Refused")
+	runCases(t, fx, map[string]string{
+		"a function that does not touch GH_REPO":      "export GH_REPO=nicodarge/reviewed; f() { echo; }; f; gh pr create --fill",
+		"a function that declares another name local": "export GH_REPO=nicodarge/reviewed; f() { local x=1; declare y=2; }; f; gh pr create --fill",
+		"a function that exports the clone's value":   earlier + "f() { export GH_REPO=nicodarge/reviewed; }; f; gh pr create --fill",
+		"a function that declares it global":          earlier + "f() { declare -g GH_REPO=nicodarge/reviewed; }; f; gh pr create --fill",
+		"a function that declares it global, -gx":     earlier + "f() { declare -gx GH_REPO=nicodarge/reviewed; }; f; gh pr create --fill",
+		"a local variable, then -R":                   earlier + "f() { local GH_REPO=nicodarge/other; }; f; gh pr create --fill -R nicodarge/reviewed",
+		"declare outside a function":                  "declare GH_REPO=nicodarge/reviewed; gh pr create --fill",
+		"a function defined and not called":           "export GH_REPO=nicodarge/reviewed; f() { local GH_REPO=nicodarge/other; }; gh pr create --fill",
+	}, "@reviewed@", allowed, "")
+}
+
+// GH_REPO+= appends to the value the shell holds: the guard reads the appended text as the whole value only
+// when nothing was set before.
+func TestAnAppendToGHRepoIsNotReadAsTheWholeValue(t *testing.T) {
+	fx := bypassFixture(t)
+	runCases(t, fx, map[string]string{
+		"an assignment":                 "export GH_REPO=nicodarge; GH_REPO+=/unreviewed; gh pr create --fill",
+		"an assignment, a clone's tail": "export GH_REPO=nicodarge/unreviewed; GH_REPO+=nicodarge/reviewed; gh pr create --fill",
+		"an export":                     "export GH_REPO=nicodarge/; export GH_REPO+=unreviewed; gh pr create --fill",
+		"a declare":                     "export GH_REPO=nicodarge/; declare GH_REPO+=unreviewed; gh pr create --fill",
+		"a declare -x":                  "export GH_REPO=nicodarge/; declare -x GH_REPO+=unreviewed; gh pr create --fill",
+		"a quoted export":               "export GH_REPO=nicodarge/; export \"GH_REPO+=unreviewed\"; gh pr create --fill",
+		"a prefix":                      "export GH_REPO=nicodarge; GH_REPO+=/unreviewed gh pr create --fill",
+		"after an unreadable value":     "if [ -f /x ]; then export GH_REPO=nicodarge; fi; GH_REPO+=/unreviewed; gh pr create --fill",
+		"an append in a function":       "export GH_REPO=nicodarge; f() { GH_REPO+=/unreviewed; }; f; gh pr create --fill",
+		"an append, then the call":      "export GH_REPO=nicodarge/; GH_REPO+=reviewed; gh pr create --fill",
+	}, "@reviewed@", refused, "GH_REPO is set on some paths")
+	runCases(t, fx, map[string]string{
+		"an append to an unset variable":        "GH_REPO+=nicodarge/reviewed; gh pr create --fill",
+		"an append prefix to an unset variable": "GH_REPO+=nicodarge/reviewed gh pr create --fill",
+		"an append, then the clone's own value": "export GH_REPO=nicodarge; GH_REPO+=/unreviewed; export GH_REPO=nicodarge/reviewed; gh pr create --fill",
+		"an append, then -R naming the clone":   "export GH_REPO=nicodarge; GH_REPO+=/unreviewed; gh pr create --fill -R nicodarge/reviewed",
+		"an append to another variable":         "export GH_REPO=nicodarge/reviewed; X+=a; gh pr create --fill",
 	}, "@reviewed@", allowed, "")
 }

@@ -75,8 +75,8 @@ func (k *walker) simple(words []string, quoted []bool, env *envFx, st *state, s 
 			if w == claudeCode || hasDyn(w) {
 				st.clear = true
 			}
-			if w == "GH_REPO" {
-				st.ghRepo, st.ghRepoSet, st.ghRepoAmbiguous = "", false, false
+			if base, _, _ := strings.Cut(w, "["); (base == ghRepoName || hasDyn(w)) && (st.ghRepoSet || st.ghRepoAmbiguous) {
+				st.ghRepoAmbiguous = true
 			}
 			k.homeUnseen(w, st, nil)
 		}
@@ -88,6 +88,7 @@ func (k *walker) simple(words []string, quoted []bool, env *envFx, st *state, s 
 				st.clear = true
 			}
 			writesCommandVar(written, st)
+			ghRepoWritten(written, st)
 			k.homeUnseen(written, st, nil)
 			k.bindsUnknown(written, st)
 		}
@@ -1264,6 +1265,7 @@ func (k *walker) wrapper(words []string, env *envFx, st *state, s *syntax.Stmt) 
 				}
 				if position+1 < len(words) {
 					k.homeUnseen(words[position+1], st, env)
+					env.noteUnset(words[position+1])
 				}
 				skip = true
 			case "-u" + claudeCode, "--unset=" + claudeCode:
@@ -1271,9 +1273,11 @@ func (k *walker) wrapper(words []string, env *envFx, st *state, s *syntax.Stmt) 
 			default:
 				if strings.HasPrefix(word, "-u") && !strings.HasPrefix(word, "--") {
 					k.homeUnseen(word[2:], st, env)
+					env.noteUnset(word[2:])
 				}
 				if strings.HasPrefix(word, "--unset=") {
 					k.homeUnseen(word[8:], st, env)
+					env.noteUnset(word[8:])
 				}
 				_, _, assigns := splitAssignment(word)
 				dynName := startsDyn(word) || (hasDyn(word) && !assigns && strings.Contains(k.a.raw(word), "="))
@@ -1400,6 +1404,9 @@ func (k *walker) emitHub(args []string, st *state, env *envFx) {
 	k.emit(ghArgs, from, env, "gh")
 }
 
+const ghRepoUnreadable = "GH_REPO is set on some paths to this call and not on others, to different values, or to a value " +
+	"or by a write this hook cannot read (built at run time, read from input, appended to or declared local)"
+
 func (k *walker) emit(args []string, st *state, env *envFx, tool string) {
 	k.rerunTraps(st)
 	if (st.cmdVar || env.cmdVar) && k.mentionsPushOrPR() {
@@ -1417,9 +1424,13 @@ func (k *walker) emit(args []string, st *state, env *envFx, tool string) {
 			case st.ghRepoSet:
 				h.repo = st.ghRepo
 			}
-			if st.ghRepoAmbiguous && !env.ghRepoSet && h.repoUnreadable == "" {
-				h.repoUnreadable = "GH_REPO is set on some paths to this call and not on others, or to different values"
+			if h.repoUnreadable == "" && ((st.ghRepoAmbiguous && !env.ghRepoSet) ||
+				((env.ghRepoAppend || (env.ghRepoUnset && !env.ghRepoSet)) && (st.ghRepoSet || st.ghRepoAmbiguous))) {
+				h.repoUnreadable = ghRepoUnreadable
 			}
+		}
+		if h.repoUnreadable == "" && hasDyn(h.repo) {
+			h.repoUnreadable = "the repository it names is built at run time"
 		}
 		h.envRepo = k.a.ghRepoMentioned || env.ghRepoSet
 		h.repo, h.head, h.target = k.a.raw(h.repo), k.a.raw(h.head), k.a.raw(h.target)

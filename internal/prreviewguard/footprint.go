@@ -22,8 +22,9 @@ const (
 	fnvPrime  = 1099511628211
 )
 
-// mix folds the parts into the hash h.
-func mix(h uint64, parts ...string) uint64 {
+// mix hashes the parts, starting from fnvOffset.
+func mix(parts ...string) uint64 {
+	h := uint64(fnvOffset)
 	for _, part := range parts {
 		for index := range len(part) {
 			h ^= uint64(part[index])
@@ -49,27 +50,27 @@ func (a *analysis) footprint() footprint {
 	var f footprint
 	for name, defs := range a.funcs {
 		for index, def := range defs {
-			f.hashes[0] += mix(fnvOffset, name, strconv.Itoa(index), fmt.Sprintf("%p", def.body), strconv.FormatBool(def.maybe))
+			f.hashes[0] += mix(name, strconv.Itoa(index), fmt.Sprintf("%p", def.body), strconv.FormatBool(def.maybe))
 		}
 	}
 	for name, text := range a.aliases {
-		f.hashes[1] += mix(fnvOffset, name, text)
+		f.hashes[1] += mix(name, text)
 	}
 	for name, at := range a.aliasAt {
-		f.hashes[2] += mix(fnvOffset, name, strconv.Itoa(at))
+		f.hashes[2] += mix(name, strconv.Itoa(at))
 	}
 	for name, value := range a.known {
-		f.hashes[3] += mix(fnvOffset, name, value)
+		f.hashes[3] += mix(name, value)
 	}
 	for name, set := range a.namerefs {
-		f.hashes[4] += mix(fnvOffset, name, strconv.FormatBool(set))
+		f.hashes[4] += mix(name, strconv.FormatBool(set))
 	}
 	for name, set := range a.homeNamed {
-		f.hashes[5] += mix(fnvOffset, name, strconv.FormatBool(set))
+		f.hashes[5] += mix(name, strconv.FormatBool(set))
 	}
 	for name, pair := range a.configPairs {
 		if pair != nil {
-			f.hashes[6] += mix(fnvOffset, name, strings.Join(pair.keys, "\x00"), "\x01", strings.Join(pair.values, "\x00"))
+			f.hashes[6] += mix(name, strings.Join(pair.keys, "\x00"), "\x01", strings.Join(pair.values, "\x00"))
 		}
 	}
 	// [...] makes the compiler refuse a list that is not as long as the array it fills
