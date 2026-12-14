@@ -38,12 +38,13 @@ type state struct {
 	cmdVar    bool
 	ghRepo    string
 	ghRepoSet bool
-	piped     bool
-	hidden    string
-	cdLost    bool
+	// ghRepoAmbiguous is true when the paths to here disagree on GH_REPO: set on some and not on others,
+	// or set to different values.
+	ghRepoAmbiguous bool
+	piped           bool
+	hidden          string
+	cdLost          bool
 }
-
-const ambiguousRepo = ""
 
 func merge(a, b state) state {
 	out := a
@@ -60,10 +61,9 @@ func merge(a, b state) state {
 	out.gitDir = a.gitDir || b.gitDir
 	out.cmdVar = a.cmdVar || b.cmdVar
 	out.cdLost = a.cdLost || b.cdLost
-	switch {
-	case a.ghRepoSet && b.ghRepoSet && a.ghRepo != b.ghRepo:
-		out.ghRepo = ambiguousRepo
-	case !a.ghRepoSet && b.ghRepoSet:
+	out.ghRepoAmbiguous = a.ghRepoAmbiguous || b.ghRepoAmbiguous || a.ghRepoSet != b.ghRepoSet ||
+		(a.ghRepoSet && a.ghRepo != b.ghRepo)
+	if !a.ghRepoSet && b.ghRepoSet {
 		out.ghRepo = b.ghRepo
 	}
 	out.ghRepoSet = a.ghRepoSet || b.ghRepoSet
@@ -207,8 +207,8 @@ type analysis struct {
 }
 
 func entryKey(h *hit, cwd string, known bool) string {
-	return fmt.Sprintf("%s|%q|%s|%s|%s|%v|%v|%s|%v|%v|%q|%v", h.action, h.argv, h.repo, h.head, h.target, h.headSet, h.api,
-		h.reason, h.envRepo, h.ours, cwd, known)
+	return fmt.Sprintf("%s|%q|%s|%s|%s|%v|%v|%s|%s|%v|%v|%q|%v", h.action, h.argv, h.repo, h.head, h.target, h.headSet, h.api,
+		h.reason, h.repoUnreadable, h.envRepo, h.ours, cwd, known)
 }
 
 func (a *analysis) add(h *hit, cwd string, known bool) {
@@ -1013,7 +1013,7 @@ func fold(e *envFx, st *state) {
 	st.gitDir = st.gitDir || e.gitDir
 	st.cmdVar = st.cmdVar || e.cmdVar
 	if e.ghRepoSet {
-		st.ghRepo, st.ghRepoSet = e.ghRepo, true
+		st.ghRepo, st.ghRepoSet, st.ghRepoAmbiguous = e.ghRepo, true, false
 	}
 }
 

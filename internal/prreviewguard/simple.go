@@ -75,6 +75,9 @@ func (k *walker) simple(words []string, quoted []bool, env *envFx, st *state, s 
 			if w == claudeCode || hasDyn(w) {
 				st.clear = true
 			}
+			if w == "GH_REPO" {
+				st.ghRepo, st.ghRepoSet, st.ghRepoAmbiguous = "", false, false
+			}
 			k.homeUnseen(w, st, nil)
 		}
 		k.unsetFunctions(bwords[1:])
@@ -899,8 +902,8 @@ func carryBack(before, inner state, st *state) {
 	if inner.cmdVar != before.cmdVar {
 		st.cmdVar = inner.cmdVar
 	}
-	if inner.ghRepo != before.ghRepo || inner.ghRepoSet != before.ghRepoSet {
-		st.ghRepo, st.ghRepoSet = inner.ghRepo, inner.ghRepoSet
+	if inner.ghRepo != before.ghRepo || inner.ghRepoSet != before.ghRepoSet || inner.ghRepoAmbiguous != before.ghRepoAmbiguous {
+		st.ghRepo, st.ghRepoSet, st.ghRepoAmbiguous = inner.ghRepo, inner.ghRepoSet, inner.ghRepoAmbiguous
 	}
 }
 
@@ -1413,6 +1416,9 @@ func (k *walker) emit(args []string, st *state, env *envFx, tool string) {
 				h.repo = env.ghRepo
 			case st.ghRepoSet:
 				h.repo = st.ghRepo
+			}
+			if st.ghRepoAmbiguous && !env.ghRepoSet && h.repoUnreadable == "" {
+				h.repoUnreadable = "GH_REPO is set on some paths to this call and not on others, or to different values"
 			}
 		}
 		h.envRepo = k.a.ghRepoMentioned || env.ghRepoSet

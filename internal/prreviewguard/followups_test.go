@@ -231,3 +231,34 @@ func TestALoopBodyThatWritesWhatTheNextIterationReadsIsStillRead(t *testing.T) {
 		"a loop that breaks":           "for i in 1 2; do echo hi; break; done\ngh pr create --fill",
 	}, "@reviewed@", allowed, "")
 }
+
+// GH_REPO that differs between the paths to a call is not the clone's repository: a path that leaves it
+// unset and a path that sets it, or two paths that set different values, refuse the call.
+func TestAGHRepoThatDiffersBetweenPathsIsRefused(t *testing.T) {
+	fx := bypassFixture(t)
+	ifOther := "if [ -f /nonexistent ]; then export GH_REPO=nicodarge/unreviewed; else export GH_REPO=nicodarge/reviewed; fi; "
+	runCases(t, fx, map[string]string{
+		"two values, then the call":          ifOther + "gh pr create --fill",
+		"two values, then gh pr ready":       ifOther + "gh pr ready",
+		"a value, then another on one path":  "export GH_REPO=nicodarge/reviewed; if [ -f /x ]; then export GH_REPO=nicodarge/unreviewed; fi; gh pr create --fill",
+		"a value, then an assignment":        "export GH_REPO=nicodarge/reviewed; if [ -f /x ]; then GH_REPO=nicodarge/unreviewed; fi; gh pr create --fill",
+		"a value on one path only":           "if [ -f /nonexistent ]; then export GH_REPO=nicodarge/reviewed; fi; gh pr create --fill",
+		"a value, then an unset on one path": "export GH_REPO=nicodarge/reviewed; if [ -f /x ]; then unset GH_REPO; fi; gh pr create --fill",
+		"a value in a loop that may not run": "for i in $L; do export GH_REPO=nicodarge/reviewed; done; gh pr create --fill",
+	}, "@reviewed@", refused, "GH_REPO is set on some paths")
+	runCases(t, fx, map[string]string{
+		"a value on one path only":           "if [ -f /nonexistent ]; then export GH_REPO=nicodarge/reviewed; fi; gh pr create --fill",
+		"a value, then an unset on one path": "export GH_REPO=nicodarge/reviewed; if [ -f /x ]; then unset GH_REPO; fi; gh pr create --fill",
+	}, "@unreviewed@", refused, "GH_REPO is set on some paths")
+	runCases(t, fx, map[string]string{
+		"one value":                    "export GH_REPO=nicodarge/reviewed; gh pr create --fill",
+		"the same value on both paths": "if [ -f /x ]; then export GH_REPO=nicodarge/reviewed; else export GH_REPO=nicodarge/reviewed; fi; gh pr create --fill",
+		"a prefix after two values":    ifOther + "GH_REPO=nicodarge/reviewed gh pr create --fill",
+		"-R after two values":          ifOther + "gh pr create --fill -R nicodarge/reviewed",
+		"an overwrite after one path":  "if [ -f /x ]; then export GH_REPO=nicodarge/unreviewed; fi; export GH_REPO=nicodarge/reviewed; gh pr create --fill",
+		"an unset after a value":       "export GH_REPO=nicodarge/unreviewed; unset GH_REPO; gh pr create --fill",
+		"an unset after one path":      "if [ -f /x ]; then export GH_REPO=nicodarge/unreviewed; fi; unset GH_REPO; gh pr create --fill",
+		"a prefix and a repository":    "GH_REPO=nicodarge/other gh pr create --fill -R nicodarge/reviewed",
+		"no GH_REPO at all":            "if [ -f /x ]; then echo a; else echo b; fi; gh pr create --fill",
+	}, "@reviewed@", allowed, "")
+}
