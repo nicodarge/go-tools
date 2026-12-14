@@ -1,6 +1,10 @@
 package prreviewguard
 
-import "testing"
+import (
+	"os"
+	"path/filepath"
+	"testing"
+)
 
 // A restricted shell started behind a wrapper cannot cd, so a cd in what it runs does not move the call.
 func TestARestrictedShellBehindAWrapperLosesItsCd(t *testing.T) {
@@ -115,7 +119,16 @@ func TestSourceOfStdinFedByAFunctionOrAGroupLosesTheDirectory(t *testing.T) {
 // follows names, holds or is held by, leaves that directory unknown.
 func TestAFilesystemChangeBeforeACdLeavesTheDirectoryUnknown(t *testing.T) {
 	fx := bypassFixture(t)
+	dashed := filepath.Join(fx.tmp, "-X")
+	if err := os.Mkdir(dashed, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Symlink(fx.repo["reviewed"], filepath.Join(dashed, "rlnk")); err != nil {
+		t.Fatal(err)
+	}
 	runCases(t, fx, map[string]string{
+		"mv -t with a directory that starts with -":  "cd @tmp@; ln -s @unreviewed@ @tmp@/rlnk; mv -t -X @tmp@/rlnk; cd ./-X/rlnk\ngh pr create --fill",
+		"mv --target-directory apart, a - directory": "cd @tmp@; ln -s @unreviewed@ @tmp@/rlnk; mv --target-directory -X @tmp@/rlnk; cd ./-X/rlnk\ngh pr create --fill",
 		"mv of the clone":                               "mv @reviewed@ @reviewed@.x; cd @reviewed@\ngh pr create --fill",
 		"mv of the clone elsewhere":                     "mv @reviewed@ @tmp@/zzz; cd @reviewed@\ngh pr create --fill",
 		"chmod of the clone":                            "chmod 000 @reviewed@; cd @reviewed@\ngh pr create --fill",

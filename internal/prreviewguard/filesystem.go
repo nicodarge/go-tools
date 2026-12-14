@@ -33,18 +33,28 @@ func (k *walker) noteFilesystemChange(words []string, st *state) {
 	if index >= len(words) || !fsChangers[baseName(words[index])] {
 		return
 	}
-	options := true
+	options, takesNext := true, false
 	for _, word := range words[index+1:] {
 		switch {
+		case takesNext:
+			// getopt hands the next word to -t whatever it looks like: `mv -t -X f` moves f into ./-X
+			takesNext = false
+			k.touch(word, st)
 		case options && word == "--":
 			options = false
 		case options && strings.HasPrefix(word, "--"):
 			if _, value, ok := strings.Cut(word, "="); ok {
 				k.touch(value, st)
+			} else if len(word) > 3 && strings.HasPrefix("--target-directory", word) {
+				takesNext = true
 			}
 		case options && len(word) > 1 && strings.HasPrefix(word, "-"):
-			if _, value, ok := strings.Cut(word, "t"); ok && value != "" {
-				k.touch(value, st)
+			if _, value, ok := strings.Cut(word, "t"); ok {
+				if value != "" {
+					k.touch(value, st)
+				} else {
+					takesNext = true
+				}
 			}
 		default:
 			k.touch(word, st)
