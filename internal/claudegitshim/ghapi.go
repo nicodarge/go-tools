@@ -3,8 +3,10 @@ package claudegitshim
 import (
 	"encoding/json"
 	"fmt"
+	"maps"
 	"net/url"
 	"regexp"
+	"slices"
 	"strings"
 
 	"github.com/nicodarge/go-tools/internal/reviewverdict"
@@ -48,10 +50,31 @@ func apiQuery(endpoint string) string {
 	return query
 }
 
-// apiQueryChunks are the parameters of the endpoint's query string, split at `&`; a `;` is read as a
-// separator too.
+// apiQueryReadings are the parameters of the endpoint's query string under both readings of it: split at `&`
+// only, and split at `&` and at `;`. The server may do either, and a parameter is judged as each reading
+// finds it.
+func apiQueryReadings(endpoint string) [2][]string {
+	query := apiQuery(endpoint)
+	var ampersand []string
+	for _, chunk := range strings.Split(query, "&") {
+		if chunk != "" {
+			ampersand = append(ampersand, chunk)
+		}
+	}
+	return [2][]string{ampersand, strings.FieldsFunc(query, func(r rune) bool { return r == '&' || r == ';' })}
+}
+
+// apiQueryChunks are the parameters of both readings of the query string, each once.
 func apiQueryChunks(endpoint string) []string {
-	return strings.FieldsFunc(apiQuery(endpoint), func(r rune) bool { return r == '&' || r == ';' })
+	var chunks []string
+	for _, reading := range apiQueryReadings(endpoint) {
+		for _, chunk := range reading {
+			if !slices.Contains(chunks, chunk) {
+				chunks = append(chunks, chunk)
+			}
+		}
+	}
+	return chunks
 }
 
 type apiField struct {
@@ -149,15 +172,23 @@ func (s *Shim) apiCreate(endpoint, path string, fields []apiField, hasInput bool
 	}
 	var heads []head
 	var unreadable []string
-	for _, chunk := range apiQueryChunks(endpoint) {
-		key, value, _ := strings.Cut(chunk, "=")
-		if decoded, err := url.QueryUnescape(key); err == nil && decoded == "head" {
-			if text, decodeErr := url.QueryUnescape(value); decodeErr == nil {
-				heads = append(heads, head{text: text, set: true})
-			} else {
-				unreadable = append(unreadable, "the head in the query string cannot be read")
+	var perReading [2]map[head]bool
+	for reading, chunks := range apiQueryReadings(endpoint) {
+		perReading[reading] = map[head]bool{}
+		for _, chunk := range chunks {
+			key, value, _ := strings.Cut(chunk, "=")
+			if decoded, err := url.QueryUnescape(key); err == nil && decoded == "head" {
+				if text, decodeErr := url.QueryUnescape(value); decodeErr == nil {
+					heads = append(heads, head{text: text, set: true})
+					perReading[reading][head{text: text, set: true}] = true
+				} else {
+					unreadable = append(unreadable, "the head in the query string cannot be read")
+				}
 			}
 		}
+	}
+	if !maps.Equal(perReading[0], perReading[1]) {
+		unreadable = append(unreadable, "the head in the query string reads differently when `;` separates parameters")
 	}
 	for _, f := range fields {
 		if f.key != "head" {

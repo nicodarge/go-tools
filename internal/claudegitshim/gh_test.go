@@ -239,6 +239,8 @@ func TestDecideGh(t *testing.T) {
 		{"api search of an owner", "api search/issues?q=user%3Anicodarge+is%3Aopen", "archived"},
 		{"api search of an owner, archived out", "api search/issues?q=user%3Anicodarge+archived%3Afalse", ""},
 		{"api search of an owner after a semicolon", "api search/issues?x=1;q=user%3Anicodarge+is%3Aopen", "archived"},
+		{"api search of an owner with archived out cut by a trailing semicolon", "api search/issues?q=user%3Anicodarge+archived%3Afalse;", "archived"},
+		{"api search of an owner with archived out cut by a semicolon", "api search/issues?q=user%3Anicodarge+archived%3Afalse;is%3Aopen", "archived"},
 		{"api search of an owner after a semicolon, archived out", "api search/issues?x=1;q=user%3Anicodarge+archived%3Afalse", ""},
 		{"api search by a field", "api -X GET search/issues -f q=org:acme", "archived"},
 		{"api search by a field, archived out", "api -X GET search/issues -f q=org:acme~archived:false", ""},
