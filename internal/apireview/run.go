@@ -16,7 +16,7 @@ const (
 	logArgBytes     = 200
 	// maxSchemaResends is how many times in a row a request is sent again after a discarded reply.
 	maxSchemaResends = 2
-	// Compared as a string, whether or not the SDK release defines a constant for it.
+	// The pinned SDK has no constant for this stop reason.
 	stopSchemaEnforcementFailed anthropic.BetaStopReason = "schema_enforcement_failed"
 )
 
@@ -125,7 +125,7 @@ func (r *runner) run(ctx context.Context) runReport {
 		case anthropic.BetaStopReasonPauseTurn:
 			// The reply goes back as it is and the model carries on.
 		case anthropic.BetaStopReasonMaxTokens:
-			rep.err = fmt.Errorf("the reply was cut off at %d output tokens", maxOutputTokens)
+			rep.err = fmt.Errorf("the reply was cut off by the %d output token limit", maxOutputTokens)
 			return rep
 		case anthropic.BetaStopReasonRefusal:
 			rep.err = refusalError(msg)
