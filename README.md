@@ -621,7 +621,7 @@ api-review --prompt-file FILE --system-file FILE [--model ID] [--effort LEVEL] [
 | --- | --- | --- |
 | `--prompt-file` | none, required | The user message |
 | `--system-file` | none, required | The system prompt; a leading YAML front matter block (`---` to `---`) is dropped, so an agent definition can be passed as it is |
-| `--model` | `claude-sonnet-5-5` | The model; it must have a price in `internal/apireview/cost.go`, or the run is refused before any request |
+| `--model` | `claude-sonnet-5-6` | The model; it must have a price in `internal/apireview/cost.go`, or the run is refused before any request |
 | `--effort` | `high` | `output_config.effort`: `low`, `medium`, `high`, `xhigh` or `max` |
 | `--timeout` | `20m` | A Go duration bounding the whole run |
 | `--max-turns` | `60` | The most requests a run sends |
@@ -637,8 +637,8 @@ The client is the SDK's zero-argument one and the tool adds nothing to it. The S
 
 - Each turn is one streamed request that sets `thinking` to adaptive, `output_config.effort` from `--effort` and `max_tokens` to 64000, and sends the server-side `fallbacks: "default"` with its beta header, so a request a safety classifier declines is retried on the model Anthropic names for that category.
 - The system prompt carries a cache breakpoint, which caches the tools too since they render before it, and a top-level automatic breakpoint follows the end of the conversation as it grows.
-- The history is append-only: each reply goes back as received, thinking blocks included. The one exception is the API's own rule after a fallback in the middle of a reply: the thinking and tool calls before the last `fallback` block are left out, and the calls there are not run.
-- `tool_use` runs the tools and sends their results; `end_turn` ends the run and its text blocks are the result; `pause_turn` sends the reply back as it is; `max_tokens`, `refusal` and any other stop reason end the run as an error, and a reply cut off at `max_tokens` never has its tool calls run.
+- The history is append-only: each reply goes back as received, thinking blocks included, apart from a reply discarded for `schema_enforcement_failed` (below). The one edit to a reply is the API's own rule after a fallback in the middle of it: the thinking and tool calls before the last `fallback` block are left out, and the calls there are not run.
+- `tool_use` runs the tools and sends their results; `end_turn` ends the run and its text blocks are the result; `pause_turn` sends the reply back as it is; `schema_enforcement_failed` (a model's output never matched a strict tool schema) discards the reply, runs none of its tool calls and sends the same request again, at most twice in a row before the run ends as an error, and each discarded reply counts as a turn and is billed; `max_tokens`, `refusal` and any other stop reason end the run as an error, and a reply cut off at `max_tokens` never has its tool calls run.
 
 ### Tools
 

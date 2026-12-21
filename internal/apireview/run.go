@@ -14,9 +14,13 @@ import (
 const (
 	maxOutputTokens = 64000
 	logArgBytes     = 200
+	// maxSchemaResends is how many times in a row a request is sent again after a discarded reply.
+	maxSchemaResends = 2
+	// The pinned SDK has no constant for this stop reason.
+	stopSchemaEnforcementFailed anthropic.BetaStopReason = "schema_enforcement_failed"
 )
 
-var errMaxTurns = errors.New("the model was still calling tools when the turn limit was reached")
+var errMaxTurns = errors.New("the model had not ended its turn when the turn limit was reached")
 
 // runner holds what one review needs: the request that stays the same from turn to turn and the
 // tools' view of the checkout.
@@ -70,10 +74,12 @@ func (r *runner) logf(format string, args ...any) {
 }
 
 // run drives the conversation until the model ends a turn without asking for a tool, or until
-// something goes wrong. The history only ever grows: each reply is appended as received.
+// something goes wrong. The history only ever grows: each reply is appended as received, except one
+// that failed schema enforcement, which is dropped and its request sent again.
 func (r *runner) run(ctx context.Context) runReport {
 	var rep runReport
 	messages := []anthropic.BetaMessageParam{anthropic.NewBetaUserMessage(anthropic.NewBetaTextBlock(r.prompt))}
+	discarded := 0
 	for rep.turns < r.maxTurns {
 		rep.turns++
 		params := r.params
@@ -93,6 +99,17 @@ func (r *runner) run(ctx context.Context) runReport {
 		}
 		r.logf("turn %d: stop_reason=%s input=%d output=%d cache_write=%d cache_read=%d", rep.turns, msg.StopReason,
 			msg.Usage.InputTokens, msg.Usage.OutputTokens, msg.Usage.CacheCreationInputTokens, msg.Usage.CacheReadInputTokens)
+		// Such a reply can hold a cut-off tool call: none of its calls run and it is not echoed.
+		if msg.StopReason == stopSchemaEnforcementFailed {
+			if discarded == maxSchemaResends {
+				rep.err = fmt.Errorf("the model's output failed schema enforcement %d times in a row", discarded+1)
+				return rep
+			}
+			discarded++
+			r.logf("discarding the reply and sending the request again (%d of %d)", discarded, maxSchemaResends)
+			continue
+		}
+		discarded = 0
 		messages = append(messages, echo(msg))
 		switch msg.StopReason {
 		case anthropic.BetaStopReasonEndTurn:
@@ -108,7 +125,7 @@ func (r *runner) run(ctx context.Context) runReport {
 		case anthropic.BetaStopReasonPauseTurn:
 			// The reply goes back as it is and the model carries on.
 		case anthropic.BetaStopReasonMaxTokens:
-			rep.err = fmt.Errorf("the reply was cut off at %d output tokens", maxOutputTokens)
+			rep.err = fmt.Errorf("the reply was cut off by the %d output token limit", maxOutputTokens)
 			return rep
 		case anthropic.BetaStopReasonRefusal:
 			rep.err = refusalError(msg)

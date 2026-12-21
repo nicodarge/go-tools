@@ -21,7 +21,7 @@ import (
 )
 
 const (
-	defaultModel    = "claude-sonnet-5-5"
+	defaultModel    = "claude-sonnet-5-6"
 	defaultEffort   = "high"
 	defaultTimeout  = 20 * time.Minute
 	defaultMaxTurns = 60

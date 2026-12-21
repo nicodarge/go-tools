@@ -234,7 +234,7 @@ func mustPrice(t *testing.T, model string) price {
 
 func TestRunToolRoundTrip(t *testing.T) {
 	tr := newTree(t)
-	const sonnet = "claude-sonnet-5-5"
+	const sonnet = "claude-sonnet-5-6"
 	t1 := tokens{in: 100, cacheWrite: 2000, out: 50}
 	t2 := tokens{in: 30, cacheWrite: 10, cacheRead: 2000, out: 20}
 	api := newFakeAPI(t,
@@ -399,7 +399,7 @@ func TestRunTimeout(t *testing.T) {
 
 func TestRunStopsAtMaxTurns(t *testing.T) {
 	tr := newTree(t)
-	api := newFakeAPI(t, turn("claude-sonnet-5-5", tokens{in: 10, out: 5}, "tool_use", nil, toolBlock(0, "toolu_x", "read", `{"path":"a.txt"}`)))
+	api := newFakeAPI(t, turn("claude-sonnet-5-6", tokens{in: 10, out: 5}, "tool_use", nil, toolBlock(0, "toolu_x", "read", `{"path":"a.txt"}`)))
 	res := runMain(t, append(inputs(t, tr), "--max-turns", "2")...)
 	if res.code != 1 || !res.out.IsError || res.out.Subtype != "error_max_turns" || res.out.NumTurns != 2 {
 		t.Errorf("exit %d, %+v", res.code, res.out)
@@ -412,13 +412,13 @@ func TestRunStopsAtMaxTurns(t *testing.T) {
 func TestRunToolErrorsAreResults(t *testing.T) {
 	tr := newTree(t)
 	api := newFakeAPI(t,
-		turn("claude-sonnet-5-5", tokens{in: 10, out: 5}, "tool_use", nil,
+		turn("claude-sonnet-5-6", tokens{in: 10, out: 5}, "tool_use", nil,
 			toolBlock(0, "toolu_1", "read", `{"path":"../outside/secret.txt"}`),
 			toolBlock(1, "toolu_2", "read", `{"path":"a.txt"}`),
 			toolBlock(2, "toolu_3", "bash", `{"command":"id"}`),
 			toolBlock(3, "toolu_4", "grep", `{"pattern":"(","extra":1}`),
 		),
-		turn("claude-sonnet-5-5", tokens{in: 10, out: 5}, "end_turn", nil, textBlock(0, "done")),
+		turn("claude-sonnet-5-6", tokens{in: 10, out: 5}, "end_turn", nil, textBlock(0, "done")),
 	)
 	res := runMain(t, inputs(t, tr)...)
 	if res.code != 0 || res.out.IsError || res.out.Result != "done" {
@@ -448,7 +448,7 @@ func TestRunToolErrorsAreResults(t *testing.T) {
 
 func TestRunRefusal(t *testing.T) {
 	tr := newTree(t)
-	newFakeAPI(t, turn("claude-sonnet-5-5", tokens{in: 10, out: 5}, "refusal",
+	newFakeAPI(t, turn("claude-sonnet-5-6", tokens{in: 10, out: 5}, "refusal",
 		map[string]any{"type": "refusal", "category": "bio", "explanation": "not today"},
 		toolBlock(0, "toolu_1", "read", `{"path":"a.txt"}`)))
 	res := runMain(t, inputs(t, tr)...)
@@ -464,7 +464,7 @@ func TestRunRefusal(t *testing.T) {
 
 func TestRunMaxTokens(t *testing.T) {
 	tr := newTree(t)
-	api := newFakeAPI(t, turn("claude-sonnet-5-5", tokens{in: 10, out: 64000}, "max_tokens", nil, toolBlock(0, "toolu_1", "read", `{"path":"a.`)))
+	api := newFakeAPI(t, turn("claude-sonnet-5-6", tokens{in: 10, out: 64000}, "max_tokens", nil, toolBlock(0, "toolu_1", "read", `{"path":"a.`)))
 	res := runMain(t, inputs(t, tr)...)
 	if res.code != 1 || !res.out.IsError || !strings.Contains(res.out.Result, "cut off") {
 		t.Fatalf("exit %d, %+v", res.code, res.out)
@@ -477,8 +477,8 @@ func TestRunMaxTokens(t *testing.T) {
 func TestRunPauseTurnResendsTheReply(t *testing.T) {
 	tr := newTree(t)
 	api := newFakeAPI(t,
-		turn("claude-sonnet-5-5", tokens{in: 10, out: 5}, "pause_turn", nil, textBlock(0, "partial")),
-		turn("claude-sonnet-5-5", tokens{in: 10, out: 5}, "end_turn", nil, textBlock(0, "whole")),
+		turn("claude-sonnet-5-6", tokens{in: 10, out: 5}, "pause_turn", nil, textBlock(0, "partial")),
+		turn("claude-sonnet-5-6", tokens{in: 10, out: 5}, "end_turn", nil, textBlock(0, "whole")),
 	)
 	res := runMain(t, inputs(t, tr)...)
 	if res.code != 0 || res.out.Result != "whole" || res.out.NumTurns != 2 {
@@ -490,9 +490,97 @@ func TestRunPauseTurnResendsTheReply(t *testing.T) {
 	}
 }
 
+// schemaFailure is a reply that failed schema enforcement: a complete tool call, then one cut off in
+// a block that never closes.
+func schemaFailure(u tokens) http.HandlerFunc {
+	return turn("claude-sonnet-5-6", u, "schema_enforcement_failed", nil,
+		thinkingBlock("discarded thought", "sig-discarded"),
+		toolBlock(1, "toolu_kept", "read", `{"path":"sub/b.txt"}`),
+		toolBlock(2, "toolu_cut", "read", `{"path":"sub/`)[:2],
+	)
+}
+
+func TestRunSchemaEnforcementFailureResendsTheRequest(t *testing.T) {
+	tr := newTree(t)
+	const sonnet = "claude-sonnet-5-6"
+	u := tokens{in: 100, out: 40}
+	api := newFakeAPI(t,
+		turn(sonnet, u, "tool_use", nil, toolBlock(0, "toolu_01", "read", `{"path":"a.txt"}`)),
+		schemaFailure(u),
+		turn(sonnet, u, "end_turn", nil, textBlock(0, "done")),
+	)
+	res := runMain(t, inputs(t, tr)...)
+	if res.code != 0 || res.out.IsError || res.out.Result != "done" {
+		t.Fatalf("exit %d, %+v (%s)", res.code, res.out, res.stderr)
+	}
+	reqs := api.requests()
+	if len(reqs) != 3 || res.out.NumTurns != 3 {
+		t.Fatalf("%d requests, num_turns %d, want 3", len(reqs), res.out.NumTurns)
+	}
+	if fmt.Sprint(reqs[1]) != fmt.Sprint(reqs[2]) {
+		t.Errorf("the request was not sent again as it was:\n%v\n%v", reqs[1], reqs[2])
+	}
+	if strings.Contains(res.stderr, "sub/") {
+		t.Errorf("a tool call of the discarded reply ran: %q", res.stderr)
+	}
+	want := usage{InputTokens: 300, OutputTokens: 120}
+	if res.out.Usage != want || !near(res.out.TotalCostUSD, mustPrice(t, sonnet).cost(want)) {
+		t.Errorf("usage %+v, cost %v: the discarded reply is billed", res.out.Usage, res.out.TotalCostUSD)
+	}
+}
+
+func TestRunSchemaEnforcementFailureIsBounded(t *testing.T) {
+	tr := newTree(t)
+	api := newFakeAPI(t, schemaFailure(tokens{in: 10, out: 5}))
+	res := runMain(t, inputs(t, tr)...)
+	if res.code != 1 || !res.out.IsError || res.out.Subtype != "error_during_execution" || res.out.APIErrorStatus != nil {
+		t.Fatalf("exit %d, %+v", res.code, res.out)
+	}
+	if want := "schema enforcement 3 times in a row"; !strings.Contains(res.out.Result, want) {
+		t.Errorf("result %q lacks %q", res.out.Result, want)
+	}
+	reqs := api.requests()
+	if len(reqs) != 3 {
+		t.Fatalf("%d requests, want the first and two resends", len(reqs))
+	}
+	if n := len(dig(t, reqs[2], "messages").([]any)); n != 1 {
+		t.Errorf("%d messages in the last request, want the prompt only", n)
+	}
+	if want := (usage{InputTokens: 30, OutputTokens: 15}); res.out.Usage != want {
+		t.Errorf("usage = %+v, want %+v", res.out.Usage, want)
+	}
+}
+
+func TestRunSchemaEnforcementBoundCountsFailuresInARow(t *testing.T) {
+	tr := newTree(t)
+	u := tokens{in: 10, out: 5}
+	newFakeAPI(t,
+		schemaFailure(u),
+		schemaFailure(u),
+		turn("claude-sonnet-5-6", u, "tool_use", nil, toolBlock(0, "toolu_01", "read", `{"path":"a.txt"}`)),
+		schemaFailure(u),
+		schemaFailure(u),
+		turn("claude-sonnet-5-6", u, "end_turn", nil, textBlock(0, "done")),
+	)
+	res := runMain(t, inputs(t, tr)...)
+	if res.code != 0 || res.out.Result != "done" || res.out.NumTurns != 6 {
+		t.Errorf("exit %d, %+v", res.code, res.out)
+	}
+}
+
+func TestDefaultModel(t *testing.T) {
+	cfg, err := parseFlags([]string{"--prompt-file", "p", "--system-file", "s"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if cfg.model != "claude-sonnet-5-6" {
+		t.Errorf("default model = %q", cfg.model)
+	}
+}
+
 func TestRunFallbackBoundary(t *testing.T) {
 	tr := newTree(t)
-	const sonnet, opus = "claude-sonnet-5-5", "claude-opus-5-5"
+	const sonnet, opus = "claude-sonnet-5-6", "claude-opus-5-5"
 	t1 := tokens{in: 100, out: 40}
 	t2 := tokens{in: 20, out: 10}
 	api := newFakeAPI(t,
@@ -534,7 +622,7 @@ func TestRunUnpricedServedModelIsCostedAtTheRequestedRate(t *testing.T) {
 	if res.code != 0 || res.out.IsError || res.out.Result != "done" {
 		t.Fatalf("exit %d, %+v: the review must be kept", res.code, res.out)
 	}
-	if want := mustPrice(t, "claude-sonnet-5-5").cost(usage{InputTokens: 1000, OutputTokens: 500}); !near(res.out.TotalCostUSD, want) {
+	if want := mustPrice(t, "claude-sonnet-5-6").cost(usage{InputTokens: 1000, OutputTokens: 500}); !near(res.out.TotalCostUSD, want) {
 		t.Errorf("cost = %v, want the requested model's rate: %v", res.out.TotalCostUSD, want)
 	}
 	if !strings.Contains(res.stderr, "warning") || !strings.Contains(res.stderr, "claude-mystery-1") {
@@ -544,7 +632,7 @@ func TestRunUnpricedServedModelIsCostedAtTheRequestedRate(t *testing.T) {
 
 func TestRunEmptyReplyIsNotAnError(t *testing.T) {
 	tr := newTree(t)
-	newFakeAPI(t, turn("claude-sonnet-5-5", tokens{in: 10, out: 1}, "end_turn", nil))
+	newFakeAPI(t, turn("claude-sonnet-5-6", tokens{in: 10, out: 1}, "end_turn", nil))
 	res := runMain(t, inputs(t, tr)...)
 	if res.code != 0 || res.out.IsError || res.out.Result != "" {
 		t.Errorf("exit %d, %+v", res.code, res.out)
@@ -576,7 +664,7 @@ func TestMainUsageErrors(t *testing.T) {
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
-			api := newFakeAPI(t, turn("claude-sonnet-5-5", tokens{}, "end_turn", nil))
+			api := newFakeAPI(t, turn("claude-sonnet-5-6", tokens{}, "end_turn", nil))
 			res := runMain(t, tt.args...)
 			if res.code != 1 || !res.out.IsError || !strings.Contains(res.out.Result, tt.want) {
 				t.Errorf("exit %d, %+v, want an error containing %q", res.code, res.out, tt.want)
@@ -623,7 +711,7 @@ func TestFederationEnvironmentIsReadAgainOnReexchange(t *testing.T) {
 		w.Header().Set("Content-Type", "application/json")
 		_ = json.NewEncoder(w).Encode(map[string]any{"access_token": fmt.Sprintf("access-%d", n), "token_type": "Bearer", "expires_in": 3600})
 	})
-	reply := turn("claude-sonnet-5-5", tokens{in: 10, out: 5}, "end_turn", nil, textBlock(0, "ok"))
+	reply := turn("claude-sonnet-5-6", tokens{in: 10, out: 5}, "end_turn", nil, textBlock(0, "ok"))
 	mux.HandleFunc("/v1/messages", func(w http.ResponseWriter, r *http.Request) {
 		mu.Lock()
 		authorizations = append(authorizations, r.Header.Get("Authorization"))
