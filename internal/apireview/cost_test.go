@@ -83,3 +83,18 @@ func TestSonnet5Price(t *testing.T) {
 		t.Errorf("price = %+v, want %+v", p, want)
 	}
 }
+
+func TestClaude56Prices(t *testing.T) {
+	for model, want := range map[string]price{
+		"claude-sonnet-5-6": {input: 2, output: 10, cacheRead: 0.10, cacheWrite: 2.50},
+		"claude-opus-5-6":   {input: 4, output: 20, cacheRead: 0.20, cacheWrite: 5},
+	} {
+		p, err := priceFor(model)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if p != want {
+			t.Errorf("%s: price = %+v, want %+v", model, p, want)
+		}
+	}
+}

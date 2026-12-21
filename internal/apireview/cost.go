@@ -33,7 +33,9 @@ type price struct {
 var prices = map[string]price{
 	"claude-sonnet-5":   {input: 2, output: 10, cacheRead: 0.20, cacheWrite: 2.50},
 	"claude-sonnet-5-5": {input: 2, output: 10, cacheRead: 0.10, cacheWrite: 2.50},
+	"claude-sonnet-5-6": {input: 2, output: 10, cacheRead: 0.10, cacheWrite: 2.50},
 	"claude-opus-5-5":   {input: 4, output: 20, cacheRead: 0.20, cacheWrite: 5},
+	"claude-opus-5-6":   {input: 4, output: 20, cacheRead: 0.20, cacheWrite: 5},
 	"claude-fable-5-2":  {input: 8, output: 40, cacheRead: 0.20, cacheWrite: 10},
 }
 
