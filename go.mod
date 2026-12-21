@@ -3,7 +3,7 @@ module github.com/nicodarge/go-tools
 go 1.27.4
 
 require (
-	github.com/anthropics/anthropic-sdk-go/v2 v2.24.0
+	github.com/anthropics/anthropic-sdk-go/v2 v2.25.0
 	go.yaml.in/yaml/v4 v4.0.0
 	golang.org/x/mod v0.44.0
 	golang.org/x/sys v0.51.0
@@ -27,4 +27,5 @@ require (
 	go.opentelemetry.io/otel/metric v1.33.0 // indirect
 	go.opentelemetry.io/otel/trace v1.33.0 // indirect
 	golang.org/x/sync v0.25.0 // indirect
+	golang.org/x/text v0.27.0 // indirect
 )
