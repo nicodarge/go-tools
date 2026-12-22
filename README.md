@@ -347,6 +347,7 @@ These are not reached, or not judged, by the shim:
 - a program that starts its command with another `PATH` (`env -i`, `command -p`, `sudo`, a service manager, a terminal multiplexer whose server was started elsewhere);
 - a command that names the real binary by absolute path (`/usr/bin/git push --no-verify`; the helpers of the agents' recipes call `/usr/bin/git` and `/usr/bin/gh` that way and keep their own checks), or a `PATH` reordered so that the shim is not first;
 - anything that prints or uses a credential without `gh auth token`: `gh auth git-credential get`, `git credential fill`, a credential helper, a program that reads the token from the environment or from `~/.config/gh`;
+- an alias that replaces a deprecated built-in (`whatchanged`, `pack-redundant`; `git --list-cmds=deprecated`): git runs the alias, the shim reads the call as the built-in;
 - the pre-commit skip list: `SKIP=<hook> git commit` skips named hooks without `--no-verify`;
 - another program that talks to GitHub's API or to git's transport directly (`curl`, a library, a transport helper such as `git remote-https` driven by hand);
 - the hooks of `merge`, `pull`, `am`, `rebase`, `cherry-pick` and every subcommand besides `push` and `commit`: they are only read for `--no-verify`, not held to the managed hooks directory;
