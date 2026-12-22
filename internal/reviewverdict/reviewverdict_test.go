@@ -93,11 +93,7 @@ func TestCheck(t *testing.T) {
 		{name: "a repository with a .git suffix is not this one", req: Request{Repo: "nicodarge/ours.git"},
 			refused: "runs in the clone of nicodarge/ours"},
 		{name: "a repository of another owner", req: Request{Repo: "other/repo"}, setup: clean},
-		{name: "a nicodarge repository named another way", req: Request{EnvRepo: true}, setup: clean},
 		{name: "outside a clone, naming a nicodarge repository", req: Request{Repo: "nicodarge/ours"},
-			refused: "outside a git clone",
-			setup:   func(w *world, _, _ string) string { return w.mkdir(w.tmp + "/plain") }},
-		{name: "outside a clone, naming a nicodarge repository another way", req: Request{EnvRepo: true},
 			refused: "outside a git clone",
 			setup:   func(w *world, _, _ string) string { return w.mkdir(w.tmp + "/plain") }},
 		{name: "outside a clone, naming another repository", req: Request{Repo: "other/repo"},
@@ -304,8 +300,8 @@ func TestOriginPattern(t *testing.T) {
 		"https://github.com.evil.example/nicodarge/ours": false,
 		"/srv/clone": false,
 	} {
-		if got := OriginPattern.MatchString(url); got != want {
-			t.Errorf("OriginPattern(%q) = %v, want %v", url, got, want)
+		if got := originPattern.MatchString(url); got != want {
+			t.Errorf("originPattern(%q) = %v, want %v", url, got, want)
 		}
 	}
 }
@@ -350,8 +346,8 @@ func TestVerdictsSplitsTheFile(t *testing.T) {
 
 func TestShort(t *testing.T) {
 	for sha, want := range map[string]string{"": "", "abc": "abc", "abcdefg": "abcdefg", "abcdefgh": "abcdefg"} {
-		if got := Short(sha); got != want {
-			t.Errorf("Short(%q) = %q, want %q", sha, got, want)
+		if got := short(sha); got != want {
+			t.Errorf("short(%q) = %q, want %q", sha, got, want)
 		}
 	}
 }

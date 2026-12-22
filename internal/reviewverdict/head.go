@@ -84,7 +84,7 @@ func (c Checker) pullRequestHead(cwd, named, target string, ours []Remote) (bran
 		heads = []prHead{one}
 	}
 	head := heads[0].Head
-	if head.Ref == "" || !FullSHA.MatchString(head.SHA) {
+	if head.Ref == "" || !fullSHA.MatchString(head.SHA) {
 		return "", "", "the pull request's head branch could not be read"
 	}
 	if slug == "" {

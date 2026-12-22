@@ -52,15 +52,6 @@ builds:
     goarch: [amd64, arm64]
     flags: [-trimpath]
 
-  - id: claude-pr-review-guard
-    main: ./cmd/claude-pr-review-guard
-    binary: claude-pr-review-guard
-    env:
-      - CGO_ENABLED=0
-    goos: [linux]
-    goarch: [amd64, arm64]
-    flags: [-trimpath]
-
   - id: claude-git-shim
     main: ./cmd/claude-git-shim
     binary: claude-git-shim

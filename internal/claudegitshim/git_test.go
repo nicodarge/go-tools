@@ -56,6 +56,7 @@ func TestDecideGit(t *testing.T) {
 		"[credential \"https://gist.github.com\"]\n\thelper =\n\thelper = !/usr/bin/gh auth git-credential\n")
 
 	execPath := w.run(work, "--exec-path")
+	noPrograms := w.mkdir(w.tmp + "/no-programs")
 	tests := []struct {
 		name    string
 		cwd     string
@@ -83,6 +84,40 @@ func TestDecideGit(t *testing.T) {
 			wantEnv: []string{"CLAUDECODE=1", "CLAUDE_GIT_SHIM_HOPS=1"}},
 		{name: "an empty CLAUDECODE is replaced", cwd: work, args: "push", env: []string{"CLAUDECODE="}, wantEnv: []string{"CLAUDECODE=1"}},
 		{name: "a cleared CLAUDECODE is set again", cwd: work, args: "push", env: []string{"CLAUDECODE=0"}, wantEnv: []string{"CLAUDECODE=1"}},
+		{name: "send-pack runs no hook", cwd: work, args: "send-pack ../clone.git feat",
+			refused: "git send-pack pushes without running any hook"},
+		{name: "http-push runs no hook", cwd: work, args: "http-push origin",
+			refused: "git http-push pushes without running any hook"},
+		{name: "subtree push gets CLAUDECODE", cwd: work, args: "subtree push --prefix=d origin b",
+			env: []string{"CLAUDECODE="}, wantEnv: []string{"CLAUDECODE=1"}},
+		{name: "subtree push with another hooks directory", cwd: work,
+			args: "-c core.hooksPath=/dev/null subtree push --prefix=d origin b", refused: "not the managed hooks directory"},
+		{name: "subtree split pushes nothing", cwd: work, args: "-c core.hooksPath=/dev/null subtree split --prefix=d"},
+		{name: "push as the value of -P", cwd: work, args: "-c core.hooksPath=/dev/null subtree split -P push"},
+		{name: "push as a ref of subtree add", cwd: work, args: "-c core.hooksPath=/dev/null subtree add --prefix=x . push"},
+		{name: "subtree push after options and their values", cwd: work,
+			args: "-c core.hooksPath=/dev/null subtree -qP d --mess m push origin b", refused: "not the managed hooks directory"},
+		{name: "an alias does not hide the git-subtree program", cwd: work,
+			args:    "-c alias.subtree=version -c core.hooksPath=/dev/null subtree push --prefix=d origin b",
+			refused: "not the managed hooks directory"},
+		{name: "an alias does not hide the git-http-push program", cwd: work, args: "-c alias.http-push=version http-push origin",
+			refused: "git http-push pushes without running any hook"},
+		{name: "an alias is expanded when another exec path lacks the program", cwd: work,
+			args: "--exec-path=" + noPrograms + " -c alias.subtree=send-pack subtree x", refused: "git send-pack pushes"},
+		{name: "for-each-repo push", cwd: work, args: "for-each-repo --config=maintenance.repo push --no-verify",
+			refused: "git for-each-repo"},
+		{name: "for-each-repo commit", cwd: work, args: "for-each-repo --config=maintenance.repo commit --no-verify -m x",
+			refused: "git for-each-repo"},
+		{name: "for-each-repo push after its options", cwd: work,
+			args: "for-each-repo --config maintenance.repo --keep-going -- push", refused: "git for-each-repo"},
+		{name: "for-each-repo global options before the command", cwd: work,
+			args: "for-each-repo --conf r.p -c core.hooksPath=/dev/null push", refused: "git for-each-repo"},
+		{name: "for-each-repo maintenance", cwd: work, args: "for-each-repo --config=maintenance.repo maintenance run"},
+		{name: "for-each-repo maintenance after its options", cwd: work,
+			args: "for-each-repo --config maintenance.repo --keep-going maintenance run --schedule=hourly"},
+		{name: "for-each-repo maintenance after abbreviations and --", cwd: work,
+			args: "for-each-repo --keep --config=r.p -- maintenance run"},
+		{name: "for-each-repo usage", cwd: work, args: "for-each-repo -h"},
 		{name: "push --no-verify", cwd: work, args: "push --no-verify", refused: "skips the managed hooks"},
 		{name: "push --no-verif", cwd: work, args: "push origin feat --no-verif", refused: "skips the managed hooks"},
 		{name: "push --no-verify behind global options", cwd: work, args: "-C . -c color.ui=never push --no-verify", refused: "skips the managed hooks"},

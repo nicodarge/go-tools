@@ -143,6 +143,10 @@ func (s *Shim) resolveGit(gitPath string, args []string) (gitCmd, error) {
 		if listErr != nil || builtin {
 			return cmd, listErr
 		}
+		external, listErr := s.isExternal(gitPath, cmd)
+		if listErr != nil || external {
+			return cmd, listErr
+		}
 		if depth >= maxAliasDepth {
 			return cmd, errors.New("git aliases nest too deep to read")
 		}
@@ -171,12 +175,14 @@ func (s *Shim) resolveGit(gitPath string, args []string) (gitCmd, error) {
 	}
 }
 
-// listCommands is `git --list-cmds=groups` of the git the call runs: one command name per line.
-func (s *Shim) listCommands(gitPath, groups string) (map[string]bool, error) {
-	if known, ok := s.listed[groups]; ok {
+// listCommands is `git <globals> --list-cmds=groups` of the git the call runs: one command name per line.
+func (s *Shim) listCommands(gitPath, groups string, globals ...string) (map[string]bool, error) {
+	args := append(append([]string{}, globals...), "--list-cmds="+groups)
+	key := strings.Join(args, "\x00")
+	if known, ok := s.listed[key]; ok {
 		return known, nil
 	}
-	out, code, err := s.run(gitTimeout, s.Cwd, gitPath, "--list-cmds="+groups)
+	out, code, err := s.run(gitTimeout, s.Cwd, gitPath, args...)
 	switch {
 	case err != nil:
 		return nil, fmt.Errorf("could not run git to list its commands: %w", err)
@@ -187,7 +193,7 @@ func (s *Shim) listCommands(gitPath, groups string) (map[string]bool, error) {
 	if s.listed == nil {
 		s.listed = map[string]map[string]bool{}
 	}
-	s.listed[groups] = known
+	s.listed[key] = known
 	return known, nil
 }
 
@@ -201,9 +207,19 @@ func (s *Shim) isBuiltin(gitPath, name string) (bool, error) {
 	return builtins[name], err
 }
 
+// isExternal reports whether git finds a git-<name> program, in its exec path or in PATH, which it also
+// runs before it looks at an alias of that name.
+func (s *Shim) isExternal(gitPath string, cmd gitCmd) (bool, error) {
+	var globals []string
+	if cmd.execPath {
+		globals = []string{"--exec-path=" + cmd.execDir}
+	}
+	known, err := s.listCommands(gitPath, "main,others", globals...)
+	return known[cmd.sub], err
+}
+
 // checkAutocorrect refuses a subcommand git does not know when help.autocorrect would run a command
-// it guesses, which may be a push. The commands git knows are the ones it lists: its built-ins, those in
-// its exec path and the git-* programs in PATH.
+// it guesses, which may be a push.
 func (s *Shim) checkAutocorrect(gitPath string, cmd gitCmd) error {
 	value, _, err := s.gitConfigValue(gitPath, cmd, "help.autocorrect")
 	if err != nil {
@@ -211,13 +227,6 @@ func (s *Shim) checkAutocorrect(gitPath string, cmd gitCmd) error {
 	}
 	switch strings.ToLower(strings.TrimSpace(value)) {
 	case "", "never", "show", "prompt", "0", "false", "no", "off":
-		return nil
-	}
-	known, err := s.listCommands(gitPath, "builtins,main,others")
-	if err != nil {
-		return err
-	}
-	if known[cmd.sub] {
 		return nil
 	}
 	return fmt.Errorf("git %s is not a command and help.autocorrect would run the one it guesses", cmd.sub)

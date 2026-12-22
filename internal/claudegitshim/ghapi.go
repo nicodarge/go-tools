@@ -147,7 +147,7 @@ var (
 // apiCreate judges POST repos/<owner>/<repo>/pulls as `gh pr create` is judged: the head branch comes
 // from a `head` field or the query, `{branch}` is the current branch, and the shared verdict check decides.
 // A repository named by id, a head read from a file or a body, and several heads are refused once the
-// call runs in a nicodarge clone, as in the text hook.
+// call runs in a nicodarge clone.
 func (s *Shim) apiCreate(endpoint, path string, fields []apiField, hasInput bool) string {
 	what := "gh api (opens a pull request)"
 	parts := strings.Split(path, "/")
