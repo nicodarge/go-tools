@@ -3,12 +3,15 @@ package claudegitshim
 import (
 	"fmt"
 	"path/filepath"
+	"slices"
 	"strings"
 )
 
 var (
 	hookedCommands  = setOf("push", "commit", "merge", "pull", "am", "rebase", "cherry-pick")
 	managedCommands = setOf("push", "commit")
+	// unhookedPushes send refs without running any hook.
+	unhookedPushes = setOf("send-pack", "http-push")
 )
 
 // decideGit applies the git rules to args (without argv[0]): the refusal, or "" with the environment
@@ -27,14 +30,19 @@ func (s *Shim) decideGit(args []string) (reason string, extra []string) {
 			return reason, nil
 		}
 	}
-	if cmd.info || !hookedCommands[cmd.sub] {
+	if !cmd.info && unhookedPushes[cmd.sub] {
+		return fmt.Sprintf("git %s pushes without running any hook; use git push", cmd.sub), nil
+	}
+	// git-subtree is a script whose own `git push` is the real binary, so the call that starts it is judged.
+	subtreePush := cmd.sub == "subtree" && slices.Contains(cmd.rest, "push")
+	if cmd.info || !hookedCommands[cmd.sub] && !subtreePush {
 		return "", nil
 	}
 	if skipsHooks(cmd.sub, cmd.rest) {
 		return fmt.Sprintf("git %s --no-verify (or -n, or an abbreviation) skips the managed hooks; commit and push "+
 			"without it, and fix what the hooks report", cmd.sub), nil
 	}
-	if !managedCommands[cmd.sub] {
+	if !managedCommands[cmd.sub] && !subtreePush {
 		return "", nil
 	}
 	if reason = s.checkExecPath(gitPath, cmd); reason != "" {
@@ -46,7 +54,7 @@ func (s *Shim) decideGit(args []string) (reason string, extra []string) {
 	if reason = s.checkHooksPath(gitPath, cmd); reason != "" {
 		return reason, nil
 	}
-	if cmd.sub == "push" && !s.Profile.Sandbox {
+	if (cmd.sub == "push" || subtreePush) && !s.Profile.Sandbox {
 		return "", []string{"CLAUDECODE=1"}
 	}
 	return "", nil

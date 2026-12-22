@@ -1,7 +1,6 @@
 // Package reviewverdict decides whether a pull request may be opened or readied from a clone: whether
 // the branch tip has a clean review verdict recorded in the clone and, on a workstation, is pushed. The
-// text hook (prreviewguard) and the run-time shim (claudegitshim) both call it, each with its own way to
-// run git.
+// run-time shim (claudegitshim) calls it with its own way to run git.
 package reviewverdict
 
 import (
