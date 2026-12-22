@@ -198,7 +198,8 @@ func (s *Shim) listCommands(gitPath, groups string, globals ...string) (map[stri
 }
 
 // isBuiltin reports whether name is a built-in command of git. Git runs one before it looks at an
-// alias, the deprecated built-ins apart.
+// alias, the deprecated built-ins apart. The commands the rules judge are built in for certain and need
+// no list.
 func (s *Shim) isBuiltin(gitPath, name string) (bool, error) {
 	if hookedCommands[name] {
 		return true, nil
