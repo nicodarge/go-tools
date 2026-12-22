@@ -18,10 +18,10 @@ const (
 )
 
 var (
-	// OriginPattern matches the URL of a remote that is a nicodarge repository; its one group is the name.
-	OriginPattern = regexp.MustCompile(`(?i)^(?:https://(?:[^@/]+@)?github\.com(?::\d+)?/|ssh://git@[^/@\s]+/|git@[^:/@\s]+:)nicodarge/([^/]+?)(?:\.git)?/?$`)
-	// FullSHA matches a full commit hash.
-	FullSHA = regexp.MustCompile(`^[0-9a-f]{40}$`)
+	// originPattern matches the URL of a remote that is a nicodarge repository; its one group is the name.
+	originPattern = regexp.MustCompile(`(?i)^(?:https://(?:[^@/]+@)?github\.com(?::\d+)?/|ssh://git@[^/@\s]+/|git@[^:/@\s]+:)nicodarge/([^/]+?)(?:\.git)?/?$`)
+	// fullSHA matches a full commit hash.
+	fullSHA = regexp.MustCompile(`^[0-9a-f]{40}$`)
 )
 
 // Record is which verdict record a Checker reads.
@@ -66,8 +66,6 @@ type Request struct {
 	Cwd string
 	// Repo is the repository the call names with -R or GH_REPO, as typed; empty when it names none.
 	Repo string
-	// EnvRepo is true when the call names a nicodarge repository some other way than Repo.
-	EnvRepo bool
 	// NamedText is how a refusal spells the repository the call names.
 	NamedText string
 	// Head is the head branch the call names, when HeadSet; the current branch otherwise.
@@ -90,8 +88,8 @@ func RepoSlug(spec string) string {
 	return ""
 }
 
-// Short is the first seven characters of a commit hash.
-func Short(sha string) string {
+// short is the first seven characters of a commit hash.
+func short(sha string) string {
 	if len(sha) > 7 {
 		return sha[:7]
 	}
@@ -105,7 +103,7 @@ func isLocalPath(url string) bool {
 // Rev is the full hash of the commit ref names in the clone at cwd, or "".
 func (c Checker) Rev(cwd, ref string) string {
 	code, out := c.Git(cwd, "rev-parse", "--verify", "-q", ref+"^{commit}")
-	if code == 0 && FullSHA.MatchString(out) {
+	if code == 0 && fullSHA.MatchString(out) {
 		return out
 	}
 	return ""
@@ -142,7 +140,7 @@ func (c Checker) ourRemotes(cwd string, depth int) []Remote {
 		}
 		for _, url := range urls {
 			url = strings.TrimSpace(url)
-			if match := OriginPattern.FindStringSubmatch(url); match != nil {
+			if match := originPattern.FindStringSubmatch(url); match != nil {
 				found = append(found, Remote{Name: name, Slug: "nicodarge/" + strings.ToLower(match[1])})
 				break
 			}
@@ -191,7 +189,7 @@ func (c Checker) Check(req Request) string {
 	if req.Repo != "" {
 		named = RepoSlug(req.Repo)
 	}
-	namedOurs := strings.HasPrefix(named, "nicodarge/") || req.EnvRepo
+	namedOurs := strings.HasPrefix(named, "nicodarge/")
 	namedText := req.NamedText
 
 	code, top := c.Git(cwd, "rev-parse", "--show-toplevel")
@@ -250,7 +248,7 @@ func (c Checker) Check(req Request) string {
 	recorded := "pr-review-record clean " + tip
 	if pinnedTip != "" && pinnedTip != tip {
 		return fmt.Sprintf("%s %s: the pull request head is %s but local %s is %s; "+
-			"push or fetch so they agree, then review and record that commit.", what, req.Target, Short(pinnedTip), branch, Short(tip))
+			"push or fetch so they agree, then review and record that commit.", what, req.Target, short(pinnedTip), branch, short(tip))
 	}
 
 	if c.Record == AgentRecord {
@@ -273,11 +271,11 @@ func (c Checker) Check(req Request) string {
 	last := mine[len(mine)-1]
 	if last[2] != "clean" {
 		return fmt.Sprintf("%s: the last pr-reviewer verdict on %s was '%s' (commit %s). "+
-			"Apply the findings, re-run pr-reviewer on the new commit and record it clean.", what, branch, last[2], Short(last[1]))
+			"Apply the findings, re-run pr-reviewer on the new commit and record it clean.", what, branch, last[2], short(last[1]))
 	}
 	if last[1] != tip {
 		return fmt.Sprintf("%s: %s is at %s but the last clean pr-reviewer verdict is for %s. "+
-			"Re-run pr-reviewer on %s, then `%s`.", what, branch, Short(tip), Short(last[1]), Short(tip), recorded)
+			"Re-run pr-reviewer on %s, then `%s`.", what, branch, short(tip), short(last[1]), short(tip), recorded)
 	}
 
 	code, upstream := c.Git(cwd, "rev-parse", "--verify", "-q", branch+"@{upstream}")
@@ -291,8 +289,8 @@ func (c Checker) Check(req Request) string {
 	if !slices.Contains(pushed, tip) {
 		var have []string
 		for _, p := range pushed {
-			if p != "" && !slices.Contains(have, Short(p)) {
-				have = append(have, Short(p))
+			if p != "" && !slices.Contains(have, short(p)) {
+				have = append(have, short(p))
 			}
 		}
 		slices.Sort(have)
@@ -301,7 +299,7 @@ func (c Checker) Check(req Request) string {
 			listed = strings.Join(have, ", ")
 		}
 		return fmt.Sprintf("%s: %s at %s is not what origin has (%s). Push the reviewed "+
-			"commit first (git fetch origin if you pushed from elsewhere).", what, branch, Short(tip), listed)
+			"commit first (git fetch origin if you pushed from elsewhere).", what, branch, short(tip), listed)
 	}
 	return ""
 }
@@ -334,5 +332,5 @@ func (c Checker) checkAgentRecord(what, cwd, top, branch, tip string) string {
 	}
 	return fmt.Sprintf("%s: no clean local review of %s on %s is recorded in %s (last: %q). Review this commit, "+
 		"apply its Critical and Important findings, then `review_record clean` before opening the pull request.",
-		what, Short(tip), branch, top, last)
+		what, short(tip), branch, top, last)
 }

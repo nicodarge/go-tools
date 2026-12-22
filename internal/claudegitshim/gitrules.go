@@ -3,7 +3,6 @@ package claudegitshim
 import (
 	"fmt"
 	"path/filepath"
-	"slices"
 	"strings"
 )
 
@@ -33,8 +32,13 @@ func (s *Shim) decideGit(args []string) (reason string, extra []string) {
 	if !cmd.info && unhookedPushes[cmd.sub] {
 		return fmt.Sprintf("git %s pushes without running any hook; use git push", cmd.sub), nil
 	}
+	if !cmd.info && cmd.sub == "for-each-repo" {
+		if reason = forEachRepoReason(cmd.rest); reason != "" {
+			return reason, nil
+		}
+	}
 	// git-subtree is a script whose own `git push` is the real binary, so the call that starts it is judged.
-	subtreePush := cmd.sub == "subtree" && slices.Contains(cmd.rest, "push")
+	subtreePush := cmd.sub == "subtree" && subtreeCommand(cmd.rest) == "push"
 	if cmd.info || !hookedCommands[cmd.sub] && !subtreePush {
 		return "", nil
 	}
@@ -58,6 +62,71 @@ func (s *Shim) decideGit(args []string) (reason string, extra []string) {
 		return "", []string{"CLAUDECODE=1"}
 	}
 	return "", nil
+}
+
+// forEachRepoReason refuses a git for-each-repo that runs anything but maintenance: it runs its arguments
+// with the real git, in each repository of a configuration list, where no rule sees them.
+func forEachRepoReason(args []string) string {
+	const reason = "git for-each-repo runs its arguments with the real git, which this shim cannot judge; " +
+		"only maintenance passes, so run the command in each repository"
+	for index := 0; index < len(args); index++ {
+		arg := args[index]
+		name, _, glued := strings.Cut(arg, "=")
+		switch {
+		case arg == "-h" || arg == "--help":
+			return ""
+		case arg == "--" || arg == "--end-of-options":
+			if index+1 < len(args) && args[index+1] != "maintenance" {
+				return reason
+			}
+			return ""
+		case len(name) > 2 && strings.HasPrefix("--config", name):
+			if !glued {
+				index++
+			}
+		case len(name) > 2 && (strings.HasPrefix("--keep-going", name) || strings.HasPrefix("--no-keep-going", name)):
+		case arg == "maintenance":
+			return ""
+		default:
+			return reason
+		}
+	}
+	return ""
+}
+
+// subtreeValues are the long options of git subtree that take a value.
+var subtreeValues = []string{"prefix", "annotate", "branch", "onto", "message"}
+
+// subtreeCommand is the subcommand of git subtree: the first argument that is neither an option nor an
+// option's value, as the `git rev-parse --parseopt` of git-subtree reads them.
+func subtreeCommand(args []string) string {
+	for index := 0; index < len(args); index++ {
+		arg := args[index]
+		switch {
+		case arg == "--":
+			if index+1 < len(args) {
+				return args[index+1]
+			}
+			return ""
+		case strings.HasPrefix(arg, "--"):
+			name, _, glued := strings.Cut(arg[2:], "=")
+			for _, option := range subtreeValues {
+				if !glued && strings.HasPrefix(option, name) {
+					index++
+					break
+				}
+			}
+		case len(arg) > 1 && arg[0] == '-':
+			// -S takes its value glued only, so the rest of its cluster is that value.
+			cluster, _, _ := strings.Cut(arg[1:], "S")
+			if at := strings.IndexAny(cluster, "Pbm"); at >= 0 && at == len(arg)-2 {
+				index++
+			}
+		default:
+			return arg
+		}
+	}
+	return ""
 }
 
 // checkHooksPath compares the core.hooksPath git itself would read for this command (same global options,
