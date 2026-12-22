@@ -621,7 +621,7 @@ api-review --prompt-file FILE --system-file FILE [--model ID] [--effort LEVEL] [
 | --- | --- | --- |
 | `--prompt-file` | none, required | The user message |
 | `--system-file` | none, required | The system prompt; a leading YAML front matter block (`---` to `---`) is dropped, so an agent definition can be passed as it is |
-| `--model` | `claude-sonnet-5-6` | The model; it must have a price in `internal/apireview/cost.go`, or the run is refused before any request |
+| `--model` | `defaultModel` of `internal/apireview/apireview.go` | The model; it must have a price in `internal/apireview/cost.go`, or the run is refused before any request |
 | `--effort` | `high` | `output_config.effort`: `low`, `medium`, `high`, `xhigh` or `max` |
 | `--timeout` | `20m` | A Go duration bounding the whole run |
 | `--max-turns` | `60` | The most requests a run sends |
